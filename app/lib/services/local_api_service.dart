@@ -1497,6 +1497,20 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           if (entry.tokensAfter != null) 'tokensAfter': entry.tokensAfter,
           if (entry.error != null) 'error': entry.error,
         };
+      case ChildCompletionEntry():
+        return <String, Object?>{
+          ...base,
+          'type': 'child_completion',
+          'childSessionId': entry.childSessionId,
+          if (entry.childTitle != null && entry.childTitle!.isNotEmpty)
+            'childTitle': entry.childTitle,
+          'sourceNodeId': entry.sourceNodeId,
+          'status': entry.status.wireValue,
+          if (entry.summary != null && entry.summary!.isNotEmpty)
+            'summary': entry.summary,
+          if (entry.error != null && entry.error!.isNotEmpty)
+            'error': entry.error,
+        };
       case LocalShellEntry():
         final map = <String, Object?>{
           ...base,

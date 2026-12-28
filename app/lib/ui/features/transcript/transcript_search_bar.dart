@@ -64,6 +64,9 @@ String _searchableTextForEntry(TranscriptEntry entry) => switch (entry) {
   final ProviderHandoffEntry h =>
       '${h.toAgentName} ${h.toModelLabel ?? ''} ${h.summaryNote ?? ''}',
   final CompactionEntry c => '${c.summary ?? ''} ${c.error ?? ''}',
+  final ChildCompletionEntry c =>
+    '${c.childTitle ?? ''} ${c.childSessionId} ${c.sourceNodeId} '
+    '${c.summary ?? ''} ${c.error ?? ''}',
   final LocalShellEntry s => '${s.command}\n${s.stdout}\n${s.stderr}',
 };
 

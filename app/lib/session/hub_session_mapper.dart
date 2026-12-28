@@ -116,6 +116,19 @@ abstract final class HubSessionMapper {
         tokensAfter: _asInt(json['tokensAfter']),
         error: json['error'] as String?,
       ),
+      'child_completion' => ChildCompletionEntry(
+        id: id,
+        timestamp: ts,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
+        childSessionId: (json['childSessionId'] as String?) ?? '',
+        childTitle: _nonEmptyString(json['childTitle']),
+        sourceNodeId: (json['sourceNodeId'] as String?) ?? '',
+        status: ChildCompletionStatus.fromWire(json['status'] as String?),
+        summary: _nonEmptyString(json['summary']),
+        error: _nonEmptyString(json['error']),
+      ),
       'thought' => ThoughtEntry(
         id: id,
         timestamp: ts,
@@ -270,6 +283,20 @@ abstract final class HubSessionMapper {
         if (entry.tokensBefore != null) 'tokensBefore': entry.tokensBefore,
         if (entry.tokensAfter != null) 'tokensAfter': entry.tokensAfter,
         if (entry.error != null) 'error': entry.error,
+      },
+      ChildCompletionEntry() => <String, Object?>{
+        'type': 'child_completion',
+        'id': entry.id,
+        'timestamp': ts,
+        'childSessionId': entry.childSessionId,
+        if (entry.childTitle != null && entry.childTitle!.isNotEmpty)
+          'childTitle': entry.childTitle,
+        'sourceNodeId': entry.sourceNodeId,
+        'status': entry.status.wireValue,
+        if (entry.summary != null && entry.summary!.isNotEmpty)
+          'summary': entry.summary,
+        if (entry.error != null && entry.error!.isNotEmpty)
+          'error': entry.error,
       },
       ThoughtEntry() => <String, Object?>{
         'type': 'thought',
@@ -675,6 +702,13 @@ abstract final class HubSessionMapper {
             x.summary == y.summary &&
             x.tokensBefore == y.tokensBefore &&
             x.tokensAfter == y.tokensAfter &&
+            x.error == y.error,
+      (final ChildCompletionEntry x, final ChildCompletionEntry y) =>
+        x.childSessionId == y.childSessionId &&
+            x.childTitle == y.childTitle &&
+            x.sourceNodeId == y.sourceNodeId &&
+            x.status == y.status &&
+            x.summary == y.summary &&
             x.error == y.error,
       (final ToolCallEntry x, final ToolCallEntry y) =>
         x.toolCallId == y.toolCallId &&
@@ -1848,16 +1882,24 @@ abstract final class HubSessionMapper {
           if (k.isNotEmpty && v.isNotEmpty) restoreConfig[k] = v;
         }
       }
+      final createdMs = _asInt(m['createdAtMs']);
+      final createdAt =
+          _parseDateTime(m['createdAt']) ??
+          (createdMs != null
+              ? DateTime.fromMillisecondsSinceEpoch(createdMs)
+              : DateTime.now());
       out.add(
         QueuedPromptItem(
           id: (m['id'] as String?) ?? '',
           text: (m['text'] as String?) ?? '',
           attachments: List<ComposerAttachment>.unmodifiable(attachments),
           workflowModeName: m['workflowModeName'] as String?,
-          createdAt: _parseDateTime(m['createdAt']) ?? DateTime.now(),
-          sourceSessionId: m['sourceSessionId'] as String?,
-          sourceSessionTitle: m['sourceSessionTitle'] as String?,
+          createdAt: createdAt,
+          sourceSessionId: _nonEmptyString(m['sourceSessionId']),
+          sourceSessionTitle: _nonEmptyString(m['sourceSessionTitle']),
           delegationChain: chain,
+          isChildCompletionNotification:
+              m['isChildCompletionNotification'] == true,
           configOverrides: Map<String, String>.unmodifiable(configOverrides),
           restoreConfigAfterTurn: Map<String, String>.unmodifiable(
             restoreConfig,

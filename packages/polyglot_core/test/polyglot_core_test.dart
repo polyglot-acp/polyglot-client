@@ -174,5 +174,55 @@ void main() {
       final cleared = parsed.copyWith(error: null, updateError: true);
       expect(cleared.error, isNull);
     });
+
+    test('ChildCompletionStatus and HubRemoteTranscriptEntry round-trip child_completion fields', () {
+      expect(ChildCompletionStatus.fromWire('completed'), ChildCompletionStatus.completed);
+      expect(ChildCompletionStatus.fromWire('failed'), ChildCompletionStatus.failed);
+      expect(ChildCompletionStatus.fromWire('error'), ChildCompletionStatus.failed);
+      expect(ChildCompletionStatus.fromWire('cancelled'), ChildCompletionStatus.cancelled);
+      expect(ChildCompletionStatus.fromWire('canceled'), ChildCompletionStatus.cancelled);
+      expect(ChildCompletionStatus.fromWire(null), ChildCompletionStatus.completed);
+
+      final wire = <String, Object?>{
+        'id': 'child_completion_1',
+        'type': 'child_completion',
+        'timestamp': '2026-12-28T09:30:00Z',
+        'childSessionId': 'sess-child-99',
+        'childTitle': 'Integration Audit Worker',
+        'sourceNodeId': 'node-worker-2',
+        'status': 'completed',
+        'summary': 'All 14 checks passed.',
+        'branchId': 'br-1',
+        'detached': true,
+        'detachedAtEpoch': 4,
+      };
+
+      final parsed = HubRemoteTranscriptEntry.fromJson(wire);
+      expect(parsed.type, 'child_completion');
+      expect(parsed.childSessionId, 'sess-child-99');
+      expect(parsed.childTitle, 'Integration Audit Worker');
+      expect(parsed.sourceNodeId, 'node-worker-2');
+      expect(parsed.status, 'completed');
+      expect(parsed.summary, 'All 14 checks passed.');
+      expect(parsed.error, isNull);
+      expect(parsed.branchId, 'br-1');
+      expect(parsed.detached, isTrue);
+      expect(parsed.detachedAtEpoch, 4);
+
+      final updated = parsed.copyWith(
+        status: 'failed',
+        summary: null,
+        updateSummary: true,
+        error: 'Exit code 1',
+        updateError: true,
+      );
+      expect(updated.childSessionId, 'sess-child-99');
+      expect(updated.childTitle, 'Integration Audit Worker');
+      expect(updated.sourceNodeId, 'node-worker-2');
+      expect(updated.status, 'failed');
+      expect(updated.summary, isNull);
+      expect(updated.error, 'Exit code 1');
+      expect(updated.detachedAtEpoch, 4);
+    });
   });
 }

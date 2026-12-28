@@ -5207,4 +5207,33 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get hooksEditorSaveAction => '保存钩子';
+
+  @override
+  String get childCompletionStatusCompleted => '子会话已完成';
+
+  @override
+  String get childCompletionStatusFailed => '子会话失败';
+
+  @override
+  String get childCompletionStatusCancelled => '子会话已取消';
+
+  @override
+  String get childCompletionShowSummary => '摘要';
+
+  @override
+  String get childCompletionHideSummary => '收起摘要';
+
+  @override
+  String get childCompletionShowError => '错误';
+
+  @override
+  String get childCompletionHideError => '收起错误';
+
+  @override
+  String get childCompletionOpenSessionTooltip => '打开子会话';
+
+  @override
+  String promptQueueChildWakeupLabel(String title) {
+    return '子会话回传 · $title';
+  }
 }

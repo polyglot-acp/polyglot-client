@@ -1,4 +1,6 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
+    show formatPolyglotShortId;
 
 import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
@@ -463,11 +465,26 @@ final class _QueuedPromptRowState extends State<_QueuedPromptRow> {
     final item = widget.item;
     final preview = item.text.replaceAll(RegExp(r'\s+'), ' ').trim();
     final attCount = item.attachments.length;
-    final displayText = preview.isNotEmpty
-        ? preview
-        : (attCount == 1
-              ? l10n.promptQueueAttachedOne(item.attachments.first.displayName)
-              : l10n.promptQueueAttachedMany(attCount));
+    final childLabel = item.isChildCompletionNotification
+        ? (() {
+            final title = item.sourceSessionTitle?.trim();
+            if (title != null && title.isNotEmpty) return title;
+            final sid = item.sourceSessionId?.trim();
+            if (sid != null && sid.isNotEmpty) {
+              return formatPolyglotShortId(sid);
+            }
+            return 'Session';
+          })()
+        : null;
+    final displayText = childLabel != null
+        ? l10n.promptQueueChildWakeupLabel(childLabel)
+        : (preview.isNotEmpty
+              ? preview
+              : (attCount == 1
+                    ? l10n.promptQueueAttachedOne(
+                        item.attachments.first.displayName,
+                      )
+                    : l10n.promptQueueAttachedMany(attCount)));
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
@@ -570,11 +587,12 @@ final class _QueuedPromptRowState extends State<_QueuedPromptRow> {
               ),
             ],
             const SizedBox(width: 6),
-            _RowIconAction(
-              icon: PolyglotIcons.edit,
-              tooltip: l10n.promptQueueEditTooltip,
-              onTap: widget.onEdit,
-            ),
+            if (!item.isChildCompletionNotification)
+              _RowIconAction(
+                icon: PolyglotIcons.edit,
+                tooltip: l10n.promptQueueEditTooltip,
+                onTap: widget.onEdit,
+              ),
             _RowIconAction(
               icon: PolyglotIcons.close,
               tooltip: l10n.promptQueueRemoveTooltip,

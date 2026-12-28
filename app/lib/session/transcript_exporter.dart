@@ -150,6 +150,18 @@ abstract final class TranscriptExporter {
             )
             ..writeln();
 
+        case final ChildCompletionEntry child:
+          final detail = (child.error != null && child.error!.trim().isNotEmpty)
+              ? child.error!.trim()
+              : (child.summary?.trim() ?? '');
+          buf
+            ..writeln(
+              '> *Child session "${child.displayTitle}" '
+              '(${child.sourceNodeId}) ${child.status.wireValue}'
+              '${detail.isNotEmpty ? ' — $detail' : ''}*',
+            )
+            ..writeln();
+
         case final LocalShellEntry shell:
           final scopeTag = shell.sharedWithAgent ? 'Shell (!)' : 'Local Shell (!!)';
           buf

@@ -59,6 +59,7 @@ final class AnchorSideBranchesStrip extends StatefulWidget {
     this.onOpenDiffInReview,
     this.onQuoteBranchEntry,
     this.remoteFileLoader,
+    this.resolveNodeName,
   });
 
   final String anchorEntryId;
@@ -84,6 +85,7 @@ final class AnchorSideBranchesStrip extends StatefulWidget {
   final void Function(AssistantMessageEntry message, String quotedText)?
   onQuoteBranchEntry;
   final RemoteAssetPreviewLoader? remoteFileLoader;
+  final String? Function(String nodeId)? resolveNodeName;
 
   @override
   State<AnchorSideBranchesStrip> createState() =>
@@ -1017,6 +1019,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                     onOpenDiffInReview: widget.onOpenDiffInReview,
                     onQuoteText: widget.onQuoteBranchEntry,
                     remoteFileLoader: widget.remoteFileLoader,
+                    resolveNodeName: widget.resolveNodeName,
                   ),
 
                 // Per-branch follow-up input (hidden on read-only landed branches #2)

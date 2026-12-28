@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../agents/agent_adapter.dart';
 import '../../agents/composer_attachment.dart';
+import '../../infra/acpd_ffi_service.dart' show kDesktopLocalEngineNodeId;
 import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/log_buffer.dart';
@@ -98,6 +99,46 @@ final class RemoteShellCoordinator extends ChangeNotifier {
   String? get localNodeId => _relay?.localNodeId;
 
   String? get localDeviceName => _relay?.localDeviceName;
+
+  LocalNodeIdentity get localNodeIdentity =>
+      _relay?.localNodeIdentity ??
+      LocalNodeIdentity(localEngineNodeId: kDesktopLocalEngineNodeId);
+
+  /// Resolves a human-friendly node display name for [sourceNodeId], matching
+  /// connected Hub peer nodes as well as this local Desktop node.
+  ///
+  /// When [isRemoteMirror] is `true`, only this Desktop's paired Hub `deviceId`
+  /// maps to [localDeviceName] — never [kDesktopLocalEngineNodeId] — so an
+  /// older remote host emitting its own `'desktop-ffi'` engine ID attributes to
+  /// [activeNodeName] instead of misattributing to the local viewer.
+  String? resolveNodeDisplayName(
+    String? sourceNodeId, {
+    bool isRemoteMirror = false,
+  }) {
+    final clean = sourceNodeId?.trim() ?? '';
+    if (clean.isEmpty) return null;
+    final peer = _relay?.nodeById(clean);
+    if (peer != null && peer.name.trim().isNotEmpty) {
+      return peer.name.trim();
+    }
+    if (isRemoteMirror) {
+      final pairedId = localNodeIdentity.pairedDeviceId;
+      if (pairedId.isNotEmpty && clean == pairedId) {
+        final name = localDeviceName?.trim();
+        if (name != null && name.isNotEmpty) return name;
+      }
+      if (clean == kDesktopLocalEngineNodeId) {
+        final remoteName = activeNodeName?.trim();
+        if (remoteName != null && remoteName.isNotEmpty) return remoteName;
+      }
+      return null;
+    }
+    if (localNodeIdentity.matchesExplicit(clean)) {
+      final name = localDeviceName?.trim();
+      if (name != null && name.isNotEmpty) return name;
+    }
+    return null;
+  }
 
   /// Finds the first online remote session matching [sessionId].
   ({String nodeId, String sessionId})? findRemoteSessionById(String sessionId) {

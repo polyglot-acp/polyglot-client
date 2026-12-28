@@ -3421,5 +3421,19 @@
   "hooksEditorAgentFilterHint": "e.g. agy, codex",
   "hooksEditorWorkspaceGlobsLabel": "Workspace globs (optional)",
   "hooksEditorWorkspaceGlobsHint": "e.g. **/polyglot*",
-  "hooksEditorSaveAction": "Save hook"
+  "hooksEditorSaveAction": "Save hook",
+  "childCompletionStatusCompleted": "Child completed",
+  "childCompletionStatusFailed": "Child failed",
+  "childCompletionStatusCancelled": "Child cancelled",
+  "childCompletionShowSummary": "Summary",
+  "childCompletionHideSummary": "Hide summary",
+  "childCompletionShowError": "Error",
+  "childCompletionHideError": "Hide error",
+  "childCompletionOpenSessionTooltip": "Open child session",
+  "promptQueueChildWakeupLabel": "Child update · {title}",
+  "@promptQueueChildWakeupLabel": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  }
 }

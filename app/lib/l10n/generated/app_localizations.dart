@@ -9251,6 +9251,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save hook'**
   String get hooksEditorSaveAction;
+
+  /// No description provided for @childCompletionStatusCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Child completed'**
+  String get childCompletionStatusCompleted;
+
+  /// No description provided for @childCompletionStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Child failed'**
+  String get childCompletionStatusFailed;
+
+  /// No description provided for @childCompletionStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Child cancelled'**
+  String get childCompletionStatusCancelled;
+
+  /// No description provided for @childCompletionShowSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Summary'**
+  String get childCompletionShowSummary;
+
+  /// No description provided for @childCompletionHideSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide summary'**
+  String get childCompletionHideSummary;
+
+  /// No description provided for @childCompletionShowError.
+  ///
+  /// In en, this message translates to:
+  /// **'Error'**
+  String get childCompletionShowError;
+
+  /// No description provided for @childCompletionHideError.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide error'**
+  String get childCompletionHideError;
+
+  /// No description provided for @childCompletionOpenSessionTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Open child session'**
+  String get childCompletionOpenSessionTooltip;
+
+  /// No description provided for @promptQueueChildWakeupLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Child update · {title}'**
+  String promptQueueChildWakeupLabel(String title);
 }
 
 class _AppLocalizationsDelegate

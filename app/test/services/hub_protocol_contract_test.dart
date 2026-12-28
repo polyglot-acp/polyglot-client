@@ -147,8 +147,29 @@ void main() {
           afterQueue.state.queuePauseReason,
           PromptQueuePauseReason.manual,
         );
-        expect(afterQueue.state.queuedPrompts, hasLength(1));
-        expect(afterQueue.state.queuedPrompts.first.id, 'q-2');
+        expect(afterQueue.state.queuedPrompts, hasLength(2));
+        expect(afterQueue.state.queuedPrompts[0].id, 'q-2');
+        expect(
+          afterQueue.state.queuedPrompts[0].isChildCompletionNotification,
+          isFalse,
+        );
+        expect(afterQueue.state.queuedPrompts[1].id, 'q-3');
+        expect(
+          afterQueue.state.queuedPrompts[1].sourceSessionId,
+          'child-golden-1',
+        );
+        expect(
+          afterQueue.state.queuedPrompts[1].sourceSessionTitle,
+          'Benchmark Worker',
+        );
+        expect(
+          afterQueue.state.queuedPrompts[1].isChildCompletionNotification,
+          isTrue,
+        );
+        expect(
+          afterQueue.state.queuedPrompts[1].createdAt.millisecondsSinceEpoch,
+          1797314425000,
+        );
 
         final settleEnv = HubEnvelope.fromJson(
           cases['session_delta_settlement']!,
@@ -464,6 +485,96 @@ void main() {
         expect(applied.state.usage.contextUsed, 24000);
         expect(applied.state.usage.contextSize, 1000000);
         expect(applied.state.usage.compactionInProgress, isFalse);
+      },
+    );
+
+    test(
+      'pinned golden child_completion delta and orchestration.child_completed childTitle match contract',
+      () {
+        final cases = _loadGoldenCases();
+
+        final notifyEnv = HubEnvelope.fromJson(
+          cases['orchestration_child_completed_notify']!,
+        );
+        expect(notifyEnv.type, HubMessageType.orchestrationChildCompleted);
+        expect(notifyEnv.payload['childTitle'], 'Acme Utils CI Audit');
+        expect(notifyEnv.payload['status'], 'failed');
+
+        final ccDeltaEnv = HubEnvelope.fromJson(
+          cases['session_delta_child_completion']!,
+        );
+        expect(ccDeltaEnv.type, HubMessageType.sessionDelta);
+        final ops = (ccDeltaEnv.payload['ops']! as List<Object?>)
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+            .toList(growable: false);
+
+        const initial = SessionSnapshot(
+          id: 'sess-golden-1',
+          agentProfileId: 'agy',
+          workspacePath: '/repo',
+          entriesLoaded: true,
+        );
+        final applied = HubSessionMapper.applyDeltaOps(initial, ops);
+        final entries = applied.state.entries
+            .whereType<ChildCompletionEntry>()
+            .toList(growable: false);
+        expect(entries, hasLength(2));
+
+        final completed = entries[0];
+        expect(completed.id, 'child_completion_1');
+        expect(completed.childSessionId, 'sess-child-99');
+        expect(completed.childTitle, 'Integration Audit Worker');
+        expect(completed.sourceNodeId, 'node-worker-2');
+        expect(completed.status, ChildCompletionStatus.completed);
+        expect(
+          completed.summary,
+          'All 14 integration checks passed with zero regressions.',
+        );
+        expect(completed.error, isNull);
+
+        final failed = entries[1];
+        expect(failed.id, 'child_completion_2');
+        expect(failed.childSessionId, 'sess-child-100');
+        expect(failed.childTitle, 'Acme Utils CI Audit');
+        expect(failed.sourceNodeId, 'node-worker-2');
+        expect(failed.status, ChildCompletionStatus.failed);
+        expect(failed.summary, isNull);
+        expect(
+          failed.error,
+          'Build failed: missing lockfile entry for acme-utils.',
+        );
+
+        // Round-trip via HubSessionMapper.entryToJson -> entryFromJson and HubRemoteTranscriptEntry.
+        for (final entry in entries) {
+          final wire = HubSessionMapper.entryToJson(entry);
+          expect(wire['type'], 'child_completion');
+          final rt =
+              HubSessionMapper.entryFromJson(wire) as ChildCompletionEntry;
+          expect(rt.id, entry.id);
+          expect(rt.childSessionId, entry.childSessionId);
+          expect(rt.childTitle, entry.childTitle);
+          expect(rt.sourceNodeId, entry.sourceNodeId);
+          expect(rt.status, entry.status);
+          expect(rt.summary, entry.summary);
+          expect(rt.error, entry.error);
+
+          final remote = HubRemoteTranscriptEntry.fromJson(wire);
+          expect(remote.type, 'child_completion');
+          expect(remote.childSessionId, entry.childSessionId);
+          expect(remote.childTitle, entry.childTitle);
+          expect(remote.sourceNodeId, entry.sourceNodeId);
+          expect(remote.status, entry.status.wireValue);
+          expect(remote.summary, entry.summary);
+          expect(remote.error, entry.error);
+        }
+
+        // Replaying the exact same delta ops deduplicates by entry id.
+        final replayed = HubSessionMapper.applyDeltaOps(applied.state, ops);
+        expect(
+          replayed.state.entries.whereType<ChildCompletionEntry>(),
+          hasLength(2),
+        );
       },
     );
   });

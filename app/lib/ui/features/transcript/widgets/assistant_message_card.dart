@@ -109,7 +109,8 @@ final class AssistantMessageCard extends StatelessWidget {
       final next = entries[i];
       if (next is UserPromptEntry ||
           next is ProviderHandoffEntry ||
-          next is CompactionEntry) {
+          next is CompactionEntry ||
+          next is ChildCompletionEntry) {
         hasNextTurn = true;
         break;
       }

@@ -530,6 +530,11 @@ final class SessionManager extends ChangeNotifier
             '${c.summary?.trim() ?? ''} ${c.error?.trim() ?? ''}'.trim(),
             'compaction',
           ),
+          final ChildCompletionEntry c => (
+            '${c.childTitle?.trim() ?? ''} ${c.summary?.trim() ?? ''} ${c.error?.trim() ?? ''}'
+                .trim(),
+            'child_completion',
+          ),
           _ => (null, ''),
         };
         if (text == null || text.isEmpty) continue;

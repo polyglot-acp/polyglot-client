@@ -65,6 +65,15 @@ Map<String, Object?> _projectBranchPeekEntry(TranscriptEntry e) =>
         if (e.diffs.isNotEmpty)
           'diffFiles': e.diffs.map((d) => d.path).toList(growable: false),
       },
+      if (e is ChildCompletionEntry) ...<String, Object?>{
+        'childSessionId': e.childSessionId,
+        if (e.childTitle != null && e.childTitle!.isNotEmpty)
+          'childTitle': e.childTitle,
+        'sourceNodeId': e.sourceNodeId,
+        'status': e.status.wireValue,
+        if (e.summary != null && e.summary!.isNotEmpty) 'summary': e.summary,
+        if (e.error != null && e.error!.isNotEmpty) 'error': e.error,
+      },
     };
 
 /// Waits until every branch in [branchIds] has appeared in [controller.state]

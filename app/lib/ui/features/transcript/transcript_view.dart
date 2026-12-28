@@ -32,6 +32,7 @@ import 'tool_call_row.dart';
 import 'transcript_search_bar.dart';
 import 'transcript_selection.dart';
 import 'widgets/assistant_message_card.dart';
+import 'widgets/child_completion_capsule.dart';
 import 'widgets/compaction_divider.dart';
 import 'widgets/error_banner.dart';
 import 'widgets/local_shell_card.dart';
@@ -103,6 +104,7 @@ final class TranscriptView extends StatefulWidget {
     this.inputHistory,
     this.onOpenSession,
     this.onOpenSessionPortal,
+    this.resolveNodeName,
     this.hostDeviceName,
     this.onReadingPositionChanged,
     this.showTelemetryStatusBar = true,
@@ -168,6 +170,11 @@ final class TranscriptView extends StatefulWidget {
   final ComposerHistoryService? inputHistory;
   final ValueChanged<String>? onOpenSession;
   final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
+
+  /// Optional resolver turning a raw `sourceNodeId` (paired peer ID or local
+  /// engine ID) into a human-friendly node display name for child-completion
+  /// capsules.
+  final String? Function(String nodeId)? resolveNodeName;
 
   /// Friendly name of the host device owning this session (local desktop name
   /// or remote peer Node name), used to label per-prompt device origins only
@@ -1221,6 +1228,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       onResetMainlineHere: () => unawaited(_resetMainlineFromPromptCard(prompt)),
       onOpenTurnGraph: widget.onOpenTurnGraph,
       onOpenSessionPortal: _effectiveSessionPortalHandler,
+      resolveNodeName: widget.resolveNodeName,
       onEnqueueTurnQuote: _enqueueTurnQuote,
       onOpenDiffInReview: widget.onOpenDiffInReview,
     ),
@@ -1230,6 +1238,21 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final CompactionEntry compaction => CompactionBoundaryDivider(
       key: ValueKey<String>(compaction.id),
       entry: compaction,
+    ),
+    final ChildCompletionEntry childCompletion => ChildCompletionCapsule(
+      key: ValueKey<String>(childCompletion.id),
+      entry: childCompletion,
+      resolvedNodeName:
+          widget.resolveNodeName?.call(childCompletion.sourceNodeId),
+      onOpenSessionPortal: _effectiveSessionPortalHandler,
+      initialExpanded: _expandedEntryIds.contains(childCompletion.id),
+      onExpandedChanged: (expanded) {
+        if (expanded) {
+          _expandedEntryIds.add(childCompletion.id);
+        } else {
+          _expandedEntryIds.remove(childCompletion.id);
+        }
+      },
     ),
     final LocalShellEntry shell => LocalShellCard(
       key: ValueKey<String>(shell.id),
@@ -1432,7 +1455,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
       final e = entries[i];
       if (e is UserPromptEntry ||
           e is ProviderHandoffEntry ||
-          e is CompactionEntry) {
+          e is CompactionEntry ||
+          e is ChildCompletionEntry) {
         break;
       }
       if (e is AssistantMessageEntry &&

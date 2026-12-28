@@ -345,5 +345,31 @@ void main() {
         'orchestration.child_completed',
       );
     });
+
+    test('preserves optional childTitle through outbound and inbound routing', () {
+      final raw = <String, Object?>{
+        ...samplePayload(
+          sourceNodeId: 'desktop-ffi',
+          parentNodeId: 'phone-device-001',
+        ),
+        'childTitle': 'Integration Audit Worker',
+      };
+      final outbound = HubChildCompletionRouting.prepareOutboundPayload(
+        payload: raw,
+        localNodeId: 'desktop-device-001',
+        localEngineNodeId: 'desktop-ffi',
+        isRegisteredAsNode: true,
+      );
+      expect(outbound, isNotNull);
+      expect(outbound!['childTitle'], 'Integration Audit Worker');
+
+      final inbound = HubChildCompletionRouting.prepareInboundForLocalEngine(
+        payload: outbound,
+        localNodeId: 'phone-device-001',
+        localEngineNodeId: 'android-local',
+      );
+      expect(inbound, isNotNull);
+      expect(inbound!['childTitle'], 'Integration Audit Worker');
+    });
   });
 }

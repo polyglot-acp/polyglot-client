@@ -242,14 +242,18 @@ final class RelayHostHandler implements HostMemoryParticipant {
     }
 
     if (!shouldForward) return;
-    final localNodeId = getLocalNodeId();
+    final identity = localIdentity;
+    final localNodeId = identity.pairedDeviceId;
     final rewrittenPayload = Map<String, Object?>.of(payload);
     if (typeStr == HubMessageType.sessionSnapshot) {
       _applySnapshotWireBudget(
         rewrittenPayload,
         tailLimit:
             _requestedTailLimits[sessionId] ?? defaultSnapshotTailLimit,
+        localIdentity: identity,
       );
+    } else if (typeStr == HubMessageType.sessionDelta) {
+      _rewriteOutboundDeltaEntries(rewrittenPayload, identity);
     }
     if (localNodeId.isNotEmpty) {
       // Only stamp `nodeId` inside payloads that already carry it or explicitly
@@ -1289,6 +1293,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
           limit: limit,
           beforeSeq: beforeSeq,
         );
+        final identity = localIdentity;
         serialized = <Map<String, Object?>>[
           for (var i = 0; i < page.entries.length; i++)
             _capWireEntry(
@@ -1296,6 +1301,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
                 ...HubSessionMapper.entryToJson(page.entries[i]),
                 'index': page.seqs[i],
               },
+              localIdentity: identity,
             ),
         ];
         totalEntryCount = page.totalEntryCount;
@@ -1305,6 +1311,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
         if (!st.entriesLoaded) {
           controller.ensureEntriesLoaded();
         }
+        final identity = localIdentity;
         final all = controller.state.entries;
         totalEntryCount = all.length;
         final end = beforeSeq == null
@@ -1318,6 +1325,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
                 ...HubSessionMapper.entryToJson(all[i]),
                 'index': i,
               },
+              localIdentity: identity,
             ),
         ];
         hasMoreBefore = start > 0;
@@ -1378,6 +1386,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
           sessionId,
           limit: tailLimit,
         );
+        final identity = localIdentity;
         final serializedEntries = <Map<String, Object?>>[
           for (var i = 0; i < page.entries.length; i++)
             _capWireEntry(
@@ -1385,9 +1394,10 @@ final class RelayHostHandler implements HostMemoryParticipant {
                 ...HubSessionMapper.entryToJson(page.entries[i]),
                 'index': page.seqs[i],
               },
+              localIdentity: identity,
             ),
         ];
-        final localNodeId = getLocalNodeId();
+        final localNodeId = identity.pairedDeviceId;
         final activeId = getSessionManager().activeSessionId;
         sendEnvelope(
           HubEnvelope(

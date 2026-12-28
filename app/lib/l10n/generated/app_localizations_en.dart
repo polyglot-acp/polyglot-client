@@ -5449,4 +5449,33 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get hooksEditorSaveAction => 'Save hook';
+
+  @override
+  String get childCompletionStatusCompleted => 'Child completed';
+
+  @override
+  String get childCompletionStatusFailed => 'Child failed';
+
+  @override
+  String get childCompletionStatusCancelled => 'Child cancelled';
+
+  @override
+  String get childCompletionShowSummary => 'Summary';
+
+  @override
+  String get childCompletionHideSummary => 'Hide summary';
+
+  @override
+  String get childCompletionShowError => 'Error';
+
+  @override
+  String get childCompletionHideError => 'Hide error';
+
+  @override
+  String get childCompletionOpenSessionTooltip => 'Open child session';
+
+  @override
+  String promptQueueChildWakeupLabel(String title) {
+    return 'Child update · $title';
+  }
 }

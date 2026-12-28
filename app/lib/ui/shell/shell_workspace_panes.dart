@@ -413,6 +413,11 @@ Widget buildShellCenterPane({
               onSelectRemoteSession: onSelectRemoteSession,
               onOpenTurnGraph: onOpenTurnGraph,
             ),
+            resolveNodeName: (nodeId) =>
+                remoteCoordinator.resolveNodeDisplayName(
+                  nodeId,
+                  isRemoteMirror: effectiveSession.isRemoteMirror,
+                ),
             hostDeviceName: remoteCoordinator.hostDeviceNameFor(
               effectiveSession,
             ),
@@ -625,6 +630,7 @@ void _handleShellSessionPortal({
   hasLocalSession: (id) => sessionManager.sessionById(id) != null,
   isRemoteConnected: remoteCoordinator.isConnected,
   localNodeId: remoteCoordinator.localNodeId,
+  localNodeIdentity: remoteCoordinator.localNodeIdentity,
   activeRemoteSession: remoteCoordinator.isConnected
       ? remoteCoordinator.activeSession
       : null,
@@ -649,6 +655,7 @@ void handleShellSessionPortalNavigation({
   required bool Function(String sessionId) hasLocalSession,
   required bool isRemoteConnected,
   required String? localNodeId,
+  LocalNodeIdentity? localNodeIdentity,
   ({String nodeId, String sessionId})? activeRemoteSession,
   required bool Function(String nodeId) hasRemoteNode,
   required ({String nodeId, String sessionId})? Function(String sessionId)
@@ -660,10 +667,25 @@ void handleShellSessionPortalNavigation({
   onOpenTurnGraph,
 }) {
   final sessionId = target.sessionId?.trim();
-  final nodeId = target.nodeId?.trim();
+  final rawNodeId = target.nodeId?.trim();
+  final nodeId =
+      (activeRemoteSession != null &&
+          rawNodeId != null &&
+          rawNodeId.isNotEmpty &&
+          rawNodeId != localNodeId &&
+          !hasRemoteNode(rawNodeId) &&
+          (localNodeIdentity?.localEngineNodeId.isNotEmpty == true &&
+              rawNodeId == localNodeIdentity!.localEngineNodeId))
+      ? activeRemoteSession.nodeId
+      : rawNodeId;
   final hasSession = sessionId != null && sessionId.isNotEmpty;
   final hasNode = nodeId != null && nodeId.isNotEmpty;
-  final isSelfNode = hasNode && localNodeId != null && nodeId == localNodeId;
+  final isSelfNode =
+      hasNode &&
+      (activeRemoteSession == null
+          ? (localNodeIdentity?.matchesExplicit(nodeId) ??
+                (localNodeId != null && nodeId == localNodeId))
+          : (localNodeId != null && nodeId == localNodeId));
 
   bool canRouteRemoteNode(String id) =>
       isRemoteConnected &&

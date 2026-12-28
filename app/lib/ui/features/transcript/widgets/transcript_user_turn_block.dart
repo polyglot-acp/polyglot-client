@@ -68,6 +68,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
     this.existingSessionIds,
     this.onOpenTurnGraph,
     this.onOpenSessionPortal,
+    this.resolveNodeName,
   });
 
   final SessionController controller;
@@ -91,6 +92,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenTurnGraph;
   final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
+  final String? Function(String nodeId)? resolveNodeName;
   final void Function({
     required AssistantMessageEntry message,
     required String quotedText,
@@ -191,6 +193,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
           ),
           onOpenDiffInReview: onOpenDiffInReview,
           remoteFileLoader: remoteFileLoader,
+          resolveNodeName: resolveNodeName,
         ),
       ],
     );

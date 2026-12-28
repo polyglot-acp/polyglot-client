@@ -176,6 +176,8 @@ String _summarizeEntry(TranscriptEntry entry) {
     LocalShellEntry() => '\$ ${entry.command}',
     ProviderHandoffEntry() => 'Switched to ${entry.toAgentName}',
     CompactionEntry() => entry.summary ?? 'Context compacted',
+    ChildCompletionEntry() =>
+      '${entry.displayTitle} (${entry.status.wireValue})',
   };
   final compact = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
   return compact.length <= 96 ? compact : '${compact.substring(0, 96)}…';
@@ -280,7 +282,10 @@ TurnGraphLayout computeTurnGraphLayout(
             tool.status == ToolCallStatus.inProgress) {
           branchStreamingById[bid] = true;
         }
-      case LocalShellEntry() || ProviderHandoffEntry() || CompactionEntry():
+      case LocalShellEntry() ||
+          ProviderHandoffEntry() ||
+          CompactionEntry() ||
+          ChildCompletionEntry():
         break;
     }
   }

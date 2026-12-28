@@ -897,6 +897,28 @@ final class HubRemoteCommandSummary {
   };
 }
 
+/// Terminal settlement status of a delegated child session (`TD-002a`).
+///
+/// Mirrors Rust `acpd_core::protocol::ChildCompletionStatus` verbatim.
+enum ChildCompletionStatus {
+  completed('completed'),
+  failed('failed'),
+  cancelled('cancelled');
+
+  const ChildCompletionStatus(this.wireValue);
+
+  /// Canonical Hub Protocol v1 wire string (`snake_case`).
+  final String wireValue;
+
+  /// Parses a Hub Protocol v1 status wire value into [ChildCompletionStatus].
+  static ChildCompletionStatus fromWire(String? raw) =>
+      switch (raw?.trim().toLowerCase()) {
+        'failed' || 'error' => ChildCompletionStatus.failed,
+        'cancelled' || 'canceled' => ChildCompletionStatus.cancelled,
+        _ => ChildCompletionStatus.completed,
+      };
+}
+
 /// Normalized transcript entry transferred over `session.snapshot` / `session.delta`.
 @immutable
 final class HubRemoteTranscriptEntry {
@@ -914,6 +936,10 @@ final class HubRemoteTranscriptEntry {
     this.command,
     this.output,
     this.error,
+    this.summary,
+    this.childSessionId,
+    this.childTitle,
+    this.sourceNodeId,
     this.toolCallId,
     this.rawInput,
     this.diffFiles = const <String>[],
@@ -929,6 +955,7 @@ final class HubRemoteTranscriptEntry {
     this.durationMs,
     this.branchId,
     this.detached = false,
+    this.detachedAtEpoch,
     this.summaryOfBranchId,
     this.mergeGroupId,
     this.landedBy,
@@ -950,6 +977,10 @@ final class HubRemoteTranscriptEntry {
         command: _asNullableString(json['command']),
         output: _asNullableString(json['output']),
         error: _asNullableString(json['error']),
+        summary: _asNullableString(json['summary']),
+        childSessionId: _asNullableString(json['childSessionId']),
+        childTitle: _asNullableString(json['childTitle']),
+        sourceNodeId: _asNullableString(json['sourceNodeId']),
         toolCallId: _asNullableString(json['toolCallId']),
         rawInput: json['rawInput'],
         diffFiles: _asStringList(json['diffFiles']),
@@ -971,6 +1002,9 @@ final class HubRemoteTranscriptEntry {
             : null,
         branchId: _asNullableString(json['branchId']),
         detached: _asBool(json['detached']),
+        detachedAtEpoch: json['detachedAtEpoch'] is num
+            ? (json['detachedAtEpoch']! as num).toInt()
+            : null,
         summaryOfBranchId: _asNullableString(json['summaryOfBranchId']),
         mergeGroupId: _asNullableString(json['mergeGroupId']),
         landedBy: _asNullableString(json['landedBy']),
@@ -992,6 +1026,10 @@ final class HubRemoteTranscriptEntry {
   final String? command;
   final String? output;
   final String? error;
+  final String? summary;
+  final String? childSessionId;
+  final String? childTitle;
+  final String? sourceNodeId;
   final String? toolCallId;
   final Object? rawInput;
   final List<String> diffFiles;
@@ -1007,6 +1045,7 @@ final class HubRemoteTranscriptEntry {
   final int? durationMs;
   final String? branchId;
   final bool detached;
+  final int? detachedAtEpoch;
   final String? summaryOfBranchId;
   final String? mergeGroupId;
   final String? landedBy;
@@ -1023,9 +1062,16 @@ final class HubRemoteTranscriptEntry {
     String? output,
     String? error,
     bool updateError = false,
+    String? summary,
+    bool updateSummary = false,
+    String? childSessionId,
+    String? childTitle,
+    String? sourceNodeId,
     Object? rawInput,
     bool updateRawInput = false,
     bool? detached,
+    int? detachedAtEpoch,
+    bool updateDetachedAtEpoch = false,
     String? mergeGroupId,
     List<HubRemoteTranscriptEntry>? landedTrace,
   }) => HubRemoteTranscriptEntry(
@@ -1042,6 +1088,10 @@ final class HubRemoteTranscriptEntry {
     command: updateCommand ? command : (command ?? this.command),
     output: output ?? this.output,
     error: updateError ? error : (error ?? this.error),
+    summary: updateSummary ? summary : (summary ?? this.summary),
+    childSessionId: childSessionId ?? this.childSessionId,
+    childTitle: childTitle ?? this.childTitle,
+    sourceNodeId: sourceNodeId ?? this.sourceNodeId,
     toolCallId: toolCallId,
     rawInput: updateRawInput ? rawInput : this.rawInput,
     diffFiles: diffFiles,
@@ -1057,6 +1107,9 @@ final class HubRemoteTranscriptEntry {
     durationMs: durationMs,
     branchId: branchId,
     detached: detached ?? this.detached,
+    detachedAtEpoch: updateDetachedAtEpoch
+        ? detachedAtEpoch
+        : (detachedAtEpoch ?? this.detachedAtEpoch),
     summaryOfBranchId: summaryOfBranchId,
     mergeGroupId: mergeGroupId ?? this.mergeGroupId,
     landedBy: landedBy,

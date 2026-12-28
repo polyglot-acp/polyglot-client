@@ -6,6 +6,7 @@ part of 'relay_host_handler.dart';
 void _applySnapshotWireBudget(
   Map<String, Object?> snapshotPayload, {
   required int tailLimit,
+  LocalNodeIdentity? localIdentity,
 }) {
   final rawEntries = snapshotPayload['entries'];
   if (rawEntries is! List) return;
@@ -18,7 +19,7 @@ void _applySnapshotWireBudget(
     if (item is Map) {
       final copy = item.map((k, v) => MapEntry(k.toString(), v));
       copy.putIfAbsent('index', () => i);
-      sliced.add(_capWireEntry(copy));
+      sliced.add(_capWireEntry(copy, localIdentity: localIdentity));
     }
   }
   snapshotPayload['entries'] = sliced;
@@ -29,10 +30,54 @@ void _applySnapshotWireBudget(
   }
 }
 
-Map<String, Object?> _capWireEntry(Map<String, Object?> entry) {
+/// Rewrites local-engine `sourceNodeId` values (e.g. `'desktop-ffi'`) on
+/// outbound `session.delta` `child_completion` entries to this host's paired
+/// Hub `nodeId` so remote viewers resolve the true host node and clickable
+/// session portal instead of seeing an unroutable internal engine ID.
+void _rewriteOutboundDeltaEntries(
+  Map<String, Object?> deltaPayload,
+  LocalNodeIdentity localIdentity,
+) {
+  if (!localIdentity.isPaired) return;
+  final rawOps = deltaPayload['ops'];
+  if (rawOps is! List || rawOps.isEmpty) return;
+  List<Object?>? mutatedOps;
+  for (var i = 0; i < rawOps.length; i++) {
+    final item = rawOps[i];
+    if (item is! Map) continue;
+    final opKind = item['op'];
+    if (opKind != 'entry_append' && opKind != 'entry_update') continue;
+    final rawEntry = item['entry'];
+    if (rawEntry is! Map || rawEntry['type'] != 'child_completion') continue;
+    final source = rawEntry['sourceNodeId'] as String?;
+    if (!localIdentity.isLocal(source)) continue;
+    mutatedOps ??= List<Object?>.of(rawOps);
+    final opCopy = item.map((k, v) => MapEntry(k.toString(), v));
+    final entryCopy = rawEntry.map((k, v) => MapEntry(k.toString(), v));
+    entryCopy['sourceNodeId'] = localIdentity.pairedDeviceId;
+    opCopy['entry'] = entryCopy;
+    mutatedOps[i] = opCopy;
+  }
+  if (mutatedOps != null) {
+    deltaPayload['ops'] = mutatedOps;
+  }
+}
+
+Map<String, Object?> _capWireEntry(
+  Map<String, Object?> entry, {
+  LocalNodeIdentity? localIdentity,
+}) {
   Map<String, Object?>? mutated;
   Map<String, Object?> ensureCopy() =>
       mutated ??= Map<String, Object?>.of(entry);
+
+  if (localIdentity != null &&
+      localIdentity.isPaired &&
+      entry['type'] == 'child_completion' &&
+      localIdentity.isLocal(entry['sourceNodeId'] as String?)) {
+    final copy = ensureCopy();
+    copy['sourceNodeId'] = localIdentity.pairedDeviceId;
+  }
 
   void capStringField(String key, {String? truncatedFlagKey}) {
     final val = entry[key];

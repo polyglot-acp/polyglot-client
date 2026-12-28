@@ -1521,5 +1521,14 @@
   "hooksEditorAgentFilterHint": "例如 agy, codex",
   "hooksEditorWorkspaceGlobsLabel": "工作区路径通配（可选）",
   "hooksEditorWorkspaceGlobsHint": "例如 **/polyglot*",
-  "hooksEditorSaveAction": "保存钩子"
+  "hooksEditorSaveAction": "保存钩子",
+  "childCompletionStatusCompleted": "子会话已完成",
+  "childCompletionStatusFailed": "子会话失败",
+  "childCompletionStatusCancelled": "子会话已取消",
+  "childCompletionShowSummary": "摘要",
+  "childCompletionHideSummary": "收起摘要",
+  "childCompletionShowError": "错误",
+  "childCompletionHideError": "收起错误",
+  "childCompletionOpenSessionTooltip": "打开子会话",
+  "promptQueueChildWakeupLabel": "子会话回传 · {title}"
 }

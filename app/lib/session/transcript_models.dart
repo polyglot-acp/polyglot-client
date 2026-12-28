@@ -2,12 +2,15 @@ import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:path/path.dart' as p;
+import 'package:polyglot_core/polyglot_core.dart' show ChildCompletionStatus;
 
 import '../agents/agent_adapter.dart';
 import '../agents/agent_error.dart';
 import '../agents/composer_attachment.dart';
 import 'agent_state_event.dart';
 import 'user_question.dart';
+
+export 'package:polyglot_core/polyglot_core.dart' show ChildCompletionStatus;
 
 /// High-level lifecycle status of a chat session.
 enum SessionStatus { idle, connecting, running, needsPermission, error }
@@ -543,6 +546,55 @@ final class CompactionEntry extends TranscriptEntry {
         summary: summary,
         tokensBefore: tokensBefore,
         tokensAfter: tokensAfter,
+        error: error,
+        branchId: branchId,
+        detached: isDetached,
+        detachedAtEpoch: isDetached ? atEpoch : null,
+      );
+}
+
+/// First-class structured asynchronous child-session completion record
+/// persisted in the parent transcript (`TD-002a`, `type: "child_completion"`).
+final class ChildCompletionEntry extends TranscriptEntry {
+  const ChildCompletionEntry({
+    required super.id,
+    required super.timestamp,
+    required this.childSessionId,
+    this.childTitle,
+    required this.sourceNodeId,
+    required this.status,
+    this.summary,
+    this.error,
+    super.branchId,
+    super.detached = false,
+    super.detachedAtEpoch,
+  });
+
+  final String childSessionId;
+  final String? childTitle;
+  final String sourceNodeId;
+  final ChildCompletionStatus status;
+  final String? summary;
+  final String? error;
+
+  /// Human-friendly display title preferring non-empty [childTitle] over
+  /// [childSessionId].
+  String get displayTitle {
+    final trimmed = childTitle?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+    return childSessionId;
+  }
+
+  @override
+  ChildCompletionEntry withDetached(bool isDetached, {int? atEpoch}) =>
+      ChildCompletionEntry(
+        id: id,
+        timestamp: timestamp,
+        childSessionId: childSessionId,
+        childTitle: childTitle,
+        sourceNodeId: sourceNodeId,
+        status: status,
+        summary: summary,
         error: error,
         branchId: branchId,
         detached: isDetached,
@@ -1895,6 +1947,7 @@ final class QueuedPromptItem {
     this.sourceSessionId,
     this.sourceSessionTitle,
     this.delegationChain = const [],
+    this.isChildCompletionNotification = false,
     this.configOverrides = const <String, String>{},
     this.restoreConfigAfterTurn = const <String, String>{},
   });
@@ -1941,6 +1994,8 @@ final class QueuedPromptItem {
           ? srcTitle
           : null,
       delegationChain: List<String>.unmodifiable(chain),
+      isChildCompletionNotification:
+          json['isChildCompletionNotification'] == true,
       configOverrides: Map<String, String>.unmodifiable(configOverrides),
       restoreConfigAfterTurn: Map<String, String>.unmodifiable(restoreConfig),
     );
@@ -1969,6 +2024,10 @@ final class QueuedPromptItem {
   final String? sourceSessionId;
   final String? sourceSessionTitle;
   final List<String> delegationChain;
+
+  /// `true` when engine-enqueued as a synthetic child-session completion wakeup
+  /// so cold hydration preserves `suppress_user_entry` and anti-loop guards.
+  final bool isChildCompletionNotification;
 
   /// Per-prompt ACP config snapshot (`model`, `thought_level`, `mode`, etc.)
   /// captured at submit time and applied cleanly at turn boundaries (ADR-0002).
@@ -2002,6 +2061,7 @@ final class QueuedPromptItem {
     String? sourceSessionId,
     String? sourceSessionTitle,
     List<String>? delegationChain,
+    bool? isChildCompletionNotification,
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
   }) => QueuedPromptItem(
@@ -2015,6 +2075,8 @@ final class QueuedPromptItem {
     sourceSessionId: sourceSessionId ?? this.sourceSessionId,
     sourceSessionTitle: sourceSessionTitle ?? this.sourceSessionTitle,
     delegationChain: delegationChain ?? this.delegationChain,
+    isChildCompletionNotification:
+        isChildCompletionNotification ?? this.isChildCompletionNotification,
     configOverrides: configOverrides ?? this.configOverrides,
     restoreConfigAfterTurn:
         restoreConfigAfterTurn ?? this.restoreConfigAfterTurn,
@@ -2028,6 +2090,7 @@ final class QueuedPromptItem {
     'sourceSessionId': ?sourceSessionId,
     'sourceSessionTitle': ?sourceSessionTitle,
     if (delegationChain.isNotEmpty) 'delegationChain': delegationChain,
+    if (isChildCompletionNotification) 'isChildCompletionNotification': true,
     if (configOverrides.isNotEmpty) 'configOverrides': configOverrides,
     if (restoreConfigAfterTurn.isNotEmpty)
       'restoreConfigAfterTurn': restoreConfigAfterTurn,
@@ -2404,6 +2467,27 @@ final class SessionSnapshot {
               shBuf.write('\n  Output: ${_truncateText(combinedOutput, 240)}');
             }
             chronological.add((isDialogue: false, line: shBuf.toString()));
+          case ChildCompletionEntry(
+            :final childSessionId,
+            :final childTitle,
+            :final sourceNodeId,
+            :final status,
+            :final summary,
+            :final error,
+          ):
+            final label = (childTitle != null && childTitle.trim().isNotEmpty)
+                ? childTitle.trim()
+                : childSessionId;
+            final ccBuf = StringBuffer(
+              'Child session [$label ($sourceNodeId) ${status.wireValue}]',
+            );
+            final detail = (error != null && error.trim().isNotEmpty)
+                ? error.trim()
+                : (summary?.trim() ?? '');
+            if (detail.isNotEmpty) {
+              ccBuf.write('\n  ${_truncateText(detail, 240)}');
+            }
+            chronological.add((isDialogue: false, line: ccBuf.toString()));
           case ThoughtEntry() || ProviderHandoffEntry() || CompactionEntry():
             break;
         }

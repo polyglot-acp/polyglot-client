@@ -301,7 +301,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
         }
         final entryRows = _db.select(
           'SELECT id, session_id, kind, payload_json FROM transcript_entries '
-          "WHERE kind IN ('user', 'assistant', 'compaction') AND detached = 0 AND branch_id IS NULL;",
+          "WHERE kind IN ('user', 'assistant', 'compaction', 'child_completion') AND detached = 0 AND branch_id IS NULL;",
         );
         for (final row in entryRows) {
           final text = _extractSearchableText(
@@ -327,7 +327,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
   }
 
   static String? _extractSearchableText(String kind, String payloadJson) {
-    if (kind != 'user' && kind != 'assistant' && kind != 'compaction') {
+    if (kind != 'user' &&
+        kind != 'assistant' &&
+        kind != 'compaction' &&
+        kind != 'child_completion') {
       return null;
     }
     try {
@@ -337,6 +340,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
           final summary = (decoded['summary'] as String?)?.trim() ?? '';
           final error = (decoded['error'] as String?)?.trim() ?? '';
           final combined = '$summary $error'.trim();
+          return combined.isNotEmpty ? combined : null;
+        }
+        if (kind == 'child_completion') {
+          final title = (decoded['childTitle'] as String?)?.trim() ?? '';
+          final summary = (decoded['summary'] as String?)?.trim() ?? '';
+          final error = (decoded['error'] as String?)?.trim() ?? '';
+          final combined = '$title $summary $error'.trim();
           return combined.isNotEmpty ? combined : null;
         }
         final text = decoded['text'];
@@ -838,6 +848,15 @@ INSERT INTO session_provider_sessions (
       final error = entry.error?.trim() ?? '';
       final combined = '$summary $error'.trim();
       return combined.isNotEmpty ? (kind: 'compaction', text: combined) : null;
+    }
+    if (entry is ChildCompletionEntry) {
+      final title = entry.childTitle?.trim() ?? '';
+      final summary = entry.summary?.trim() ?? '';
+      final error = entry.error?.trim() ?? '';
+      final combined = '$title $summary $error'.trim();
+      return combined.isNotEmpty
+          ? (kind: 'child_completion', text: combined)
+          : null;
     }
     return null;
   }
@@ -1366,7 +1385,7 @@ INNER JOIN (
       final likePattern =
           '%${trimmed.replaceAll('%', r'\%').replaceAll('_', r'\_')}%';
       final whereParts = <String>[
-        "e.kind IN ('user', 'assistant', 'compaction')",
+        "e.kind IN ('user', 'assistant', 'compaction', 'child_completion')",
         if (!includeDetached) 'e.detached = 0',
         if (normalizedScope == 'branch' &&
             cleanBranchId != null &&
@@ -1476,7 +1495,7 @@ SELECT
   s.updated_at_ms
 FROM transcript_entries e
 JOIN sessions s ON s.id = e.session_id
-WHERE e.detached = 1 AND e.kind IN ('user', 'assistant', 'compaction')
+WHERE e.detached = 1 AND e.kind IN ('user', 'assistant', 'compaction', 'child_completion')
   AND e.payload_json LIKE ? ESCAPE '\\'
 ORDER BY s.updated_at_ms DESC
 LIMIT ?;
@@ -1971,6 +1990,25 @@ ON CONFLICT(agent_id) DO UPDATE SET
               'error': ?error,
             },
           ),
+        ChildCompletionEntry(
+          :final childSessionId,
+          :final childTitle,
+          :final sourceNodeId,
+          :final status,
+          :final summary,
+          :final error,
+        ) =>
+          _SerializedEntry(
+            kind: 'child_completion',
+            payload: <String, Object?>{
+              'childSessionId': childSessionId,
+              'childTitle': ?childTitle,
+              'sourceNodeId': sourceNodeId,
+              'status': status.wireValue,
+              'summary': ?summary,
+              'error': ?error,
+            },
+          ),
       };
 
   static TranscriptEntry? _deserializeEntry(Row row) {
@@ -2150,6 +2188,19 @@ ON CONFLICT(agent_id) DO UPDATE SET
         summary: payload['summary'] as String?,
         tokensBefore: (payload['tokensBefore'] as num?)?.toInt(),
         tokensAfter: (payload['tokensAfter'] as num?)?.toInt(),
+        error: payload['error'] as String?,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
+      ),
+      'child_completion' => ChildCompletionEntry(
+        id: id,
+        timestamp: ts,
+        childSessionId: (payload['childSessionId'] as String?) ?? '',
+        childTitle: payload['childTitle'] as String?,
+        sourceNodeId: (payload['sourceNodeId'] as String?) ?? '',
+        status: ChildCompletionStatus.fromWire(payload['status'] as String?),
+        summary: payload['summary'] as String?,
         error: payload['error'] as String?,
         branchId: branchId,
         detached: detached,

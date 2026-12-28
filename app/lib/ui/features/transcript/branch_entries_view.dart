@@ -14,6 +14,7 @@ import 'markdown_view.dart';
 import 'thought_row.dart';
 import 'tool_call_row.dart';
 import 'turn_stats_footer.dart';
+import 'widgets/child_completion_capsule.dart';
 
 sealed class _BranchRenderSegment {
   const _BranchRenderSegment();
@@ -55,6 +56,7 @@ final class SideBranchEntriesView extends StatelessWidget {
     this.onToolExpandedChanged,
     this.onOpenInTurnGraph,
     this.onOpenSessionPortal,
+    this.resolveNodeName,
     this.onOpenFileLink,
     this.onOpenImage,
     this.onOpenDiffInReview,
@@ -75,6 +77,7 @@ final class SideBranchEntriesView extends StatelessWidget {
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenInTurnGraph;
   final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
+  final String? Function(String nodeId)? resolveNodeName;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
   final ValueChanged<String>? onOpenDiffInReview;
@@ -340,6 +343,18 @@ final class SideBranchEntriesView extends StatelessWidget {
       );
     }
 
+    if (entry is ChildCompletionEntry) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 5),
+        child: ChildCompletionCapsule(
+          key: ValueKey<String>('$keyPrefix-child-${entry.id}'),
+          entry: entry,
+          resolvedNodeName: resolveNodeName?.call(entry.sourceNodeId),
+          onOpenSessionPortal: onOpenSessionPortal,
+        ),
+      );
+    }
+
     final handoffText = entry is ProviderHandoffEntry
         ? '→ ${entry.toAgentName}'
         : agentNameResolver(branch.agentProfileId);
@@ -522,6 +537,7 @@ final class LandedTraceView extends StatelessWidget {
     this.onToolExpandedChanged,
     this.onOpenInTurnGraph,
     this.onOpenSessionPortal,
+    this.resolveNodeName,
     this.onOpenFileLink,
     this.onOpenImage,
     this.onOpenDiffInReview,
@@ -541,6 +557,7 @@ final class LandedTraceView extends StatelessWidget {
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenInTurnGraph;
   final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
+  final String? Function(String nodeId)? resolveNodeName;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
   final ValueChanged<String>? onOpenDiffInReview;

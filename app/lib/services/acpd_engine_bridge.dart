@@ -454,6 +454,8 @@ final class AcpdEngineBridge
                 'sourceSessionTitle': ?q.sourceSessionTitle,
                 if (q.delegationChain.isNotEmpty)
                   'delegationChain': q.delegationChain,
+                if (q.isChildCompletionNotification)
+                  'isChildCompletionNotification': true,
                 if (q.configOverrides.isNotEmpty)
                   'configOverrides': q.configOverrides,
                 if (q.restoreConfigAfterTurn.isNotEmpty)
