@@ -6,6 +6,7 @@ import 'package:acp/acp.dart';
 import '../../agents/agent_adapter.dart';
 import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
+import '../../infra/acpd_ffi_service.dart';
 import '../../infra/clipboard_image.dart';
 import '../../infra/desktop_window.dart';
 import '../../infra/file_preview_loader.dart';
@@ -48,12 +49,18 @@ final class RelayHostHandler implements HostMemoryParticipant {
     required this.getLocalNodeId,
     required this.getLocalDeviceName,
     required this.sendEnvelope,
+    String? localEngineNodeId,
+    this.onLog,
     this.uploadNodeFileStream,
     this.localApiService,
     this.shellAssistant,
     this.skillsRegistry,
     this.acpdEngineBridge,
-  }) {
+  }) : localEngineNodeId =
+           (localEngineNodeId ??
+                   acpdEngineBridge?.localEngineNodeId ??
+                   kDesktopLocalEngineNodeId)
+               .trim() {
     workspaceService.addListener(_onLocalInventorySourceChanged);
     agentRegistry.addListener(_onAgentsChanged);
     if (acpdEngineBridge != null && acpdEngineBridge!.isAvailable) {
@@ -83,6 +90,8 @@ final class RelayHostHandler implements HostMemoryParticipant {
   final bool Function() isRegisteredAsNode;
   final String Function() getLocalNodeId;
   final String Function() getLocalDeviceName;
+  final String localEngineNodeId;
+  final void Function(String message)? onLog;
   final void Function(HubEnvelope envelope) sendEnvelope;
   final NodeFileStreamUploader? uploadNodeFileStream;
 
@@ -205,10 +214,12 @@ final class RelayHostHandler implements HostMemoryParticipant {
       }
     } else if (typeStr == HubMessageType.orchestrationChildCompleted) {
       final localNodeId = getLocalNodeId().trim();
+      final registered = isRegisteredAsNode();
       final outboundPayload = HubChildCompletionRouting.prepareOutboundPayload(
         payload: payload,
         localNodeId: localNodeId,
-        isRegisteredAsNode: isRegisteredAsNode(),
+        localEngineNodeId: localEngineNodeId,
+        isRegisteredAsNode: registered,
       );
       if (outboundPayload != null) {
         sendEnvelope(
@@ -219,6 +230,16 @@ final class RelayHostHandler implements HostMemoryParticipant {
             correlationId: corrId,
             payload: outboundPayload,
           ),
+        );
+      } else {
+        onLog?.call(
+          'WARN: Dropped outbound orchestration.child_completed '
+          '(isRegisteredAsNode=$registered, '
+          'sourceNodeId=${payload['sourceNodeId']}, '
+          'localNodeId=$localNodeId, '
+          'localEngineNodeId=$localEngineNodeId, '
+          'parentNodeId=${payload['parentNodeId']}, '
+          'childSessionId=${payload['childSessionId']})',
         );
       }
       return;
@@ -490,6 +511,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
               !HubChildCompletionRouting.isLocalNodeRef(
                 rawParentNodeId,
                 localNodeId: getLocalNodeId(),
+                localEngineNodeId: localEngineNodeId,
               ))
           ? rawParentNodeId
           : null;
@@ -1170,6 +1192,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
             !HubChildCompletionRouting.isLocalNodeRef(
               rawCallerNodeId,
               localNodeId: getLocalNodeId(),
+              localEngineNodeId: localEngineNodeId,
             ))
         ? rawCallerNodeId
         : null;
@@ -1796,6 +1819,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
     final localPayload = HubChildCompletionRouting.prepareInboundForLocalEngine(
       payload: env.payload,
       localNodeId: getLocalNodeId(),
+      localEngineNodeId: localEngineNodeId,
       ownsLocalParentSession: (sid) => mgr.sessionById(sid) != null,
     );
     if (localPayload == null) return false;
@@ -1827,6 +1851,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
             !HubChildCompletionRouting.isLocalNodeRef(
               callerNodeId,
               localNodeId: getLocalNodeId(),
+              localEngineNodeId: localEngineNodeId,
             ))
         ? callerNodeId
         : null;

@@ -6,6 +6,11 @@ import 'package:flutter/foundation.dart';
 
 import 'log_buffer.dart';
 
+/// Canonical internal engine `nodeId` used by Desktop's embedded Rust `acpd-ffi`
+/// runtime. Shared as a single source of truth across `AcpdFfiService`,
+/// `AcpdEngineBridge`, `HubRelayService`, and `RelayHostHandler`.
+const String kDesktopLocalEngineNodeId = 'desktop-ffi';
+
 /// Host infrastructure adapter managing the embedded Rust `polyglot-acpd` FFI
 /// runtime (`acpd_ffi.dll` / `libacpd_ffi.dylib` / `libacpd_ffi.so`).
 ///
@@ -20,8 +25,12 @@ import 'log_buffer.dart';
 final class AcpdFfiService extends ChangeNotifier {
   AcpdFfiService({
     AcpdFfiRuntime? runtime,
+    String nodeId = kDesktopLocalEngineNodeId,
     this.logBuffer,
-  }) : _runtime = runtime; // ignore: prefer_initializing_formals
+  }) : _runtime = runtime, // ignore: prefer_initializing_formals
+       nodeId = nodeId.trim().isNotEmpty
+           ? nodeId.trim()
+           : kDesktopLocalEngineNodeId;
 
   /// Attempts to open the native `acpd-ffi` library and initialize an embedded
   /// Rust runtime. Returns an unavailable (no-op) service if the shared library
@@ -30,11 +39,14 @@ final class AcpdFfiService extends ChangeNotifier {
     String? libraryPath,
     String? dataDir,
     String? providersDir,
-    String? nodeId,
+    String nodeId = kDesktopLocalEngineNodeId,
     String? nodeName,
     LogBuffer? logBuffer,
     bool registerAsShared = true,
   }) {
+    final resolvedNodeId = nodeId.trim().isNotEmpty
+        ? nodeId.trim()
+        : kDesktopLocalEngineNodeId;
     final disabled =
         (Platform.environment['POLYGLOT_DISABLE_ACPD_FFI'] ?? '').trim() == '1';
     AcpdFfiRuntime? runtime;
@@ -44,7 +56,7 @@ final class AcpdFfiService extends ChangeNotifier {
           libraryPath: libraryPath,
           dataDir: dataDir,
           providersDir: providersDir,
-          nodeId: nodeId,
+          nodeId: resolvedNodeId,
           nodeName: nodeName,
         );
       } catch (err) {
@@ -55,7 +67,11 @@ final class AcpdFfiService extends ChangeNotifier {
         );
       }
     }
-    final service = AcpdFfiService(runtime: runtime, logBuffer: logBuffer);
+    final service = AcpdFfiService(
+      runtime: runtime,
+      nodeId: resolvedNodeId,
+      logBuffer: logBuffer,
+    );
     if (runtime != null) {
       logBuffer?.add(
         LogSource.app,
@@ -87,7 +103,10 @@ final class AcpdFfiService extends ChangeNotifier {
             '1') {
       return null;
     }
-    final initialized = AcpdFfiService.initialize(registerAsShared: true);
+    final initialized = AcpdFfiService.initialize(
+      nodeId: kDesktopLocalEngineNodeId,
+      registerAsShared: true,
+    );
     return initialized.isAvailable ? initialized._runtime : null;
   }
 
@@ -97,6 +116,9 @@ final class AcpdFfiService extends ChangeNotifier {
   }
 
   AcpdFfiRuntime? _runtime;
+
+  /// Effective internal `nodeId` passed to the embedded Rust `acpd-ffi` engine.
+  final String nodeId;
   final LogBuffer? logBuffer;
   bool _disposed = false;
 

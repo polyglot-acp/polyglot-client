@@ -12,6 +12,7 @@ import 'package:polyglot_core/polyglot_core.dart'
 
 import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
+import '../infra/acpd_ffi_service.dart';
 import '../infra/diagnostics_bundle.dart';
 import '../infra/file_preview_loader.dart';
 import '../infra/host_memory_governance.dart';
@@ -60,13 +61,19 @@ final class HubRelayService extends ChangeNotifier
     this.knowledgeService,
     this.knowledgeMcpHandler,
     HubRelayClient? client,
+    String? localEngineNodeId,
     String? appVersionOverride,
     this.heartbeatInterval = const Duration(seconds: 25),
     this.heartbeatTimeout = const Duration(seconds: 12),
     this.initialReconnectDelay = const Duration(seconds: 2),
     this.maxReconnectDelay = const Duration(seconds: 30),
     this.autoReconnect = true,
-  }) : _appVersion = appVersionOverride ?? DiagnosticsBundleBuilder.appVersion {
+  }) : _appVersion = appVersionOverride ?? DiagnosticsBundleBuilder.appVersion,
+       _localEngineNodeId =
+           (localEngineNodeId ??
+                   acpdEngineBridge?.localEngineNodeId ??
+                   kDesktopLocalEngineNodeId)
+               .trim() {
     _transport = HubClientTransport(
       client: client,
       configProvider: _buildConnectionConfig,
@@ -170,6 +177,8 @@ final class HubRelayService extends ChangeNotifier
       isRegisteredAsNode: () => isRegisteredAsNode,
       getLocalNodeId: () => localNodeId,
       getLocalDeviceName: () => localDeviceName,
+      localEngineNodeId: _localEngineNodeId,
+      onLog: _log,
       sendEnvelope: _transport.sendIfOpen,
       uploadNodeFileStream:
           ({
@@ -215,6 +224,7 @@ final class HubRelayService extends ChangeNotifier
   final KnowledgeService? knowledgeService;
   final KnowledgeMcpHandler? knowledgeMcpHandler;
   final String _appVersion;
+  final String _localEngineNodeId;
   final Duration heartbeatInterval;
   final Duration heartbeatTimeout;
   final Duration initialReconnectDelay;

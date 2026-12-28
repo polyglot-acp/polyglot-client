@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/infra/acpd_ffi_service.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/log_buffer.dart';
@@ -373,7 +374,7 @@ void main() {
     );
 
     test(
-      'symmetric Hub round-trip: outbound child_completed forwards to remote peer and inbound feeds local acpd-core without echo loops',
+      'symmetric Hub round-trip: outbound desktop-ffi child_completed forwards to remote peer, inbound rewrites parentNodeId to localEngineNodeId, empty sourceNodeId falls back, and echo loops log WARN without forwarding',
       () async {
         // Create a real local parent session on remotePeer so hydration succeeds.
         final parentController = remotePeer.sessionManager.createSession(
@@ -383,7 +384,8 @@ void main() {
         );
         final parentSessionId = parentController.state.id;
 
-        // 1. Desktop acpd-core emits orchestration.child_completed targeting remotePeer.
+        // 1. Desktop acpd-core emits orchestration.child_completed using real
+        // Desktop engine nodeId ('desktop-ffi') targeting remotePeer.
         desktopHost.fakeEngine.emit(<String, Object?>{
           'version': kHubProtocolVersion,
           'id': generateHubMessageId(),
@@ -392,7 +394,7 @@ void main() {
             'parentNodeId': remotePeer.deviceId,
             'parentSessionId': parentSessionId,
             'childSessionId': 'sess-desktop-child-1',
-            'sourceNodeId': 'acpd-local',
+            'sourceNodeId': kDesktopLocalEngineNodeId,
             'sourceSessionId': 'sess-desktop-child-1',
             'status': 'completed',
             'summary': 'Desktop child finished cleanly.',
@@ -401,7 +403,7 @@ void main() {
           },
         });
 
-        // Hub should receive sourceNodeId rewritten to desktopHost.deviceId.
+        // Hub should receive sourceNodeId rewritten from 'desktop-ffi' to desktopHost.deviceId.
         await _waitUntil(() => hub.childCompletedPayloads.isNotEmpty);
         expect(
           hub.childCompletedPayloads.single['sourceNodeId'],
@@ -413,7 +415,7 @@ void main() {
         );
 
         // remotePeer's acpd-core should receive orchestration.child_completed
-        // with parentNodeId stripped (so acpd-core's is_local_parent_node accepts it).
+        // with parentNodeId rewritten to its localEngineNodeId ('desktop-ffi').
         await _waitUntil(
           () => remotePeer.fakeEngine.sentEnvelopes.any(
             (e) => e['type'] == HubMessageType.orchestrationChildCompleted,
@@ -424,15 +426,45 @@ void main() {
         );
         final inboundPayload = (inboundEnv['payload']! as Map)
             .cast<String, Object?>();
-        expect(inboundPayload.containsKey('parentNodeId'), isFalse);
+        expect(inboundPayload['parentNodeId'], kDesktopLocalEngineNodeId);
         expect(inboundPayload['parentSessionId'], parentSessionId);
         expect(inboundPayload['sourceNodeId'], desktopHost.deviceId);
         expect(inboundPayload['notifyParentOnComplete'], isTrue);
 
-        // 2. Echo-loop guard: if desktopHost's acpd-core re-emits a remote-originated
-        // child_completed (sourceNodeId != acpd-local / desktopHost.deviceId),
-        // Desktop must NOT re-forward it to Hub.
-        final hubCountBefore = hub.childCompletedPayloads.length;
+        // 2. Empty sourceNodeId falls back to desktopHost.deviceId and forwards.
+        final hubCountBeforeEmpty = hub.childCompletedPayloads.length;
+        desktopHost.fakeEngine.emit(<String, Object?>{
+          'version': kHubProtocolVersion,
+          'id': generateHubMessageId(),
+          'type': HubMessageType.orchestrationChildCompleted,
+          'payload': <String, Object?>{
+            'parentNodeId': remotePeer.deviceId,
+            'parentSessionId': parentSessionId,
+            'childSessionId': 'sess-desktop-child-empty-src',
+            'sourceNodeId': '',
+            'sourceSessionId': 'sess-desktop-child-empty-src',
+            'status': 'completed',
+            'summary': 'Empty sourceNodeId fallback.',
+            'completedAt': '2026-12-27T17:10:30Z',
+            'notifyParentOnComplete': true,
+          },
+        });
+        await _waitUntil(
+          () => hub.childCompletedPayloads.length > hubCountBeforeEmpty,
+        );
+        expect(
+          hub.childCompletedPayloads.last['sourceNodeId'],
+          desktopHost.deviceId,
+        );
+        expect(
+          hub.childCompletedPayloads.last['childSessionId'],
+          'sess-desktop-child-empty-src',
+        );
+
+        // 3. Echo-loop guard: if desktopHost's acpd-core re-emits a remote-originated
+        // child_completed (sourceNodeId != desktop-ffi / desktopHost.deviceId),
+        // Desktop must NOT re-forward it to Hub AND must emit an explicit WARN log.
+        final hubCountBeforeEcho = hub.childCompletedPayloads.length;
         desktopHost.fakeEngine.emit(<String, Object?>{
           'version': kHubProtocolVersion,
           'id': generateHubMessageId(),
@@ -449,8 +481,29 @@ void main() {
             'notifyParentOnComplete': true,
           },
         });
+        await _waitUntil(
+          () => desktopHost.logBuffer.entries.any(
+            (e) =>
+                e.message.contains('WARN') &&
+                e.message.contains('sess-phone-child-echo'),
+          ),
+        );
         await Future<void>.delayed(const Duration(milliseconds: 120));
-        expect(hub.childCompletedPayloads.length, hubCountBefore);
+        expect(hub.childCompletedPayloads.length, hubCountBeforeEcho);
+
+        final warnLog = desktopHost.logBuffer.entries.lastWhere(
+          (e) =>
+              e.message.contains('WARN') &&
+              e.message.contains('sess-phone-child-echo'),
+        );
+        expect(warnLog.message, contains('sourceNodeId=${remotePeer.deviceId}'));
+        expect(warnLog.message, contains('localNodeId=${desktopHost.deviceId}'));
+        expect(
+          warnLog.message,
+          contains('localEngineNodeId=$kDesktopLocalEngineNodeId'),
+        );
+        expect(warnLog.message, contains('parentNodeId=${desktopHost.deviceId}'));
+        expect(warnLog.message, contains('childSessionId=sess-phone-child-echo'));
       },
     );
 

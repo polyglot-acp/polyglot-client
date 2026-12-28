@@ -27,7 +27,8 @@ final class AcpdEngineBridge
     required AcpdFfiService ffiService,
     this.agentRegistry,
   }) : _isAvailableCheck = (() => ffiService.isAvailable),
-       _sendRawEnvelope = ffiService.sendEngineEnvelope {
+       _sendRawEnvelope = ffiService.sendEngineEnvelope,
+       localEngineNodeId = ffiService.nodeId {
     if (ffiService.isAvailable) {
       _eventSub = ffiService.engineEvents.listen(_handleEngineEvent);
       if (agentRegistry != null) {
@@ -43,9 +44,13 @@ final class AcpdEngineBridge
     required Stream<Map<String, Object?>> events,
     required bool Function(Map<String, Object?> envelope) sendEnvelope,
     bool Function()? isAvailableCheck,
+    String localEngineNodeId = kDesktopLocalEngineNodeId,
     this.agentRegistry,
   }) : _isAvailableCheck = isAvailableCheck ?? (() => true),
-       _sendRawEnvelope = sendEnvelope {
+       _sendRawEnvelope = sendEnvelope,
+       localEngineNodeId = localEngineNodeId.trim().isNotEmpty
+           ? localEngineNodeId.trim()
+           : kDesktopLocalEngineNodeId {
     _eventSub = events.listen(_handleEngineEvent);
     if (agentRegistry != null && isAvailable) {
       syncProvidersFromRegistry(agentRegistry!);
@@ -55,6 +60,10 @@ final class AcpdEngineBridge
 
   final bool Function() _isAvailableCheck;
   final bool Function(Map<String, Object?> envelope) _sendRawEnvelope;
+
+  /// Canonical internal `nodeId` configured for the underlying embedded Rust
+  /// `acpd-core` engine.
+  final String localEngineNodeId;
   final AgentRegistry? agentRegistry;
 
   StreamSubscription<Map<String, Object?>>? _eventSub;

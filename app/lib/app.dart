@@ -184,10 +184,14 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _acpdFfiService = attachRollingLogs
         ? AcpdFfiService.initialize(
             dataDir: _paths.appDataDir,
+            nodeId: kDesktopLocalEngineNodeId,
             logBuffer: _logBuffer,
             registerAsShared: true,
           )
-        : AcpdFfiService(logBuffer: _logBuffer);
+        : AcpdFfiService(
+            nodeId: kDesktopLocalEngineNodeId,
+            logBuffer: _logBuffer,
+          );
     _processRunner = const IoProcessRunner();
     _agentRegistry = AgentRegistry(
       processRunner: _processRunner,
@@ -348,6 +352,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       skillsRegistry: _skillsRegistry,
       logBuffer: _logBuffer,
       acpdEngineBridge: _acpdEngineBridge,
+      localEngineNodeId: kDesktopLocalEngineNodeId,
       knowledgeService: _knowledgeService,
       knowledgeMcpHandler: _knowledgeMcpHandler,
     );

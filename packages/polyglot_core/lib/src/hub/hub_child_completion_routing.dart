@@ -1,31 +1,27 @@
-/// Symmetric cross-node routing, node-alias normalization, and anti-echo guards
-/// for asynchronous `orchestration.child_completed` push events (`TD-002a`).
+/// Symmetric cross-node routing, single-source engine node normalization, and
+/// anti-echo guards for asynchronous `orchestration.child_completed` push
+/// events (`TD-002a`).
 ///
 /// Shared by every Polyglot host node (Desktop, Mobile, and future peers) so
 /// every `acpd-core` instance both emits and consumes parent-wakeup callbacks
-/// through one canonical implementation.
+/// through one canonical implementation without handwritten alias tables.
 abstract final class HubChildCompletionRouting {
-  /// Default internal engine node aliases normalized to and from a node's
-  /// paired Relay Hub `deviceId`.
-  static const Set<String> defaultLocalEngineAliases = <String>{
-    'acpd-local',
-    'android-local',
-    'local',
-    '__local__',
-  };
+  static String _trimmedString(Object? value) =>
+      value is String ? value.trim() : '';
 
   /// Returns `true` when [nodeId] refers to this local node via an empty value,
-  /// exact match with [localNodeId], or membership in [localEngineAliases].
+  /// exact match with [localNodeId], or exact match with [localEngineNodeId].
   static bool isLocalNodeRef(
     String? nodeId, {
     required String localNodeId,
-    Set<String> localEngineAliases = defaultLocalEngineAliases,
+    required String localEngineNodeId,
   }) {
     final cleanTarget = nodeId?.trim() ?? '';
     if (cleanTarget.isEmpty) return true;
     final cleanLocal = localNodeId.trim();
     if (cleanLocal.isNotEmpty && cleanTarget == cleanLocal) return true;
-    return localEngineAliases.contains(cleanTarget);
+    final cleanEngine = localEngineNodeId.trim();
+    return cleanEngine.isNotEmpty && cleanTarget == cleanEngine;
   }
 
   /// Resolves whether a delegated turn opts in to parent session auto-wakeup
@@ -53,31 +49,33 @@ abstract final class HubChildCompletionRouting {
   /// empty [localNodeId], or the payload originated from a different remote
   /// node (preventing inbound-to-outbound echo loops).
   ///
-  /// Rewrites local aliases in `sourceNodeId` (and same-node `parentNodeId`) to
-  /// [localNodeId] while preserving any remote `parentNodeId` verbatim.
+  /// Rewrites empty or [localEngineNodeId]-matching `sourceNodeId` (and
+  /// same-node `parentNodeId`) to [localNodeId] while preserving any remote
+  /// `parentNodeId` verbatim.
   static Map<String, Object?>? prepareOutboundPayload({
     required Map<String, Object?> payload,
     required String localNodeId,
+    required String localEngineNodeId,
     required bool isRegisteredAsNode,
-    Set<String> localEngineAliases = defaultLocalEngineAliases,
   }) {
     final cleanLocal = localNodeId.trim();
     if (!isRegisteredAsNode || cleanLocal.isEmpty) return null;
 
-    final rawSource = (payload['sourceNodeId'] as String?)?.trim() ?? '';
+    final cleanEngine = localEngineNodeId.trim();
+    final rawSource = _trimmedString(payload['sourceNodeId']);
     final originatesLocally =
         rawSource.isEmpty ||
         rawSource == cleanLocal ||
-        localEngineAliases.contains(rawSource);
+        (cleanEngine.isNotEmpty && rawSource == cleanEngine);
     if (!originatesLocally) return null;
 
     final rewritten = Map<String, Object?>.of(payload);
-    if (rawSource.isEmpty || localEngineAliases.contains(rawSource)) {
-      rewritten['sourceNodeId'] = cleanLocal;
-    }
+    rewritten['sourceNodeId'] = cleanLocal;
 
-    final rawParent = (rewritten['parentNodeId'] as String?)?.trim() ?? '';
-    if (rawParent.isNotEmpty && localEngineAliases.contains(rawParent)) {
+    final rawParent = _trimmedString(rewritten['parentNodeId']);
+    if (rawParent.isNotEmpty &&
+        ((cleanEngine.isNotEmpty && rawParent == cleanEngine) ||
+            rawParent == cleanLocal)) {
       rewritten['parentNodeId'] = cleanLocal;
     }
     return rewritten;
@@ -87,39 +85,38 @@ abstract final class HubChildCompletionRouting {
   /// returns a local-engine-ready copy when this node owns the parent session.
   ///
   /// Returns `null` when:
-  /// - `sourceNodeId` matches [localNodeId] or [localEngineAliases] (self-echo),
+  /// - `sourceNodeId` matches [localNodeId] or [localEngineNodeId] (self-echo),
   /// - `parentNodeId` names a different remote node, or
   /// - `parentNodeId` is omitted and [ownsLocalParentSession] rejects
   ///   `parentSessionId`.
   ///
   /// Normalizes `parentNodeId` to [localEngineNodeId] (or strips it when
-  /// [localEngineNodeId] is null/empty) so embedded `acpd-core`'s
+  /// [localEngineNodeId] is empty) so embedded `acpd-core`'s
   /// `is_local_parent_node()` matches even when the engine's internal `node_id`
   /// differs from the paired Hub `deviceId`.
   static Map<String, Object?>? prepareInboundForLocalEngine({
     required Map<String, Object?> payload,
     required String localNodeId,
-    Set<String> localEngineAliases = defaultLocalEngineAliases,
-    String? localEngineNodeId,
+    required String localEngineNodeId,
     bool Function(String parentSessionId)? ownsLocalParentSession,
   }) {
     final cleanLocal = localNodeId.trim();
-    final sourceNodeId = (payload['sourceNodeId'] as String?)?.trim() ?? '';
+    final cleanEngine = localEngineNodeId.trim();
+    final sourceNodeId = _trimmedString(payload['sourceNodeId']);
     if (sourceNodeId.isNotEmpty &&
-        (localEngineAliases.contains(sourceNodeId) ||
+        ((cleanEngine.isNotEmpty && sourceNodeId == cleanEngine) ||
             (cleanLocal.isNotEmpty && sourceNodeId == cleanLocal))) {
       return null;
     }
 
-    final parentNodeId = (payload['parentNodeId'] as String?)?.trim() ?? '';
-    final parentSessionId =
-        (payload['parentSessionId'] as String?)?.trim() ?? '';
+    final parentNodeId = _trimmedString(payload['parentNodeId']);
+    final parentSessionId = _trimmedString(payload['parentSessionId']);
     if (parentSessionId.isEmpty) return null;
 
     final bool targetsLocalNode;
     if (parentNodeId.isNotEmpty) {
       targetsLocalNode =
-          localEngineAliases.contains(parentNodeId) ||
+          (cleanEngine.isNotEmpty && parentNodeId == cleanEngine) ||
           (cleanLocal.isNotEmpty && parentNodeId == cleanLocal);
     } else {
       targetsLocalNode = ownsLocalParentSession?.call(parentSessionId) ?? false;
@@ -127,9 +124,8 @@ abstract final class HubChildCompletionRouting {
     if (!targetsLocalNode) return null;
 
     final rewritten = Map<String, Object?>.of(payload);
-    final cleanEngineNodeId = localEngineNodeId?.trim() ?? '';
-    if (cleanEngineNodeId.isNotEmpty) {
-      rewritten['parentNodeId'] = cleanEngineNodeId;
+    if (cleanEngine.isNotEmpty) {
+      rewritten['parentNodeId'] = cleanEngine;
     } else {
       rewritten.remove('parentNodeId');
     }
