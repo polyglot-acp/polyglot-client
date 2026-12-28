@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -172,6 +171,22 @@ final class HubRelayService extends ChangeNotifier
       getLocalNodeId: () => localNodeId,
       getLocalDeviceName: () => localDeviceName,
       sendEnvelope: _transport.sendIfOpen,
+      uploadNodeFileStream:
+          ({
+            required nodeId,
+            required streamId,
+            required body,
+            required contentType,
+            contentLength,
+            etag,
+          }) => _transport.uploadNodeFileStream(
+            nodeId: nodeId,
+            streamId: streamId,
+            body: body,
+            contentType: contentType,
+            contentLength: contentLength,
+            etag: etag,
+          ),
     );
     knowledgeService?.attachHubRelayBridge(
       getLocalNodeId: () => localNodeId,
@@ -805,7 +820,7 @@ final class HubRelayService extends ChangeNotifier
     return future;
   }
 
-  /// Reads a raw previewable artifact from remote [nodeId] via `node.file.read`.
+  /// Reads UTF-8 text content and metadata from remote [nodeId] via `node.file.read`.
   Future<HubRemoteFileReadResult> readRemoteFile({
     required String nodeId,
     required String path,
@@ -820,9 +835,27 @@ final class HubRelayService extends ChangeNotifier
     forceRefresh: forceRefresh,
   );
 
-  /// Reads a remote artifact and decodes it directly into a ready-to-render
-  /// [FilePreviewPayload] so preview widgets stay completely agnostic to
-  /// Hub wire models and base64 decoding.
+  /// Streams raw binary file bytes from remote [nodeId] via
+  /// `GET /v1/nodes/{nodeId}/files/raw`.
+  Future<HubRemoteFileBytesResult> fetchRemoteFileBytes({
+    required String nodeId,
+    required String path,
+    String? workspacePath,
+    int? maxWidth,
+    Duration? timeout,
+    HubRelayCancellationToken? cancelToken,
+  }) => _transport.fetchRemoteFileBytes(
+    nodeId: nodeId,
+    path: path,
+    workspacePath: workspacePath,
+    maxWidth: maxWidth,
+    timeout: timeout,
+    cancelToken: cancelToken,
+  );
+
+  /// Reads a remote artifact into a ready-to-render [FilePreviewPayload],
+  /// streaming binary payloads over HTTP `/v1/nodes/{nodeId}/files/raw`
+  /// without WebSocket base64 encoding.
   Future<FilePreviewPayload> readRemoteFilePayload({
     required String nodeId,
     required String path,
@@ -847,15 +880,31 @@ final class HubRelayService extends ChangeNotifier
         workspacePath: workspacePath,
         forceRefresh: forceRefresh,
       );
-      Uint8List? decodedBytes;
-      if (remote.base64Bytes != null && remote.base64Bytes!.isNotEmpty) {
-        decodedBytes = base64Decode(remote.base64Bytes!);
+      Uint8List? streamedBytes;
+      String? effectiveMime = mimeTypeOverride ?? remote.mimeType;
+      String? effectiveError = remote.error;
+      final isBinaryAsset =
+          remote.exists &&
+          (remote.isBinary ||
+              (remote.mimeType.startsWith('image/') &&
+                  remote.mimeType != 'image/svg+xml'));
+      if (isBinaryAsset) {
+        final raw = await fetchRemoteFileBytes(
+          nodeId: nodeId,
+          path: path,
+          workspacePath: workspacePath,
+        );
+        streamedBytes = raw.bytes;
+        if (mimeTypeOverride == null && raw.mimeType.isNotEmpty) {
+          effectiveMime = raw.mimeType;
+        }
+        effectiveError = null;
       }
       final baseDesc = FilePreviewDescriptor.fromPath(
         remote.resolvedPath.isNotEmpty ? remote.resolvedPath : path,
-        mimeTypeOverride: mimeTypeOverride ?? remote.mimeType,
-        byteSize: remote.byteSize ?? decodedBytes?.length,
-        headerBytes: decodedBytes,
+        mimeTypeOverride: effectiveMime,
+        byteSize: remote.byteSize ?? streamedBytes?.length,
+        headerBytes: streamedBytes,
       );
       final desc = FilePreviewDescriptor(
         path: baseDesc.path,
@@ -872,7 +921,7 @@ final class HubRelayService extends ChangeNotifier
       return FilePreviewPayload(
         descriptor: desc,
         text: text,
-        bytes: decodedBytes,
+        bytes: streamedBytes,
         diffBaselineText: diffOldTextOverride ?? remote.diffBaselineText,
         diffBaselineLabel: diffOldTextOverride != null
             ? 'Before edit'
@@ -883,7 +932,7 @@ final class HubRelayService extends ChangeNotifier
         modifiedAt: remote.modifiedAtMs != null
             ? DateTime.fromMillisecondsSinceEpoch(remote.modifiedAtMs!)
             : null,
-        error: remote.error,
+        error: effectiveError,
       );
     } catch (err) {
       return FilePreviewPayload(
@@ -1105,6 +1154,8 @@ final class HubRelayService extends ChangeNotifier
         unawaited(_hostHandler.handleNodeFileRead(env));
       case HubMessageType.nodeFileWrite:
         unawaited(_hostHandler.handleNodeFileWrite(env));
+      case HubMessageType.nodeFileStreamPull:
+        unawaited(_hostHandler.handleNodeFileStreamPull(env));
       case HubMessageType.nodeFileTransferInit:
       case HubMessageType.nodeFileTransferChunk:
       case HubMessageType.nodeFileTransferCommit:

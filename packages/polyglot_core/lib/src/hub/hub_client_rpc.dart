@@ -710,7 +710,10 @@ extension HubClientTransportRpc on HubClientTransport {
     );
   }
 
-  /// Reads a raw previewable artifact from remote [nodeId] via `node.file.read`.
+  /// Reads UTF-8 text content and metadata from remote [nodeId] via `node.file.read`.
+  ///
+  /// Binary file payloads are forbidden over WebSocket JSON; call
+  /// [fetchRemoteFileBytes] to stream raw binary bytes over HTTP instead.
   Future<HubRemoteFileReadResult> readRemoteFile({
     required String nodeId,
     required String path,
@@ -759,6 +762,64 @@ extension HubClientTransportRpc on HubClientTransport {
       }
     }
     return result;
+  }
+
+  /// Streams raw binary file bytes from remote [nodeId] via
+  /// `GET /v1/nodes/{nodeId}/files/raw`.
+  Future<HubRemoteFileBytesResult> fetchRemoteFileBytes({
+    required String nodeId,
+    required String path,
+    String? workspacePath,
+    int? maxWidth,
+    Duration? timeout,
+    HubRelayCancellationToken? cancelToken,
+    HubClientConnectionConfig? config,
+  }) async {
+    final effectiveConfig = config ?? _resolveConfig();
+    if (effectiveConfig == null || !effectiveConfig.hasPairing) {
+      throw const HubRelayException('Relay Hub is not paired yet.');
+    }
+    final baseUri = parseHubBaseUri(effectiveConfig.serverUrl);
+    return _client.fetchRemoteFileBytes(
+      baseUri: baseUri,
+      token: effectiveConfig.token,
+      nodeId: nodeId,
+      path: path,
+      workspacePath: workspacePath,
+      maxWidth: maxWidth,
+      timeout: timeout,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// Uploads raw binary file bytes to the Hub's synchronous pipe endpoint via
+  /// `PUT /v1/nodes/{nodeId}/file-streams/{streamId}`.
+  Future<void> uploadNodeFileStream({
+    required String nodeId,
+    required String streamId,
+    required Stream<List<int>> body,
+    required String contentType,
+    int? contentLength,
+    String? etag,
+    Duration? timeout,
+    HubClientConnectionConfig? config,
+  }) async {
+    final effectiveConfig = config ?? _resolveConfig();
+    if (effectiveConfig == null || !effectiveConfig.hasPairing) {
+      throw const HubRelayException('Relay Hub is not paired yet.');
+    }
+    final baseUri = parseHubBaseUri(effectiveConfig.serverUrl);
+    await _client.uploadNodeFileStream(
+      baseUri: baseUri,
+      token: effectiveConfig.token,
+      nodeId: nodeId,
+      streamId: streamId,
+      body: body,
+      contentType: contentType,
+      contentLength: contentLength,
+      etag: etag,
+      timeout: timeout,
+    );
   }
 
   /// Writes updated UTF-8 text content to a remote file on [nodeId] via

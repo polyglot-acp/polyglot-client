@@ -1313,7 +1313,18 @@ void main() {
         expect(readPng.exists, isTrue);
         expect(readPng.isBinary, isTrue);
         expect(readPng.mimeType, 'image/png');
-        expect(base64Decode(readPng.base64Bytes!), pngBytes);
+        expect(readPng.text, isNull);
+        expect(readPng.error, contains('/v1/nodes/{nodeId}/files/raw'));
+        expect(readPng.toJson().containsKey('base64Bytes'), isFalse);
+
+        final rawPng = await desktopB.relayService.fetchRemoteFileBytes(
+          nodeId: nodeA.nodeId,
+          path: 'shot.png',
+          workspacePath: desktopA.tmpDir.path,
+        );
+        expect(rawPng.mimeType, 'image/png');
+        expect(rawPng.bytes, pngBytes);
+        expect(rawPng.etag, isNotNull);
 
         await desktopB.relayService.writeRemoteFile(
           nodeId: nodeA.nodeId,
@@ -1502,6 +1513,12 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
+        final prevHttpOverrides = HttpOverrides.current;
+        HttpOverrides.global = PassthroughHttpOverrides();
+        addTearDown(() {
+          HttpOverrides.global = prevHttpOverrides;
+        });
+
         final setup = await tester.runAsync(() async {
           final hub = await TestHubServer.start();
           final desktopA = await _DesktopHarness.create(label: 'ui_first_a_');
@@ -1639,6 +1656,12 @@ void main() {
         addTearDown(() {
           tester.view.resetPhysicalSize();
           tester.view.resetDevicePixelRatio();
+        });
+
+        final prevHttpOverrides = HttpOverrides.current;
+        HttpOverrides.global = PassthroughHttpOverrides();
+        addTearDown(() {
+          HttpOverrides.global = prevHttpOverrides;
         });
 
         final setup = await tester.runAsync(() async {
@@ -1953,6 +1976,12 @@ void main() {
         addTearDown(() {
           tester.view.resetPhysicalSize();
           tester.view.resetDevicePixelRatio();
+        });
+
+        final prevHttpOverrides = HttpOverrides.current;
+        HttpOverrides.global = PassthroughHttpOverrides();
+        addTearDown(() {
+          HttpOverrides.global = prevHttpOverrides;
         });
 
         final setup = await tester.runAsync(() async {

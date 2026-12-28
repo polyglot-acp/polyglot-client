@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../http/polyglot_http_client.dart';
 import 'hub_protocol_types.dart';
@@ -300,6 +301,208 @@ final class HubRelayClient {
       rethrow;
     } finally {
       cancelToken?.removeListener(cancelListener);
+      client.close(force: true);
+    }
+  }
+
+  /// Downloads raw binary file bytes from a remote node via
+  /// `GET /v1/nodes/{nodeId}/files/raw`.
+  Future<HubRemoteFileBytesResult> fetchRemoteFileBytes({
+    required Uri baseUri,
+    required String token,
+    required String nodeId,
+    required String path,
+    String? workspacePath,
+    int? maxWidth,
+    Duration? timeout,
+    HubRelayCancellationToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw const HubRelayCancelledException('File stream download cancelled');
+    }
+    final effectiveTimeout = timeout ?? const Duration(seconds: 30);
+    final basePath = baseUri.path.endsWith('/')
+        ? baseUri.path.substring(0, baseUri.path.length - 1)
+        : baseUri.path;
+    final query = <String, String>{
+      'path': path,
+      if (workspacePath != null && workspacePath.trim().isNotEmpty)
+        'workspacePath': workspacePath.trim(),
+      if (maxWidth != null && maxWidth > 0) 'maxWidth': '$maxWidth',
+    };
+    final uri = baseUri.replace(
+      path: '$basePath/v1/nodes/${Uri.encodeComponent(nodeId)}/files/raw',
+      queryParameters: query,
+    );
+    final client = _createHttpClient(uri);
+    void cancelListener() {
+      try {
+        client.close(force: true);
+      } catch (_) {}
+    }
+
+    cancelToken?.addListener(cancelListener);
+    try {
+      final req = await client.openUrl('GET', uri).timeout(effectiveTimeout);
+      if (token.isNotEmpty) {
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
+      final resp = await req.close().timeout(effectiveTimeout);
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in resp.timeout(effectiveTimeout)) {
+        if (cancelToken?.isCancelled == true) {
+          throw const HubRelayCancelledException(
+            'File stream download cancelled',
+          );
+        }
+        builder.add(chunk);
+      }
+      final rawBytes = builder.takeBytes();
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        String message = 'HTTP ${resp.statusCode} downloading $path';
+        String? code;
+        try {
+          final decoded = _asJsonMap(jsonDecode(utf8.decode(rawBytes)));
+          final errText = _asString(decoded['error']);
+          if (errText.isNotEmpty) message = errText;
+          final errCode = _asString(decoded['code']);
+          if (errCode.isNotEmpty) code = errCode;
+        } catch (_) {
+          // Non-JSON error body; keep HTTP status summary.
+        }
+        throw HubRelayException(
+          message,
+          statusCode: resp.statusCode,
+          code: code,
+        );
+      }
+      final rawMime = resp.headers.value(HttpHeaders.contentTypeHeader) ?? '';
+      final mimeType = rawMime.split(';').first.trim().isNotEmpty
+          ? rawMime.split(';').first.trim()
+          : 'application/octet-stream';
+      final etag = resp.headers.value(HttpHeaders.etagHeader)?.trim();
+      final declaredLen = resp.contentLength >= 0 ? resp.contentLength : null;
+      return HubRemoteFileBytesResult(
+        bytes: rawBytes,
+        mimeType: mimeType,
+        etag: (etag != null && etag.isNotEmpty) ? etag : null,
+        contentLength: declaredLen,
+      );
+    } on HubRelayCancelledException {
+      rethrow;
+    } on TimeoutException {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException(
+          'File stream download cancelled',
+        );
+      }
+      throw HubRelayException(
+        'Streaming remote file $path timed out.',
+        statusCode: 504,
+        code: 'stream_timeout',
+      );
+    } on SocketException catch (err) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException(
+          'File stream download cancelled',
+        );
+      }
+      throw HubRelayException(
+        'Cannot reach ${uri.authority}: ${err.message}',
+        statusCode: 503,
+        code: 'network_error',
+      );
+    } catch (_) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException(
+          'File stream download cancelled',
+        );
+      }
+      rethrow;
+    } finally {
+      cancelToken?.removeListener(cancelListener);
+      client.close(force: true);
+    }
+  }
+
+  /// Streams raw binary file bytes to the Hub's synchronous pipe endpoint via
+  /// `PUT /v1/nodes/{nodeId}/file-streams/{streamId}`.
+  Future<void> uploadNodeFileStream({
+    required Uri baseUri,
+    required String token,
+    required String nodeId,
+    required String streamId,
+    required Stream<List<int>> body,
+    required String contentType,
+    int? contentLength,
+    String? etag,
+    Duration? timeout,
+  }) async {
+    final effectiveTimeout = timeout ?? const Duration(seconds: 60);
+    final basePath = baseUri.path.endsWith('/')
+        ? baseUri.path.substring(0, baseUri.path.length - 1)
+        : baseUri.path;
+    final uri = baseUri.replace(
+      path:
+          '$basePath/v1/nodes/${Uri.encodeComponent(nodeId)}'
+          '/file-streams/${Uri.encodeComponent(streamId)}',
+      queryParameters: null,
+    );
+    final client = _createHttpClient(uri);
+    try {
+      final req = await client.openUrl('PUT', uri).timeout(effectiveTimeout);
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      req.headers.set(
+        HttpHeaders.contentTypeHeader,
+        contentType.trim().isNotEmpty
+            ? contentType.trim()
+            : 'application/octet-stream',
+      );
+      if (token.isNotEmpty) {
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
+      if (etag != null && etag.trim().isNotEmpty) {
+        req.headers.set(HttpHeaders.etagHeader, etag.trim());
+      }
+      if (contentLength != null && contentLength >= 0) {
+        req.contentLength = contentLength;
+      }
+      await req.addStream(body);
+      final resp = await req.close().timeout(effectiveTimeout);
+      final rawBody = await utf8.decoder
+          .bind(resp)
+          .join()
+          .timeout(effectiveTimeout);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        String message =
+            'HTTP ${resp.statusCode} uploading file stream ${uri.path}';
+        String? code;
+        try {
+          final decoded = _asJsonMap(jsonDecode(rawBody));
+          final errText = _asString(decoded['error']);
+          if (errText.isNotEmpty) message = errText;
+          final errCode = _asString(decoded['code']);
+          if (errCode.isNotEmpty) code = errCode;
+        } catch (_) {}
+        throw HubRelayException(
+          message,
+          statusCode: resp.statusCode,
+          code: code,
+        );
+      }
+    } on TimeoutException {
+      throw HubRelayException(
+        'Uploading file stream $streamId timed out.',
+        statusCode: 504,
+        code: 'stream_timeout',
+      );
+    } on SocketException catch (err) {
+      throw HubRelayException(
+        'Cannot reach ${uri.authority}: ${err.message}',
+        statusCode: 503,
+        code: 'network_error',
+      );
+    } finally {
       client.close(force: true);
     }
   }

@@ -25,6 +25,7 @@ export 'package:polyglot_core/polyglot_core.dart'
         HubRemoteConfigChoice,
         HubRemoteConfigOption,
         HubRemoteDiff,
+        HubRemoteFileBytesResult,
         HubRemoteFileReadResult,
         HubRemotePendingPermission,
         HubRemotePermissionOption,

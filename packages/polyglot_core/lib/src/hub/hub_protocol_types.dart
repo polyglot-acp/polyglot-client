@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
@@ -18,8 +19,20 @@ abstract final class HubMessageType {
   static const String nodePresence = 'node.presence';
   static const String nodeSessionsList = 'node.sessions.list';
   static const String nodeSkillsList = 'node.skills.list';
+
+  /// Requests UTF-8 text file content and metadata over WebSocket; binary file
+  /// payloads are forbidden over WebSocket JSON and must stream raw bytes over
+  /// the HTTP `/v1/nodes/{nodeId}/files/raw` endpoint instead.
   static const String nodeFileRead = 'node.file.read';
   static const String nodeFileWrite = 'node.file.write';
+
+  /// Instructs a target Node to stream raw file bytes back to the Hub via
+  /// `PUT /v1/nodes/{nodeId}/file-streams/{streamId}`.
+  static const String nodeFileStreamPull = 'node.file.stream.pull';
+
+  /// Reports a Node-side error for a pending `node.file.stream.pull` request
+  /// so the Hub fails the waiting HTTP GET consumer immediately.
+  static const String nodeFileStreamError = 'node.file.stream.error';
   static const String nodeFileTransferInit = 'node.file.transfer.init';
   static const String nodeFileTransferChunk = 'node.file.transfer.chunk';
   static const String nodeFileTransferCommit = 'node.file.transfer.commit';
@@ -882,10 +895,13 @@ final class HubRemoteCommandSummary {
   };
 }
 
-/// File payload returned by `node.file.read` for remote Preview Plugin Hub
-/// rendering (Markdown, Code & Diff, Images, SVG, etc.).
+/// File metadata and UTF-8 text payload returned by `node.file.read`.
+///
+/// Binary file payloads are forbidden over WebSocket JSON; stream raw bytes
+/// over the HTTP `/v1/nodes/{nodeId}/files/raw` endpoint instead.
 @immutable
 final class HubRemoteFileReadResult {
+  /// Creates a text/metadata file read result for a remote node path.
   const HubRemoteFileReadResult({
     required this.path,
     required this.resolvedPath,
@@ -895,12 +911,12 @@ final class HubRemoteFileReadResult {
     this.byteSize,
     this.truncated = false,
     this.text,
-    this.base64Bytes,
     this.diffBaselineText,
     this.modifiedAtMs,
     this.error,
   });
 
+  /// Parses a JSON payload returned by `node.file.read`.
   factory HubRemoteFileReadResult.fromJson(Map<String, Object?> json) =>
       HubRemoteFileReadResult(
         path: _asString(json['path']),
@@ -916,9 +932,6 @@ final class HubRemoteFileReadResult {
             : null,
         truncated: _asBool(json['truncated']),
         text: json['text'] is String ? json['text']! as String : null,
-        base64Bytes: json['base64Bytes'] is String
-            ? json['base64Bytes']! as String
-            : null,
         diffBaselineText: json['diffBaselineText'] is String
             ? json['diffBaselineText']! as String
             : null,
@@ -928,19 +941,40 @@ final class HubRemoteFileReadResult {
         error: _asNullableString(json['error']),
       );
 
+  /// Requested file path supplied by the caller.
   final String path;
+
+  /// Canonical path resolved on the remote host.
   final String resolvedPath;
+
+  /// Reports whether the target file exists on the remote host.
   final bool exists;
+
+  /// Reports whether the target file contains binary content requiring HTTP streaming.
   final bool isBinary;
+
+  /// MIME type detected for the target file.
   final String mimeType;
+
+  /// Total size of the target file in bytes when available.
   final int? byteSize;
+
+  /// Reports whether [text] was truncated to fit the text preview budget.
   final bool truncated;
+
+  /// UTF-8 text content for textual files; null for binary files.
   final String? text;
-  final String? base64Bytes;
+
+  /// Optional baseline text used for diff previews.
   final String? diffBaselineText;
+
+  /// Last-modified timestamp in milliseconds since Unix epoch.
   final int? modifiedAtMs;
+
+  /// Optional human-readable error or transport guidance message.
   final String? error;
 
+  /// Serializes this file metadata and text result into a JSON map.
   Map<String, Object?> toJson() => <String, Object?>{
     'path': path,
     'resolvedPath': resolvedPath,
@@ -950,11 +984,34 @@ final class HubRemoteFileReadResult {
     if (byteSize != null) 'byteSize': byteSize,
     if (truncated) 'truncated': true,
     if (text != null) 'text': text,
-    if (base64Bytes != null) 'base64Bytes': base64Bytes,
     if (diffBaselineText != null) 'diffBaselineText': diffBaselineText,
     if (modifiedAtMs != null) 'modifiedAtMs': modifiedAtMs,
     if (error != null && error!.isNotEmpty) 'error': error,
   };
+}
+
+/// Raw binary file payload returned by `GET /v1/nodes/{nodeId}/files/raw`.
+@immutable
+final class HubRemoteFileBytesResult {
+  /// Creates a raw binary file stream result with decoded [bytes] and HTTP metadata.
+  const HubRemoteFileBytesResult({
+    required this.bytes,
+    required this.mimeType,
+    this.etag,
+    this.contentLength,
+  });
+
+  /// Raw binary bytes streamed from the target node without base64 encoding.
+  final Uint8List bytes;
+
+  /// MIME content type reported by the target node.
+  final String mimeType;
+
+  /// Optional ETag header reported by the target node.
+  final String? etag;
+
+  /// Optional declared content length in bytes reported by the HTTP response.
+  final int? contentLength;
 }
 
 /// Normalized transcript entry transferred over `session.snapshot` / `session.delta`.

@@ -17,7 +17,10 @@ final class TestHubServer {
       <String, Map<String, Object?>>{};
   final Map<String, Set<String>> _subsBySession = <String, Set<String>>{};
   final Map<String, String> _pendingRpcWaiters = <String, String>{};
+  final Map<String, _PendingFileStream> _pendingFileStreams =
+      <String, _PendingFileStream>{};
   int _deviceSeq = 0;
+  int _streamSeq = 0;
   int heartbeatCount = 0;
   int wsConnectCount = 0;
   bool suppressHeartbeatAck = false;
@@ -118,6 +121,32 @@ final class TestHubServer {
           'protocolVersion': 1,
           'nodes': _nodesById.values.toList(growable: false),
         });
+        continue;
+      }
+
+      final segments = req.uri.pathSegments;
+      if (segments.length == 5 &&
+          segments[0] == 'v1' &&
+          segments[1] == 'nodes' &&
+          segments[3] == 'files' &&
+          segments[4] == 'raw' &&
+          req.method == 'GET') {
+        unawaited(_handleFileRawGet(req, Uri.decodeComponent(segments[2])));
+        continue;
+      }
+
+      if (segments.length == 5 &&
+          segments[0] == 'v1' &&
+          segments[1] == 'nodes' &&
+          segments[3] == 'file-streams' &&
+          req.method == 'PUT') {
+        unawaited(
+          _handleFileStreamPut(
+            req,
+            Uri.decodeComponent(segments[2]),
+            Uri.decodeComponent(segments[4]),
+          ),
+        );
         continue;
       }
 
@@ -365,6 +394,166 @@ final class TestHubServer {
             _safeSend(_socketsByDeviceId[waiterDeviceId], raw);
           }
         }
+      case HubMessageType.nodeFileStreamError:
+        final streamId = (payload['streamId'] as String?)?.trim() ?? '';
+        final pending = _pendingFileStreams.remove(streamId);
+        if (pending != null && !pending.ready.isCompleted) {
+          pending.ready.complete((
+            errorStatus: (payload['statusCode'] as num?)?.toInt() ??
+                HttpStatus.badGateway,
+            errorCode: (payload['code'] as String?) ?? 'stream_error',
+            errorMessage:
+                (payload['message'] as String?) ?? 'Node file stream error',
+            contentType: '',
+            contentLength: null,
+            etag: null,
+          ));
+        }
+    }
+  }
+
+  Future<void> _handleFileRawGet(HttpRequest req, String nodeId) async {
+    final path = req.uri.queryParameters['path']?.trim() ?? '';
+    if (path.isEmpty) {
+      _writeJson(req.response, HttpStatus.badRequest, const <String, Object?>{
+        'ok': false,
+        'code': 'invalid_payload',
+        'error': 'path query parameter is required',
+      });
+      return;
+    }
+    final nodeInfo = _nodesById[nodeId];
+    final targetDeviceId = (nodeInfo?['deviceId'] as String?) ?? nodeId;
+    final nodeSocket = _socketsByDeviceId[targetDeviceId];
+    if (nodeSocket == null || nodeSocket.readyState != WebSocket.open) {
+      _writeJson(
+        req.response,
+        HttpStatus.serviceUnavailable,
+        <String, Object?>{
+          'ok': false,
+          'code': 'node_offline',
+          'error': 'node "$nodeId" is offline',
+        },
+      );
+      return;
+    }
+
+    final streamId = 'fs_${++_streamSeq}';
+    final pending = _PendingFileStream(nodeId: nodeId);
+    _pendingFileStreams[streamId] = pending;
+    final wsPath = req.uri.queryParameters['workspacePath']?.trim();
+    final maxWidth = int.tryParse(req.uri.queryParameters['maxWidth'] ?? '');
+
+    _safeSend(
+      nodeSocket,
+      jsonEncode(
+        HubEnvelope(
+          type: HubMessageType.nodeFileStreamPull,
+          nodeId: nodeId,
+          payload: <String, Object?>{
+            'nodeId': nodeId,
+            'streamId': streamId,
+            'path': path,
+            if (wsPath != null && wsPath.isNotEmpty) 'workspacePath': wsPath,
+            if (maxWidth != null && maxWidth > 0) 'maxWidth': maxWidth,
+          },
+        ).toJson(),
+      ),
+    );
+
+    try {
+      final hs = await pending.ready.future.timeout(
+        const Duration(seconds: 10),
+      );
+      if (hs.errorStatus != null) {
+        _writeJson(req.response, hs.errorStatus!, <String, Object?>{
+          'ok': false,
+          'code': hs.errorCode ?? 'stream_error',
+          'error': hs.errorMessage ?? 'Stream failed',
+        });
+        return;
+      }
+      req.response.statusCode = HttpStatus.ok;
+      req.response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        hs.contentType.isNotEmpty ? hs.contentType : 'application/octet-stream',
+      );
+      if (hs.contentLength != null && hs.contentLength! >= 0) {
+        req.response.contentLength = hs.contentLength!;
+      }
+      if (hs.etag != null && hs.etag!.isNotEmpty) {
+        req.response.headers.set(HttpHeaders.etagHeader, hs.etag!);
+      }
+      await req.response.addStream(pending.controller.stream);
+      await req.response.close();
+    } on TimeoutException {
+      _writeJson(
+        req.response,
+        HttpStatus.gatewayTimeout,
+        const <String, Object?>{
+          'ok': false,
+          'code': 'stream_timeout',
+          'error': 'timed out waiting for node file stream',
+        },
+      );
+    } finally {
+      _pendingFileStreams.remove(streamId);
+      if (!pending.controller.isClosed) {
+        unawaited(pending.controller.close());
+      }
+    }
+  }
+
+  Future<void> _handleFileStreamPut(
+    HttpRequest req,
+    String nodeId,
+    String streamId,
+  ) async {
+    final pending = _pendingFileStreams[streamId];
+    if (pending == null || pending.nodeId != nodeId) {
+      _writeJson(req.response, HttpStatus.notFound, const <String, Object?>{
+        'ok': false,
+        'code': 'stream_not_found',
+        'error': 'file stream not found',
+      });
+      return;
+    }
+    if (!pending.ready.isCompleted) {
+      pending.ready.complete((
+        errorStatus: null,
+        errorCode: null,
+        errorMessage: null,
+        contentType:
+            req.headers.value(HttpHeaders.contentTypeHeader) ??
+            'application/octet-stream',
+        contentLength: req.contentLength >= 0 ? req.contentLength : null,
+        etag: req.headers.value(HttpHeaders.etagHeader),
+      ));
+    }
+    var written = 0;
+    try {
+      await for (final chunk in req) {
+        written += chunk.length;
+        if (!pending.controller.isClosed) {
+          pending.controller.add(chunk);
+        }
+      }
+      await pending.controller.close();
+      _writeJson(req.response, HttpStatus.ok, <String, Object?>{
+        'ok': true,
+        'streamId': streamId,
+        'bytesWritten': written,
+      });
+    } catch (err) {
+      if (!pending.controller.isClosed) {
+        pending.controller.addError(err);
+        await pending.controller.close();
+      }
+      _writeJson(req.response, HttpStatus.conflict, <String, Object?>{
+        'ok': false,
+        'code': 'stream_aborted',
+        'error': err.toString(),
+      });
     }
   }
 
@@ -381,4 +570,22 @@ final class TestHubServer {
     }
     await _server.close(force: true);
   }
+}
+
+final class _PendingFileStream {
+  _PendingFileStream({required this.nodeId});
+
+  final String nodeId;
+  final Completer<
+    ({
+      int? errorStatus,
+      String? errorCode,
+      String? errorMessage,
+      String contentType,
+      int? contentLength,
+      String? etag,
+    })
+  >
+  ready = Completer();
+  final StreamController<List<int>> controller = StreamController<List<int>>();
 }

@@ -13,6 +13,15 @@ final class _FakeHubServer {
   final List<WebSocket> sockets = <WebSocket>[];
   final List<HubEnvelope> received = <HubEnvelope>[];
   final Map<String, List<int>> uploadedChunks = <String, List<int>>{};
+  final Map<String, ({Uint8List bytes, String contentType, String? etag})>
+  uploadedFileStreams =
+      <String, ({Uint8List bytes, String contentType, String? etag})>{};
+  int? nextRawFileErrorStatus;
+  String? nextRawFileErrorCode;
+  Uint8List rawFileResponseBytes = Uint8List.fromList(<int>[137, 80, 78, 71]);
+  String rawFileResponseMime = 'image/png';
+  String? rawFileResponseEtag = '"etag-1"';
+  Map<String, String> lastRawFileQuery = const <String, String>{};
 
   bool rejectAuth = false;
   bool respondHeartbeat = true;
@@ -118,6 +127,56 @@ final class _FakeHubServer {
         await _sendJson(req.response, <String, Object?>{
           'transferId': transferId,
           'receivedOffset': offset + bytes.length,
+        });
+        continue;
+      }
+      if (path.endsWith('/files/raw') && req.method == 'GET') {
+        lastRawFileQuery = Map<String, String>.of(req.uri.queryParameters);
+        if (nextRawFileErrorStatus != null) {
+          final status = nextRawFileErrorStatus!;
+          final code = nextRawFileErrorCode ?? 'stream_error';
+          nextRawFileErrorStatus = null;
+          nextRawFileErrorCode = null;
+          req.response.statusCode = status;
+          await _sendJson(req.response, <String, Object?>{
+            'ok': false,
+            'code': code,
+            'error': 'Simulated HTTP $status',
+          });
+          continue;
+        }
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          rawFileResponseMime,
+        );
+        if (rawFileResponseEtag != null) {
+          req.response.headers.set(
+            HttpHeaders.etagHeader,
+            rawFileResponseEtag!,
+          );
+        }
+        req.response.contentLength = rawFileResponseBytes.length;
+        req.response.add(rawFileResponseBytes);
+        await req.response.close();
+        continue;
+      }
+      if (path.contains('/file-streams/') && req.method == 'PUT') {
+        final streamId = path.split('/').last;
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in req) {
+          builder.add(chunk);
+        }
+        uploadedFileStreams[streamId] = (
+          bytes: builder.takeBytes(),
+          contentType:
+              req.headers.value(HttpHeaders.contentTypeHeader) ??
+              'application/octet-stream',
+          etag: req.headers.value(HttpHeaders.etagHeader),
+        );
+        await _sendJson(req.response, <String, Object?>{
+          'ok': true,
+          'streamId': streamId,
         });
         continue;
       }
@@ -909,6 +968,85 @@ void main() {
           .where((e) => e.type == HubMessageType.promptSend)
           .length;
       expect(sentAfterSecondReconnect, sentBeforeSecondReconnect);
+    });
+
+    test('streams raw binary files over HTTP and forbids WS base64Bytes', () async {
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-1',
+        localNodeId: 'node-mobile-1',
+      );
+      final transport = HubClientTransport(configProvider: () => config);
+      addTearDown(transport.dispose);
+
+      // 1. HubRemoteFileReadResult must never serialize base64Bytes.
+      const readRes = HubRemoteFileReadResult(
+        path: 'img.png',
+        resolvedPath: '/repo/img.png',
+        exists: true,
+        isBinary: true,
+        mimeType: 'image/png',
+        byteSize: 4,
+      );
+      expect(readRes.toJson().containsKey('base64Bytes'), isFalse);
+
+      // 2. fetchRemoteFileBytes downloads raw binary bytes & forwards query/headers.
+      hub.rawFileResponseBytes = Uint8List.fromList(<int>[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+      ]);
+      hub.rawFileResponseMime = 'image/png';
+      hub.rawFileResponseEtag = '"abc-123"';
+
+      final downloaded = await transport.fetchRemoteFileBytes(
+        nodeId: 'node-desktop-1',
+        path: 'assets/shot.png',
+        workspacePath: '/repo',
+        maxWidth: 720,
+      );
+      expect(downloaded.bytes, hub.rawFileResponseBytes);
+      expect(downloaded.mimeType, 'image/png');
+      expect(downloaded.etag, '"abc-123"');
+      expect(downloaded.contentLength, hub.rawFileResponseBytes.length);
+      expect(hub.lastRawFileQuery['path'], 'assets/shot.png');
+      expect(hub.lastRawFileQuery['workspacePath'], '/repo');
+      expect(hub.lastRawFileQuery['maxWidth'], '720');
+
+      // 3. Error status codes (404 / 429 / 504) surface cleanly via HubRelayException.
+      for (final pair in const <(int, String)>[
+        (404, 'file_not_found'),
+        (429, 'too_many_streams'),
+        (504, 'stream_timeout'),
+      ]) {
+        hub.nextRawFileErrorStatus = pair.$1;
+        hub.nextRawFileErrorCode = pair.$2;
+        await expectLater(
+          transport.fetchRemoteFileBytes(
+            nodeId: 'node-desktop-1',
+            path: 'missing.png',
+          ),
+          throwsA(
+            isA<HubRelayException>()
+                .having((e) => e.statusCode, 'statusCode', pair.$1)
+                .having((e) => e.code, 'code', pair.$2),
+          ),
+        );
+      }
+
+      // 4. uploadNodeFileStream streams raw bytes via PUT /file-streams/{streamId}.
+      final uploadBytes = Uint8List.fromList(<int>[1, 2, 3, 4, 5, 6]);
+      await transport.uploadNodeFileStream(
+        nodeId: 'node-desktop-1',
+        streamId: 'fs_test_99',
+        body: Stream<List<int>>.value(uploadBytes),
+        contentType: 'image/gif',
+        contentLength: uploadBytes.length,
+        etag: '"gif-etag"',
+      );
+      final uploaded = hub.uploadedFileStreams['fs_test_99'];
+      expect(uploaded, isNotNull);
+      expect(uploaded!.bytes, uploadBytes);
+      expect(uploaded.contentType, 'image/gif');
+      expect(uploaded.etag, '"gif-etag"');
     });
   });
 }

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -24,6 +23,7 @@ import '../local_api_service.dart';
 import '../shell_assistant_service.dart';
 import '../skills_registry.dart';
 import '../workspace_service.dart';
+import 'relay_file_stream_uploader.dart';
 import 'tool_raw_input_bounds.dart';
 
 part 'relay_host_serialization.dart';
@@ -48,6 +48,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
     required this.getLocalNodeId,
     required this.getLocalDeviceName,
     required this.sendEnvelope,
+    this.uploadNodeFileStream,
     this.localApiService,
     this.shellAssistant,
     this.skillsRegistry,
@@ -83,6 +84,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
   final String Function() getLocalNodeId;
   final String Function() getLocalDeviceName;
   final void Function(HubEnvelope envelope) sendEnvelope;
+  final NodeFileStreamUploader? uploadNodeFileStream;
 
   bool _sessionManagerAttached = false;
   bool _agentsDirty = false;
@@ -934,12 +936,6 @@ final class RelayHostHandler implements HostMemoryParticipant {
     final corr = env.correlationId ?? env.id;
     final rawPath = (env.payload['path'] as String?)?.trim() ?? '';
     final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
-    final maxBytes = env.payload['maxBytes'] is num
-        ? (env.payload['maxBytes']! as num).toInt().clamp(
-            1024,
-            hardMaxRemoteFileReadBytes,
-          )
-        : 6 * 1024 * 1024;
     if (rawPath.isEmpty) {
       _sendError(corr, 'invalid_payload', 'File path is required.');
       return;
@@ -975,17 +971,13 @@ final class RelayHostHandler implements HostMemoryParticipant {
             ? workspacePath
             : null,
       );
-      String? b64;
+      final isBinaryPayload =
+          payload.descriptor.isBinary ||
+          (payload.descriptor.isImage && !payload.descriptor.isSvg);
       String? error = payload.error;
-      if (payload.descriptor.isBinary ||
-          (payload.descriptor.isImage && !payload.descriptor.isSvg)) {
-        if (stat.size > maxBytes) {
-          error =
-              'Remote file exceeds transfer limit (${(stat.size / (1024 * 1024)).toStringAsFixed(1)} MB).';
-        } else {
-          final bytes = payload.bytes ?? await file.readAsBytes();
-          b64 = base64Encode(bytes);
-        }
+      if (isBinaryPayload) {
+        error =
+            'Binary file payloads are not sent over WebSocket JSON; stream raw bytes via HTTP /v1/nodes/{nodeId}/files/raw.';
       }
       _sendAck(corr, <String, Object?>{
         'ok': true,
@@ -993,13 +985,12 @@ final class RelayHostHandler implements HostMemoryParticipant {
           path: rawPath,
           resolvedPath: resolved,
           exists: !payload.isDeleted,
-          isBinary: payload.descriptor.isBinary,
+          isBinary: isBinaryPayload,
           mimeType: payload.descriptor.mimeType,
           byteSize: payload.descriptor.byteSize ?? stat.size,
           truncated: payload.truncated,
-          text: payload.text,
-          base64Bytes: b64,
-          diffBaselineText: payload.diffBaselineText,
+          text: isBinaryPayload ? null : payload.text,
+          diffBaselineText: isBinaryPayload ? null : payload.diffBaselineText,
           modifiedAtMs:
               (payload.modifiedAt ?? stat.modified).millisecondsSinceEpoch,
           error: error,
@@ -1008,6 +999,38 @@ final class RelayHostHandler implements HostMemoryParticipant {
     } catch (err) {
       _sendError(corr, 'file_read_failed', err.toString());
     }
+  }
+
+  /// Handles a Hub `node.file.stream.pull` frame by streaming raw local bytes
+  /// over `PUT /v1/nodes/{nodeId}/file-streams/{streamId}`.
+  Future<void> handleNodeFileStreamPull(HubEnvelope env) async {
+    final uploader = uploadNodeFileStream;
+    if (uploader == null) {
+      final streamId = (env.payload['streamId'] as String?)?.trim() ?? '';
+      if (streamId.isNotEmpty) {
+        final nodeId = getLocalNodeId();
+        sendEnvelope(
+          HubEnvelope(
+            type: HubMessageType.nodeFileStreamError,
+            nodeId: nodeId.isNotEmpty ? nodeId : null,
+            payload: <String, Object?>{
+              if (nodeId.isNotEmpty) 'nodeId': nodeId,
+              'streamId': streamId,
+              'code': 'unsupported_transport',
+              'message': 'Host node file stream uploader is not configured.',
+              'statusCode': HttpStatus.notImplemented,
+            },
+          ),
+        );
+      }
+      return;
+    }
+    await RelayFileStreamUploader.handlePull(
+      envelope: env,
+      localNodeId: getLocalNodeId(),
+      uploadStream: uploader,
+      sendEnvelope: sendEnvelope,
+    );
   }
 
   Future<void> handleNodeFileWrite(HubEnvelope env) async {
