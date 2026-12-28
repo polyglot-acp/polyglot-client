@@ -1,7 +1,7 @@
 part of 'polyglot_local_api_server.dart';
 
 /// Additional built-in Desktop MCP tool schema definitions (`polyglot_branch_*`
-/// and `polyglot_set_cot_visibility`).
+/// and `polyglot_set_ui_mode`).
 const List<Map<String, Object?>> _extraMcpToolDefinitions =
     <Map<String, Object?>>[
       <String, Object?>{
@@ -84,9 +84,9 @@ const List<Map<String, Object?>> _extraMcpToolDefinitions =
         },
       },
       <String, Object?>{
-        'name': 'polyglot_set_cot_visibility',
+        'name': 'polyglot_set_ui_mode',
         'description':
-            'Show or hide agent chain-of-thought (CoT) reasoning cards in the Polyglot UI (global display toggle; stored transcript history is never mutated). Omit "visible" to query the current state.',
+            'Switch or query the Polyglot interface mode between "room" (hides agent chain-of-thought reasoning cards) and "studio" (shows agent chain-of-thought reasoning cards) without mutating stored transcript history. Omit "mode" to query the current mode.',
         'annotations': <String, Object?>{
           'readOnlyHint': false,
           'destructiveHint': false,
@@ -96,12 +96,84 @@ const List<Map<String, Object?>> _extraMcpToolDefinitions =
         'inputSchema': <String, Object?>{
           'type': 'object',
           'properties': <String, Object?>{
-            'visible': <String, Object?>{
+            'mode': <String, Object?>{
+              'type': 'string',
+              'enum': <String>['room', 'studio'],
+              'description':
+                  'Target interface mode ("room" hides chain-of-thought cards; "studio" shows them). Omit to query the current mode.',
+            },
+            'force': <String, Object?>{
               'type': 'boolean',
               'description':
-                  'When true, show agent thought cards; when false, hide them across transcripts, landed traces, and side branches. Omit to query the current setting.',
+                  'Optional parity flag accepted alongside Mobile clients.',
             },
           },
         },
       },
     ];
+
+/// Handles `polyglot_set_ui_mode` MCP invocations by mapping `"room"`/`"studio"`
+/// onto Desktop's global chain-of-thought visibility toggle while preserving
+/// Mobile's canonical wire response fields.
+Future<LocalApiResponse> _handleSetUiModeMcpTool({
+  required PolyglotLocalApiDelegate delegate,
+  required Map<String, Object?> args,
+}) async {
+  final rawMode = args['mode'];
+  final rawForce = args['force'];
+  if (rawForce != null && rawForce is! bool) {
+    return LocalApiResponse.error(
+      HttpStatus.badRequest,
+      'Argument "force" must be a boolean when provided.',
+    );
+  }
+  bool? targetVisible;
+  if (rawMode != null) {
+    if (rawMode is! String) {
+      return LocalApiResponse.error(
+        HttpStatus.badRequest,
+        'Argument "mode" must be "room" or "studio" when provided.',
+      );
+    }
+    final normalizedMode = rawMode.trim().toLowerCase();
+    if (normalizedMode == 'room') {
+      targetVisible = false;
+    } else if (normalizedMode == 'studio') {
+      targetVisible = true;
+    } else {
+      return LocalApiResponse.error(
+        HttpStatus.badRequest,
+        'Argument "mode" must be "room" or "studio" when provided.',
+      );
+    }
+  }
+  final force = rawForce == true;
+  final rawResp = await delegate.setChainOfThoughtVisibility(
+    visible: targetVisible,
+  );
+  if (!rawResp.isSuccess) return rawResp;
+
+  final currentVisible = rawResp.body['showChainOfThought'] is bool
+      ? rawResp.body['showChainOfThought']! as bool
+      : (targetVisible ?? true);
+  final previousVisible = rawResp.body['previous'] is bool
+      ? rawResp.body['previous']! as bool
+      : currentVisible;
+  final currentMode = currentVisible ? 'studio' : 'room';
+  final previousMode = previousVisible ? 'studio' : 'room';
+  final changed = rawResp.body['changed'] is bool
+      ? rawResp.body['changed']! as bool
+      : currentVisible != previousVisible;
+  return LocalApiResponse.ok(<String, Object?>{
+    'ok': true,
+    'mode': currentMode,
+    'currentMode': currentMode,
+    'previousMode': previousMode,
+    'applied': targetVisible != null,
+    'changed': changed,
+    'visible': currentVisible,
+    'showChainOfThought': currentVisible,
+    'previousShowChainOfThought': previousVisible,
+    if (force) 'forced': true,
+  });
+}

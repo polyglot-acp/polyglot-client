@@ -342,6 +342,25 @@ void main() {
       expect(studio.summary, 'from ROOM');
       expect(studio.isError, isFalse);
 
+      final desktopRoom = PolyglotToolPresenter.present(
+        title: 'polyglot_app__polyglot_set_ui_mode',
+        rawInput: const <String, Object?>{'mode': 'room'},
+        rawOutput: const <String, Object?>{
+          'ok': true,
+          'mode': 'room',
+          'currentMode': 'room',
+          'previousMode': 'studio',
+          'applied': true,
+          'changed': true,
+          'visible': false,
+          'showChainOfThought': false,
+        },
+      )!;
+      expect(desktopRoom.category, PolyglotToolCategory.uiControl);
+      expect(desktopRoom.title, 'UI Mode · ROOM');
+      expect(desktopRoom.summary, 'from STUDIO');
+      expect(desktopRoom.isError, isFalse);
+
       final unsupportedMode = PolyglotToolPresenter.present(
         title: 'polyglot_set_ui_mode',
         rawInput: const <String, Object?>{'mode': 'studio'},

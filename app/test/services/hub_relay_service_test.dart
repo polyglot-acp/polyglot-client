@@ -792,9 +792,10 @@ void main() {
             'polyglot_branch_fanout',
             'polyglot_branch_return',
             'polyglot_branch_peek',
-            'polyglot_set_cot_visibility',
+            'polyglot_set_ui_mode',
           ]),
         );
+        expect(toolNames, isNot(contains('polyglot_set_cot_visibility')));
         for (final tool in tools) {
           if (tool['name'] == 'polyglot_list_nodes') continue;
           final props =
@@ -893,6 +894,58 @@ void main() {
           jsonEncode(dispatchRes),
           contains('Run cargo test on remote machine'),
         );
+
+        final remoteRoomRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_set_ui_mode',
+              'arguments': <String, Object?>{
+                'mode': 'room',
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(remoteRoomRes['ok'], isTrue);
+        expect(remoteRoomRes['mode'], 'room');
+        expect(remoteRoomRes['currentMode'], 'room');
+        expect(remoteRoomRes['applied'], isTrue);
+        expect(desktopA.settingsService.settings.showChainOfThought, isFalse);
+
+        final remoteStudioRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_set_ui_mode',
+              'arguments': <String, Object?>{
+                'mode': 'studio',
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(remoteStudioRes['ok'], isTrue);
+        expect(remoteStudioRes['currentMode'], 'studio');
+        expect(desktopA.settingsService.settings.showChainOfThought, isTrue);
+
+        final remoteLegacyCotRpc = await _mcpRpc(
+          mcpServerB,
+          method: 'tools/call',
+          params: <String, Object?>{
+            'name': 'polyglot_set_cot_visibility',
+            'arguments': <String, Object?>{
+              'visible': false,
+              'nodeId': nodeA.nodeId,
+            },
+          },
+        );
+        final remoteLegacyCotResult =
+            (remoteLegacyCotRpc['result']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(remoteLegacyCotResult['isError'], isTrue);
       }, PassthroughHttpOverrides()),
     );
 

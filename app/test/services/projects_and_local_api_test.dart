@@ -439,14 +439,16 @@ void main() {
             'polyglot_branch_fanout',
             'polyglot_branch_return',
             'polyglot_branch_peek',
-            'polyglot_set_cot_visibility',
+            'polyglot_set_ui_mode',
             'polyglot_list_nodes',
           ]),
         );
+        expect(toolNames, isNot(contains('polyglot_set_cot_visibility')));
         expect(toolNames.length, 19);
 
-        // 2b. tools/call -> polyglot_set_cot_visibility (query, hide, restore, invalid)
-        final cotQuery = await _sendJson(
+        // 2b. tools/call -> polyglot_set_ui_mode (query, room, studio+force, invalid)
+        //     and rejection of removed legacy polyglot_set_cot_visibility.
+        final uiModeQuery = await _sendJson(
           client,
           'POST',
           mcpUrl,
@@ -456,26 +458,33 @@ void main() {
             'id': 20,
             'method': 'tools/call',
             'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
+              'name': 'polyglot_set_ui_mode',
               'arguments': <String, Object?>{},
             },
           },
         );
-        final cotQueryResult =
-            (cotQuery.body['result']! as Map<Object?, Object?>)
+        final uiModeQueryResult =
+            (uiModeQuery.body['result']! as Map<Object?, Object?>)
                 .cast<String, Object?>();
-        expect(cotQueryResult['isError'], isFalse);
-        final cotQueryPayload =
+        expect(uiModeQueryResult['isError'], isFalse);
+        final uiModeQueryPayload =
             (jsonDecode(
-                  ((cotQueryResult['content']! as List).first! as Map)['text']!
+                  ((uiModeQueryResult['content']! as List).first!
+                          as Map)['text']!
                       as String,
                 )
                 as Map<Object?, Object?>)
                 .cast<String, Object?>();
-        expect(cotQueryPayload['showChainOfThought'], isTrue);
-        expect(cotQueryPayload['changed'], isFalse);
+        expect(uiModeQueryPayload['ok'], isTrue);
+        expect(uiModeQueryPayload['mode'], 'studio');
+        expect(uiModeQueryPayload['currentMode'], 'studio');
+        expect(uiModeQueryPayload['previousMode'], 'studio');
+        expect(uiModeQueryPayload['applied'], isFalse);
+        expect(uiModeQueryPayload['changed'], isFalse);
+        expect(uiModeQueryPayload['visible'], isTrue);
+        expect(uiModeQueryPayload['showChainOfThought'], isTrue);
 
-        final cotHide = await _sendJson(
+        final uiModeRoom = await _sendJson(
           client,
           'POST',
           mcpUrl,
@@ -485,18 +494,34 @@ void main() {
             'id': 21,
             'method': 'tools/call',
             'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
-              'arguments': <String, Object?>{'visible': false},
+              'name': 'polyglot_set_ui_mode',
+              'arguments': <String, Object?>{'mode': 'room'},
             },
           },
         );
-        final cotHideResult =
-            (cotHide.body['result']! as Map<Object?, Object?>)
+        final uiModeRoomResult =
+            (uiModeRoom.body['result']! as Map<Object?, Object?>)
                 .cast<String, Object?>();
-        expect(cotHideResult['isError'], isFalse);
+        expect(uiModeRoomResult['isError'], isFalse);
+        final uiModeRoomPayload =
+            (jsonDecode(
+                  ((uiModeRoomResult['content']! as List).first!
+                          as Map)['text']!
+                      as String,
+                )
+                as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(uiModeRoomPayload['ok'], isTrue);
+        expect(uiModeRoomPayload['mode'], 'room');
+        expect(uiModeRoomPayload['currentMode'], 'room');
+        expect(uiModeRoomPayload['previousMode'], 'studio');
+        expect(uiModeRoomPayload['applied'], isTrue);
+        expect(uiModeRoomPayload['changed'], isTrue);
+        expect(uiModeRoomPayload['visible'], isFalse);
+        expect(uiModeRoomPayload['showChainOfThought'], isFalse);
         expect(settingsService.settings.showChainOfThought, isFalse);
 
-        final cotShow = await _sendJson(
+        final uiModeStudio = await _sendJson(
           client,
           'POST',
           mcpUrl,
@@ -506,18 +531,35 @@ void main() {
             'id': 22,
             'method': 'tools/call',
             'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
-              'arguments': <String, Object?>{'visible': true},
+              'name': 'polyglot_set_ui_mode',
+              'arguments': <String, Object?>{'mode': 'studio', 'force': true},
             },
           },
         );
-        final cotShowResult =
-            (cotShow.body['result']! as Map<Object?, Object?>)
+        final uiModeStudioResult =
+            (uiModeStudio.body['result']! as Map<Object?, Object?>)
                 .cast<String, Object?>();
-        expect(cotShowResult['isError'], isFalse);
+        expect(uiModeStudioResult['isError'], isFalse);
+        final uiModeStudioPayload =
+            (jsonDecode(
+                  ((uiModeStudioResult['content']! as List).first!
+                          as Map)['text']!
+                      as String,
+                )
+                as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(uiModeStudioPayload['ok'], isTrue);
+        expect(uiModeStudioPayload['mode'], 'studio');
+        expect(uiModeStudioPayload['currentMode'], 'studio');
+        expect(uiModeStudioPayload['previousMode'], 'room');
+        expect(uiModeStudioPayload['applied'], isTrue);
+        expect(uiModeStudioPayload['changed'], isTrue);
+        expect(uiModeStudioPayload['forced'], isTrue);
+        expect(uiModeStudioPayload['visible'], isTrue);
+        expect(uiModeStudioPayload['showChainOfThought'], isTrue);
         expect(settingsService.settings.showChainOfThought, isTrue);
 
-        final cotBad = await _sendJson(
+        final uiModeBad = await _sendJson(
           client,
           'POST',
           mcpUrl,
@@ -527,15 +569,59 @@ void main() {
             'id': 23,
             'method': 'tools/call',
             'params': <String, Object?>{
-              'name': 'polyglot_set_cot_visibility',
-              'arguments': <String, Object?>{'visible': 'yes'},
+              'name': 'polyglot_set_ui_mode',
+              'arguments': <String, Object?>{'mode': 'compact'},
             },
           },
         );
-        final cotBadResult =
-            (cotBad.body['result']! as Map<Object?, Object?>)
+        final uiModeBadResult =
+            (uiModeBad.body['result']! as Map<Object?, Object?>)
                 .cast<String, Object?>();
-        expect(cotBadResult['isError'], isTrue);
+        expect(uiModeBadResult['isError'], isTrue);
+
+        final uiModeBadForce = await _sendJson(
+          client,
+          'POST',
+          mcpUrl,
+          bearerToken: token,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 24,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_ui_mode',
+              'arguments': <String, Object?>{'mode': 'room', 'force': 'yes'},
+            },
+          },
+        );
+        final uiModeBadForceResult =
+            (uiModeBadForce.body['result']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(uiModeBadForceResult['isError'], isTrue);
+
+        final legacyCotCall = await _sendJson(
+          client,
+          'POST',
+          mcpUrl,
+          bearerToken: token,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 25,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{'visible': false},
+            },
+          },
+        );
+        final legacyCotError =
+            (legacyCotCall.body['error']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(legacyCotError['code'], -32602);
+        expect(
+          legacyCotError['message'],
+          contains('polyglot_set_cot_visibility'),
+        );
 
         // 3. tools/call -> polyglot_add_folder + polyglot_create_session.
         final mcpDir = p.join(tempRoot.path, 'mcp_project');

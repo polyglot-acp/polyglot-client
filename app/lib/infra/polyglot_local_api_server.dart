@@ -192,7 +192,7 @@ abstract interface class PolyglotLocalApiDelegate {
   });
 
   /// Queries or toggles the global UI chain-of-thought (`ThoughtEntry`) display
-  /// preference (`polyglot_set_cot_visibility`) without mutating stored history.
+  /// preference backing `polyglot_set_ui_mode` without mutating stored history.
   Future<LocalApiResponse> setChainOfThoughtVisibility({bool? visible});
 
   /// Returns host memory & session lifecycle telemetry for `GET /v1/health` (`ADR 0015`).
@@ -1726,18 +1726,8 @@ final class PolyglotLocalApiServer {
                 : null,
           );
         }
-      case 'polyglot_set_cot_visibility':
-        final rawVisible = args['visible'];
-        if (rawVisible != null && rawVisible is! bool) {
-          resp = LocalApiResponse.error(
-            HttpStatus.badRequest,
-            'Argument "visible" must be a boolean when provided.',
-          );
-        } else {
-          resp = await delegate.setChainOfThoughtVisibility(
-            visible: rawVisible as bool?,
-          );
-        }
+      case 'polyglot_set_ui_mode':
+        resp = await _handleSetUiModeMcpTool(delegate: delegate, args: args);
       default:
         return null;
     }

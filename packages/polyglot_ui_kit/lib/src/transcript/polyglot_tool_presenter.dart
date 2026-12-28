@@ -550,7 +550,12 @@ abstract final class PolyglotToolPresenter {
 
     switch (canonical) {
       case 'polyglot_set_ui_mode':
-        final current = outMaps.firstString(const ['uiMode', 'current', 'mode']);
+        final current = outMaps.firstString(const [
+          'currentMode',
+          'uiMode',
+          'current',
+          'mode',
+        ]);
         final requested = inMaps.firstString(const ['mode', 'uiMode']);
         if (error.hasError) {
           final status = error.reasonLower == 'unsupported'
@@ -566,7 +571,10 @@ abstract final class PolyglotToolPresenter {
           );
         }
         final mode = current ?? requested;
-        final previous = outMaps.firstString(const ['previous']);
+        final previous = outMaps.firstString(const [
+          'previousMode',
+          'previous',
+        ]);
         return ctrl(
           title: mode != null ? 'UI Mode · ${mode.toUpperCase()}' : 'UI Mode',
           icon: Icons.view_quilt_outlined,
