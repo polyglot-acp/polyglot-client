@@ -16,9 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run_builds: ${{ steps.scope.outputs.run_builds }}
-      build_matrix: ${{ steps.scope.outputs.build_matrix }}
     steps:
-      - name: Determine required native debug builds
+      - name: Determine required Windows native debug build
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -27,7 +26,6 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           python3 - <<'PY'
-          import json
           import os
           import subprocess
           import sys
@@ -37,14 +35,12 @@ jobs:
           repo = os.environ.get("GITHUB_REPOSITORY", "")
 
           run_windows = False
-          run_macos = False
           changed_files = []
           reason = ""
 
           if event_name != "pull_request":
               run_windows = True
-              run_macos = True
-              reason = f"Full native builds enabled for `{event_name}`."
+              reason = f"Windows native debug build enabled for `{event_name}`."
           else:
               try:
                   proc = subprocess.run(
@@ -67,12 +63,11 @@ jobs:
                   ]
               except Exception as exc:
                   print(
-                      f"::warning::Failed to inspect PR files ({exc}); falling back to full native builds.",
+                      f"::warning::Failed to inspect PR files ({exc}); falling back to Windows native debug build.",
                       file=sys.stderr,
                   )
                   run_windows = True
-                  run_macos = True
-                  reason = "Fallback to full native builds after PR file lookup error."
+                  reason = "Fallback to Windows native debug build after PR file lookup error."
               else:
                   shared_exact = {
                       "app/pubspec.yaml",
@@ -81,66 +76,36 @@ jobs:
                       ".github/workflows/ci.yml",
                   }
                   win_exact = {"scripts/fetch_acpd_ffi.ps1"}
-                  mac_exact = {"scripts/fetch_acpd_ffi.sh"}
 
                   for f in changed_files:
                       if (
                           f in shared_exact
                           or f.startswith("app/hook/")
                           or f.startswith("packages/acp/")
+                          or f.startswith("app/windows/")
+                          or f in win_exact
                       ):
                           run_windows = True
-                          run_macos = True
-                      if f.startswith("app/windows/") or f in win_exact:
-                          run_windows = True
-                      if f.startswith("app/macos/") or f in mac_exact:
-                          run_macos = True
+                          break
 
-                  if run_windows or run_macos:
-                      targets = []
-                      if run_windows:
-                          targets.append("windows-latest")
-                      if run_macos:
-                          targets.append("macos-latest")
+                  if run_windows:
                       reason = (
-                          f"Triggered native debug builds ({', '.join(targets)}) "
+                          f"Triggered Windows native debug build (windows-latest) "
                           f"from {len(changed_files)} changed PR file(s)."
                       )
                   else:
                       reason = (
-                          f"Skipped native debug builds on pure-Dart/docs PR "
-                          f"({len(changed_files)} file(s)); full builds run on `main`."
+                          f"Skipped Windows native debug build on pure-Dart/docs/non-Windows PR "
+                          f"({len(changed_files)} file(s)); Windows build runs on `main`."
                       )
 
-          include = []
-          if run_windows:
-              include.append(
-                  {
-                      "os": "windows-latest",
-                      "target": "windows",
-                      "acpd_platform": "windows-x64",
-                      "acpd_dir": "app/windows/acpd",
-                  }
-              )
-          if run_macos:
-              include.append(
-                  {
-                      "os": "macos-latest",
-                      "target": "macos",
-                      "acpd_platform": "macos-universal",
-                      "acpd_dir": "app/macos/acpd",
-                  }
-              )
-
-          run_builds = "true" if include else "false"
-          matrix_json = json.dumps({"include": include}, separators=(",", ":"))
+          run_builds = "true" if run_windows else "false"
 
           print(reason)
-          print(f"run_builds={run_builds} build_matrix={matrix_json}")
+          print(f"run_builds={run_builds}")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"run_builds={run_builds}\n")
-              out.write(f"build_matrix={matrix_json}\n")
 
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary_path:
@@ -230,13 +195,10 @@ jobs:
         run: if [ -d test ]; then flutter test; else echo "No tests (see ADR 0004)"; fi
 
   build:
-    name: ${{ matrix.os || 'Native Debug Build' }}
+    name: windows-latest
     needs: [changes]
     if: needs.changes.outputs.run_builds == 'true'
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJson(needs.changes.outputs.build_matrix) }}
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     defaults:
       run:
         working-directory: app
@@ -250,29 +212,21 @@ jobs:
       - name: Cache pinned acpd-ffi binary
         uses: actions/cache@v4
         with:
-          path: ${{ matrix.acpd_dir }}
-          key: acpd-ffi-${{ matrix.acpd_platform }}-${{ hashFiles('acpd-ffi.lock.json') }}
+          path: app/windows/acpd
+          key: acpd-ffi-windows-x64-${{ hashFiles('acpd-ffi.lock.json') }}
       - name: Fetch pinned acpd-ffi (Windows)
-        if: matrix.target == 'windows'
         working-directory: .
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/fetch_acpd_ffi.ps1 -Platform ${{ matrix.acpd_platform }} -AllowUnreleased
-      - name: Fetch pinned acpd-ffi (macOS)
-        if: matrix.target == 'macos'
-        working-directory: .
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash ./scripts/fetch_acpd_ffi.sh --platform ${{ matrix.acpd_platform }} --allow-unreleased
+        run: ./scripts/fetch_acpd_ffi.ps1 -Platform windows-x64 -AllowUnreleased
       - name: Cache Dart native assets hooks
         uses: actions/cache@v4
         with:
           path: app/.dart_tool/hooks_runner
-          key: native-hooks-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('app/pubspec.lock') }}
+          key: native-hooks-${{ runner.os }}-windows-${{ hashFiles('app/pubspec.lock') }}
           restore-keys: |
-            native-hooks-${{ runner.os }}-${{ matrix.target }}-
+            native-hooks-${{ runner.os }}-windows-
             native-hooks-${{ runner.os }}-
       - run: flutter pub get
       - name: Resolve webview_cef cache path
@@ -280,26 +234,24 @@ jobs:
         run: |
           PY="$(command -v python3 || command -v python)"
           CEF_DIR="$("$PY" -c '
-          import json, os, sys
-          target = sys.argv[1]
+          import json, os
           data = json.load(open(".flutter-plugins-dependencies", encoding="utf-8"))
-          for p in data.get("plugins", {}).get(target, []):
+          for p in data.get("plugins", {}).get("windows", []):
               if p.get("name") == "webview_cef":
-                  sub = os.path.join("macos", "third", "cef") if target == "macos" else os.path.join("third", "cef")
-                  print(os.path.normpath(os.path.join(p["path"], sub)))
+                  print(os.path.normpath(os.path.join(p["path"], "third", "cef")))
                   break
-          ' "${{ matrix.target }}")"
+          ')"
           echo "path=${CEF_DIR}" >> "$GITHUB_OUTPUT"
       - name: Cache CEF 149 runtime & wrapper
         if: steps.cef-cache.outputs.path != ''
         uses: actions/cache@v4
         with:
           path: ${{ steps.cef-cache.outputs.path }}
-          key: cef-v1-${{ runner.os }}-${{ matrix.target }}-debug-${{ hashFiles('app/pubspec.lock') }}
+          key: cef-v1-${{ runner.os }}-windows-debug-${{ hashFiles('app/pubspec.lock') }}
           restore-keys: |
-            cef-v1-${{ runner.os }}-${{ matrix.target }}-debug-
-      - name: Build ${{ matrix.target }} Debug
-        run: flutter build ${{ matrix.target }} --debug
+            cef-v1-${{ runner.os }}-windows-debug-
+      - name: Build windows Debug
+        run: flutter build windows --debug
 
   dispatch-integration:
     name: Dispatch Org Integration

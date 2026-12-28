@@ -1,0 +1,84 @@
+name: macOS CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'app/macos/**'
+      - 'packages/acp/**'
+      - '.github/workflows/macos-ci.yml'
+  pull_request:
+    paths:
+      - 'app/macos/**'
+      - 'packages/acp/**'
+      - '.github/workflows/macos-ci.yml'
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: macOS Debug Build (non-blocking)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Cache pinned acpd-ffi binary
+        uses: actions/cache@v4
+        with:
+          path: app/macos/acpd
+          key: acpd-ffi-macos-universal-${{ hashFiles('acpd-ffi.lock.json') }}
+      - name: Fetch pinned acpd-ffi (macOS)
+        working-directory: .
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ./scripts/fetch_acpd_ffi.sh --platform macos-universal --allow-unreleased
+      - name: Cache Dart native assets hooks
+        uses: actions/cache@v4
+        with:
+          path: app/.dart_tool/hooks_runner
+          key: native-hooks-${{ runner.os }}-macos-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            native-hooks-${{ runner.os }}-macos-
+            native-hooks-${{ runner.os }}-
+      - run: flutter pub get
+      - name: Resolve webview_cef cache path
+        id: cef-cache
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          CEF_DIR="$("$PY" -c '
+          import json, os
+          data = json.load(open(".flutter-plugins-dependencies", encoding="utf-8"))
+          for p in data.get("plugins", {}).get("macos", []):
+              if p.get("name") == "webview_cef":
+                  print(os.path.normpath(os.path.join(p["path"], "macos", "third", "cef")))
+                  break
+          ')"
+          echo "path=${CEF_DIR}" >> "$GITHUB_OUTPUT"
+      - name: Cache CEF 149 runtime & wrapper
+        if: steps.cef-cache.outputs.path != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.cef-cache.outputs.path }}
+          key: cef-v1-${{ runner.os }}-macos-debug-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            cef-v1-${{ runner.os }}-macos-debug-
+      - name: Build macOS Debug
+        run: flutter build macos --debug
