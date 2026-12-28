@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 
 import '../../agents/agent_adapter.dart';
 import '../hub_session_mapper.dart';
@@ -106,20 +107,16 @@ final class SessionConfigCoordinator {
   }
 
   /// Returns `true` when [modeId] permits automatic approval of [request]
-  /// (currently edit tool calls under `accept-edits` / `workspace-write`).
+  /// (edit tool calls under canonical `acceptEdits`-tier modes such as
+  /// `accept-edits`, `auto-edit`, `workspace-write`, and `workspace-access`,
+  /// failing closed on unknown/custom mode IDs).
   static bool shouldAutoApproveForMode(
     String? modeId,
     PermissionRequest request,
   ) {
-    final lower = (modeId ?? '').trim().toLowerCase();
-    if (lower.isEmpty) return false;
+    if (!isCanonicalEditAutoApproveModeId(modeId)) return false;
     final kind = (request.toolCall['kind'] as String?)?.toLowerCase() ?? '';
-    if (lower == 'accept-edits' ||
-        lower == 'acceptedits' ||
-        lower == 'workspace-write') {
-      return kind == 'edit';
-    }
-    return false;
+    return kind == 'edit';
   }
 
   /// Resolves the per-model compaction policy JSON for the currently active

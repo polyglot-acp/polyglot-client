@@ -95,6 +95,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
   final void Function(HubEnvelope envelope) sendEnvelope;
   final NodeFileStreamUploader? uploadNodeFileStream;
 
+  LocalNodeIdentity get localIdentity => LocalNodeIdentity(
+    localEngineNodeId: localEngineNodeId,
+    pairedDeviceId: getLocalNodeId(),
+  );
+
   bool _sessionManagerAttached = false;
   bool _agentsDirty = false;
   bool _disposed = false;
@@ -194,16 +199,6 @@ final class RelayHostHandler implements HostMemoryParticipant {
         shouldForward = true;
         _onLocalInventorySourceChanged();
       }
-    } else if (typeStr == HubMessageType.ack ||
-        typeStr == HubMessageType.error ||
-        typeStr == HubMessageType.sessionMainlineResetResult ||
-        typeStr == HubMessageType.sessionBranchBroadcastResult ||
-        typeStr == HubMessageType.sessionBranchLandResult ||
-        typeStr == HubMessageType.sessionBranchLandBatchResult ||
-        typeStr == HubMessageType.sessionBranchPeekResult) {
-      if (corrId != null && _forwardedCorrelationIds.remove(corrId)) {
-        shouldForward = true;
-      }
     } else if (typeStr == HubMessageType.sessionBranchDisposed) {
       final matchedCorr =
           corrId != null && _forwardedCorrelationIds.remove(corrId);
@@ -213,12 +208,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
         shouldForward = true;
       }
     } else if (typeStr == HubMessageType.orchestrationChildCompleted) {
-      final localNodeId = getLocalNodeId().trim();
+      final identity = localIdentity;
       final registered = isRegisteredAsNode();
       final outboundPayload = HubChildCompletionRouting.prepareOutboundPayload(
         payload: payload,
-        localNodeId: localNodeId,
-        localEngineNodeId: localEngineNodeId,
+        identity: identity,
         isRegisteredAsNode: registered,
       );
       if (outboundPayload != null) {
@@ -226,7 +220,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
           HubEnvelope(
             type: HubMessageType.orchestrationChildCompleted,
             id: rawEnv['id'] as String?,
-            nodeId: localNodeId,
+            nodeId: identity.pairedDeviceId,
             correlationId: corrId,
             payload: outboundPayload,
           ),
@@ -236,13 +230,15 @@ final class RelayHostHandler implements HostMemoryParticipant {
           'WARN: Dropped outbound orchestration.child_completed '
           '(isRegisteredAsNode=$registered, '
           'sourceNodeId=${payload['sourceNodeId']}, '
-          'localNodeId=$localNodeId, '
-          'localEngineNodeId=$localEngineNodeId, '
+          'localNodeId=${identity.pairedDeviceId}, '
+          'localEngineNodeId=${identity.localEngineNodeId}, '
           'parentNodeId=${payload['parentNodeId']}, '
           'childSessionId=${payload['childSessionId']})',
         );
       }
       return;
+    } else if (corrId != null && _forwardedCorrelationIds.remove(corrId)) {
+      shouldForward = true;
     }
 
     if (!shouldForward) return;
@@ -256,16 +252,13 @@ final class RelayHostHandler implements HostMemoryParticipant {
       );
     }
     if (localNodeId.isNotEmpty) {
+      // Only stamp `nodeId` inside payloads that already carry it or explicitly
+      // declare `nodeId` in `hub-protocol-v1.schema.json`. Correlated `*.result`,
+      // `ack`, and `error` payloads use `additionalProperties: false` and carry
+      // the authoritative `nodeId` on the outer `HubEnvelope`.
       if (rewrittenPayload.containsKey('nodeId') ||
-          typeStr == HubMessageType.sessionDelta ||
           typeStr == HubMessageType.approvalRequested ||
-          typeStr == HubMessageType.approvalResolved ||
-          typeStr == HubMessageType.sessionBranchDisposed ||
-          typeStr == HubMessageType.sessionMainlineResetResult ||
-          typeStr == HubMessageType.sessionBranchBroadcastResult ||
-          typeStr == HubMessageType.sessionBranchLandResult ||
-          typeStr == HubMessageType.sessionBranchLandBatchResult ||
-          typeStr == HubMessageType.sessionBranchPeekResult) {
+          typeStr == HubMessageType.approvalResolved) {
         rewrittenPayload['nodeId'] = localNodeId;
       }
       final rawHeader = rewrittenPayload['header'];
@@ -318,37 +311,8 @@ final class RelayHostHandler implements HostMemoryParticipant {
     );
   }
 
-  static bool _deltaAffectsInventory(Map<String, Object?> payload) {
-    final ops = payload['ops'];
-    if (ops is! List) return false;
-    for (final raw in ops) {
-      if (raw is! Map) continue;
-      final opName = raw['op'] as String?;
-      if (opName == 'title_update' ||
-          opName == 'status_update' ||
-          opName == 'config_options_replace' ||
-          opName == 'affinities_replace' ||
-          opName == 'queue_replace' ||
-          opName == 'entry_finalize' ||
-          opName == 'mainline_reset' ||
-          opName == 'mainline_undo_reset' ||
-          opName == 'side_branches_replace') {
-        return true;
-      }
-      if (opName == 'entry_append') {
-        final entry = raw['entry'];
-        if (entry is Map) {
-          final entryType = entry['type'] as String?;
-          if (entryType == 'user_prompt' ||
-              entryType == 'provider_handoff' ||
-              entryType == 'local_shell') {
-            return true;
-          }
-        }
-      }
-    }
-    return false;
-  }
+  static bool _deltaAffectsInventory(Map<String, Object?> payload) =>
+      HubDeltaOpKind.payloadAffectsInventory(payload);
 
   // ---------------------------------------------------------------------------
   // Outbound Node publishing (reactive, zero polling)
@@ -506,13 +470,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
           : null;
       final rawParentNodeId = (env.payload['parentNodeId'] as String?)?.trim();
       final parentNodeId =
-          (rawParentNodeId != null &&
-              rawParentNodeId.isNotEmpty &&
-              !HubChildCompletionRouting.isLocalNodeRef(
-                rawParentNodeId,
-                localNodeId: getLocalNodeId(),
-                localEngineNodeId: localEngineNodeId,
-              ))
+          (rawParentNodeId != null && localIdentity.isRemote(rawParentNodeId))
           ? rawParentNodeId
           : null;
       final notifyParentOnComplete =
@@ -1187,13 +1145,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
         : const <String, Object?>{};
     final rawCallerNodeId = (env.payload['callerNodeId'] as String?)?.trim();
     final effectiveCallerNodeId =
-        (rawCallerNodeId != null &&
-            rawCallerNodeId.isNotEmpty &&
-            !HubChildCompletionRouting.isLocalNodeRef(
-              rawCallerNodeId,
-              localNodeId: getLocalNodeId(),
-              localEngineNodeId: localEngineNodeId,
-            ))
+        (rawCallerNodeId != null && localIdentity.isRemote(rawCallerNodeId))
         ? rawCallerNodeId
         : null;
     final callerSessionId = (env.payload['callerSessionId'] as String?)?.trim();
@@ -1818,8 +1770,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
     final mgr = getSessionManager();
     final localPayload = HubChildCompletionRouting.prepareInboundForLocalEngine(
       payload: env.payload,
-      localNodeId: getLocalNodeId(),
-      localEngineNodeId: localEngineNodeId,
+      identity: localIdentity,
       ownsLocalParentSession: (sid) => mgr.sessionById(sid) != null,
     );
     if (localPayload == null) return false;
@@ -1846,13 +1797,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
   Future<void> handleSendToSession(HubEnvelope env) async {
     final api = localApiService;
     final callerNodeId = (env.payload['callerNodeId'] as String?)?.trim() ?? '';
-    final effectiveCallerNodeId =
-        (callerNodeId.isNotEmpty &&
-            !HubChildCompletionRouting.isLocalNodeRef(
-              callerNodeId,
-              localNodeId: getLocalNodeId(),
-              localEngineNodeId: localEngineNodeId,
-            ))
+    final effectiveCallerNodeId = localIdentity.isRemote(callerNodeId)
         ? callerNodeId
         : null;
     final correlationId = env.correlationId ?? env.id;

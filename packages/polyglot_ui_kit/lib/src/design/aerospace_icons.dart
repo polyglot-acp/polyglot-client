@@ -3,9 +3,13 @@ import 'dart:math' as math;
 
 import 'package:acp/models.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart' show ApprovalModeKind;
 
 import 'glow_layer.dart';
 import 'polyglot_theme.dart';
+
+export 'package:polyglot_core/polyglot_core.dart'
+    show ApprovalModeKind, approvalModeKindForId;
 
 /// Programmatically maps any dynamic list of ACP reasoning effort options
 /// (2, 3, 4, 5, 6+ levels across Gemini, Claude, GPT/Codex) to a continuous
@@ -245,33 +249,6 @@ final class _LunarPhasePainter extends CustomPainter {
       litColor != oldDelegate.litColor ||
       trackColor != oldDelegate.trackColor ||
       shimmer != oldDelegate.shimmer;
-}
-
-/// Semantic category for ACP session modes (permission levels vs. Plan workflow).
-enum ApprovalModeKind { ask, acceptEdits, auto, bypass, plan }
-
-ApprovalModeKind approvalModeKindForId(String? modeId) {
-  final lower = (modeId ?? 'default').toLowerCase().trim();
-  if (lower == 'plan' || lower.contains('plan')) {
-    return ApprovalModeKind.plan;
-  }
-  if (lower == 'bypass-permissions' ||
-      lower.contains('bypass') ||
-      lower.contains('full-access') ||
-      lower.contains('full_access') ||
-      lower.contains('yolo')) {
-    return ApprovalModeKind.bypass;
-  }
-  if (lower == 'auto' || lower.contains('auto') || lower.contains('full')) {
-    return ApprovalModeKind.auto;
-  }
-  if (lower.contains('accept') ||
-      lower.contains('edit') ||
-      lower.contains('workspace') ||
-      lower == 'agent') {
-    return ApprovalModeKind.acceptEdits;
-  }
-  return ApprovalModeKind.ask;
 }
 
 /// Maps [ApprovalModeKind] to a crisp standard Material icon matching

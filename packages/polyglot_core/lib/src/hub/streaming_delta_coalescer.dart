@@ -2,8 +2,11 @@ import 'dart:async';
 
 import 'package:meta/meta.dart';
 
+import 'hub_delta_op_kind.dart';
+
 /// Default frame-coalescing window for high-frequency streaming transcript
-/// deltas (`text_append`, `thought_append`, `tool_output_append`) (ADR 0012).
+/// deltas (`text_append`, `usage_update`, and terminal-delta-only
+/// `tool_call_patch`) (ADR 0012).
 const Duration kDefaultStreamingCoalesceWindow = Duration(milliseconds: 20);
 
 /// Typed Hub mirror notification distinguishing high-frequency streaming chunks
@@ -54,36 +57,19 @@ final class StreamingDeltaCoalescer {
   static String _key(String nodeId, String sessionId) => '$nodeId::$sessionId';
 
   /// Returns `true` when [rawOps] contains exclusively high-frequency
-  /// streaming append or usage/telemetry ops with zero structural mutations.
+  /// streaming append or usage/telemetry ops with zero structural mutations,
+  /// classified via [HubDeltaOpKind].
   static bool isStreamingOnlyDeltaOps(List<Object?> rawOps) {
     var sawKnownOp = false;
     for (final rawOp in rawOps) {
       if (rawOp is! Map) continue;
-      final op = (rawOp['op'] as String?)?.trim() ?? '';
+      final rawOpName = rawOp['op'];
+      if (rawOpName is! String) return false;
+      final op = rawOpName.trim();
       if (op.isEmpty) continue;
       sawKnownOp = true;
-      switch (op) {
-        case 'text_append' ||
-            'thought_append' ||
-            'tool_output_append' ||
-            'usage_update':
-          continue;
-        case 'tool_call_patch':
-          final hasTerminalDelta = rawOp['terminalOutputDelta'] is String;
-          final hasStructuralField =
-              rawOp['status'] != null ||
-              rawOp['title'] != null ||
-              rawOp['kind'] != null ||
-              rawOp['rawOutput'] != null ||
-              rawOp['rawInput'] != null ||
-              rawOp['locations'] != null ||
-              rawOp['content'] != null;
-          if (hasTerminalDelta && !hasStructuralField) {
-            continue;
-          }
-          return false;
-        default:
-          return false;
+      if (!HubDeltaOpKind.isStreamingOnlyOp(rawOp)) {
+        return false;
       }
     }
     return sawKnownOp;

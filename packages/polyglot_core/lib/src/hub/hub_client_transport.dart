@@ -607,17 +607,6 @@ final class HubClientTransport {
         _handleNodePresence(env);
       case HubMessageType.nodeInventory:
         _handleNodeInventory(env);
-      case HubMessageType.sessionMainlineResetResult:
-      case HubMessageType.sessionBranchBroadcastResult:
-      case HubMessageType.sessionBranchLandResult:
-      case HubMessageType.sessionBranchLandBatchResult:
-      case HubMessageType.sessionBranchPeekResult:
-        if (env.correlationId != null) {
-          final waiter = _ackWaiters.remove(env.correlationId);
-          if (waiter != null && !waiter.isCompleted) {
-            waiter.complete(env.payload);
-          }
-        }
       case HubMessageType.sessionBranchDisposed:
         if (env.correlationId != null) {
           final waiter = _ackWaiters.remove(env.correlationId);
@@ -629,6 +618,19 @@ final class HubClientTransport {
       case HubMessageType.sendToSessionResult:
         _handleIncomingSendToSessionResult(env);
       default:
+        final corr = env.correlationId;
+        final isRpcReplyType =
+            env.type != HubMessageType.hostHookResult &&
+            (env.type.endsWith('.result') || env.type.endsWith('.res'));
+        if (isRpcReplyType && corr != null && corr.isNotEmpty) {
+          final ackWaiter = _ackWaiters.remove(corr);
+          if (ackWaiter != null) {
+            if (!ackWaiter.isCompleted) {
+              ackWaiter.complete(env.payload);
+            }
+            return;
+          }
+        }
         onUnhandledEnvelope?.call(env);
     }
   }

@@ -4,8 +4,10 @@ library;
 
 export 'package:polyglot_core/polyglot_core.dart'
     show
+        ApprovalModeKind,
         HubApprovalOutcome,
         HubChildCompletionRouting,
+        HubDeltaOpKind,
         HubEnvelope,
         HubFileTransferChunkResult,
         HubFileTransferInitResult,
@@ -35,10 +37,14 @@ export 'package:polyglot_core/polyglot_core.dart'
         HubRemoteTranscriptEntry,
         HubRemoteWorktree,
         HubWebSocketConnection,
+        KnowledgeConflictCode,
+        LocalNodeIdentity,
         RemoteFileTransferAborter,
         RemoteFileUploader,
+        approvalModeKindForId,
         generateHubMessageId,
         generateHubTransferId,
+        isCanonicalEditAutoApproveModeId,
         kHubProtocolVersion,
         parseHubBaseUri,
         resolveHubEndpoint;

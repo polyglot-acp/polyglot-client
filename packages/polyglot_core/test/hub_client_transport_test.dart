@@ -1206,5 +1206,217 @@ void main() {
         ),
       );
     });
+
+    test('resolves arbitrary correlated result envelopes by pending correlationId without hardcoded type allowlist', () async {
+      final unhandled = <HubEnvelope>[];
+      final unhandledDone = Completer<void>();
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-generic-rpc',
+      );
+      hub.onEnvelope = (socket, env) {
+        if (env.type == 'session.search') {
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: 'session.search.result',
+              correlationId: env.id,
+              payload: const <String, Object?>{
+                'ok': true,
+                'hits': <String>['sess-1'],
+              },
+            ),
+          );
+        }
+      };
+
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        onUnhandledEnvelope: (env) {
+          unhandled.add(env);
+          if (env.type == 'session.search.result' &&
+              !unhandledDone.isCompleted) {
+            unhandledDone.complete();
+          }
+        },
+      );
+      addTearDown(transport.dispose);
+
+      await transport.connect();
+      final res = await transport.sendCorrelatedRpc(
+        HubEnvelope(
+          type: 'session.search',
+          nodeId: 'node-desktop-1',
+          payload: const <String, Object?>{'query': 'hello'},
+        ),
+        timeoutMessage: 'Timed out waiting for session.search.result',
+      );
+      expect(res['ok'], isTrue);
+      expect(res['hits'], equals(<String>['sess-1']));
+      expect(unhandled, isEmpty);
+
+      // An unsolicited/untracked result frame with unknown correlationId still
+      // falls through to onUnhandledEnvelope instead of being silently dropped.
+      hub.sendTo(
+        hub.sockets.single,
+        HubEnvelope(
+          type: 'session.search.result',
+          correlationId: 'untracked-corr-id',
+          payload: const <String, Object?>{'ok': true},
+        ),
+      );
+      await unhandledDone.future.timeout(const Duration(seconds: 2));
+      expect(unhandled.single.correlationId, 'untracked-corr-id');
+    });
+
+    test('never swallows push/stream frames or hijacks dispatch waiters when a push carries a tracked correlationId', () async {
+      final unhandled = <HubEnvelope>[];
+      final snapshotSeen = Completer<void>();
+      final childCompletedSeen = Completer<void>();
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-no-hijack',
+      );
+      hub.holdRpcReplies = true;
+      hub.onEnvelope = (socket, env) {
+        if (env.type == 'session.search') {
+          // Push a session.snapshot sharing the RPC's correlationId BEFORE the
+          // real `.result` reply arrives. The snapshot MUST reach
+          // onUnhandledEnvelope and must NOT resolve the RPC waiter.
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: HubMessageType.sessionSnapshot,
+              correlationId: env.id,
+              payload: const <String, Object?>{'sessionId': 'sess-1', 'seq': 7},
+            ),
+          );
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: 'session.search.result',
+              correlationId: env.id,
+              payload: const <String, Object?>{'ok': true, 'fromResult': true},
+            ),
+          );
+        } else if (env.type == HubMessageType.sendToSession) {
+          // Push an orchestration.child_completed sharing the dispatch RPC's
+          // correlationId BEFORE the real send_to_session.result arrives.
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: HubMessageType.orchestrationChildCompleted,
+              correlationId: env.id,
+              payload: const <String, Object?>{'childSessionId': 'child-1'},
+            ),
+          );
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: HubMessageType.sendToSessionResult,
+              correlationId: env.id,
+              payload: const <String, Object?>{'ok': true, 'realDispatch': true},
+            ),
+          );
+        }
+      };
+
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        onUnhandledEnvelope: (env) {
+          unhandled.add(env);
+          if (env.type == HubMessageType.sessionSnapshot &&
+              !snapshotSeen.isCompleted) {
+            snapshotSeen.complete();
+          }
+          if (env.type == HubMessageType.orchestrationChildCompleted &&
+              !childCompletedSeen.isCompleted) {
+            childCompletedSeen.complete();
+          }
+        },
+      );
+      addTearDown(transport.dispose);
+
+      await transport.connect();
+      final rpcRes = await transport.sendCorrelatedRpc(
+        HubEnvelope(
+          type: 'session.search',
+          nodeId: 'node-desktop-1',
+          payload: const <String, Object?>{'query': 'hi'},
+        ),
+        timeoutMessage: 'Timed out waiting for session.search.result',
+      );
+      expect(rpcRes['fromResult'], isTrue);
+      await snapshotSeen.future.timeout(const Duration(seconds: 2));
+
+      final dispatchRes = await transport.dispatchToRemoteSession(
+        targetNodeId: 'node-desktop-1',
+        prompt: 'ping',
+      );
+      expect(dispatchRes['realDispatch'], isTrue);
+      await childCompletedSeen.future.timeout(const Duration(seconds: 2));
+      expect(
+        unhandled.map((e) => e.type),
+        containsAll(<String>[
+          HubMessageType.sessionSnapshot,
+          HubMessageType.orchestrationChildCompleted,
+        ]),
+      );
+    });
+
+    test('does not let inbound host.hook.result hijack _ackWaiters even when correlationId matches', () async {
+      final unhandled = <HubEnvelope>[];
+      final hookResultSeen = Completer<void>();
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-hook-result',
+      );
+      hub.holdRpcReplies = true;
+      hub.onEnvelope = (socket, env) {
+        if (env.type == 'session.search') {
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: HubMessageType.hostHookResult,
+              correlationId: env.id,
+              payload: const <String, Object?>{'hookId': 'hk-1', 'ok': true},
+            ),
+          );
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: 'session.search.result',
+              correlationId: env.id,
+              payload: const <String, Object?>{'ok': true, 'actualReply': true},
+            ),
+          );
+        }
+      };
+
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        onUnhandledEnvelope: (env) {
+          unhandled.add(env);
+          if (env.type == HubMessageType.hostHookResult &&
+              !hookResultSeen.isCompleted) {
+            hookResultSeen.complete();
+          }
+        },
+      );
+      addTearDown(transport.dispose);
+
+      await transport.connect();
+      final res = await transport.sendCorrelatedRpc(
+        HubEnvelope(
+          type: 'session.search',
+          nodeId: 'node-desktop-1',
+          payload: const <String, Object?>{'query': 'hook'},
+        ),
+        timeoutMessage: 'Timed out waiting for session.search.result',
+      );
+      expect(res['actualReply'], isTrue);
+      await hookResultSeen.future.timeout(const Duration(seconds: 2));
+      expect(unhandled.single.type, HubMessageType.hostHookResult);
+    });
   });
 }

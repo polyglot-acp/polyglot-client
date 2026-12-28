@@ -381,6 +381,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       ),
       onListRemoteNodes: _hubRelayService.describeNodesForMcp,
       getLocalNodeId: () => _hubRelayService.localNodeId,
+      getLocalNodeIdentity: () => _hubRelayService.localNodeIdentity,
     );
     if (attachRollingLogs) {
       unawaited(_hubRelayService.startIfEnabled());

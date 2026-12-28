@@ -549,7 +549,7 @@ final class KnowledgeService extends ChangeNotifier
         commitResult: KnowledgeCommitResult(
           ok: false,
           rev: store.currentRev,
-          conflictCode: 'compaction_stale',
+          conflictCode: KnowledgeConflictCode.compactionStale.wireName,
           error:
               'expectedRev $expectedRev does not match currentRev ${store.currentRev}',
         ),
@@ -1002,7 +1002,7 @@ final class KnowledgeService extends ChangeNotifier
           result: KnowledgeCommitResult(
             ok: false,
             rev: currentRev,
-            conflictCode: 'edge_not_found',
+            conflictCode: KnowledgeConflictCode.edgeNotFound.wireName,
             error:
                 'No active ${edgeType.wireValue} edge from "$fromId" to "$toId".',
           ),
@@ -1155,7 +1155,7 @@ final class KnowledgeService extends ChangeNotifier
         commitResult: KnowledgeCommitResult(
           ok: false,
           rev: _store.currentRev,
-          conflictCode: 'compaction_stale',
+          conflictCode: KnowledgeConflictCode.compactionStale.wireName,
           error:
               'expectedRev $expectedRev does not match currentRev ${_store.currentRev}',
         ),
@@ -1354,7 +1354,7 @@ final class KnowledgeService extends ChangeNotifier
       result = KnowledgeCommitResult(
         ok: false,
         rev: _store.currentRev,
-        conflictCode: 'invalid_patch',
+        conflictCode: KnowledgeConflictCode.invalidPatch.wireName,
         error: 'knowledge.patch.commit.req requires a patch object.',
       );
     } else {
@@ -1365,7 +1365,7 @@ final class KnowledgeService extends ChangeNotifier
         result = KnowledgeCommitResult(
           ok: false,
           rev: _store.currentRev,
-          conflictCode: 'invalid_patch',
+          conflictCode: KnowledgeConflictCode.invalidPatch.wireName,
           error: 'Invalid knowledge patch payload: $error',
         );
       }

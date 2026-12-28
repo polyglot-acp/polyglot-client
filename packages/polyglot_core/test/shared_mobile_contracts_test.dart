@@ -11,8 +11,6 @@ void main() {
       expect(
         StreamingDeltaCoalescer.isStreamingOnlyDeltaOps(const <Object?>[
           <String, Object?>{'op': 'text_append', 'delta': 'hello'},
-          <String, Object?>{'op': 'thought_append', 'delta': 'thinking'},
-          <String, Object?>{'op': 'tool_output_append', 'delta': 'ok'},
           <String, Object?>{'op': 'usage_update', 'usage': <String, Object?>{}},
           <String, Object?>{
             'op': 'tool_call_patch',
@@ -22,8 +20,23 @@ void main() {
         ]),
         isTrue,
       );
-      // Structural field, mixed ops, empty, or malformed inputs must flush immediately.
+      // Non-canonical removed ops, structural fields (including terminalExitCode),
+      // mixed ops, empty, or malformed inputs must flush immediately.
       for (final structuralCase in const <List<Object?>>[
+        <Object?>[
+          <String, Object?>{'op': 'thought_append', 'delta': 'legacy'},
+        ],
+        <Object?>[
+          <String, Object?>{'op': 'tool_output_append', 'delta': 'legacy'},
+        ],
+        <Object?>[
+          <String, Object?>{
+            'op': 'tool_call_patch',
+            'id': 'tc-1',
+            'terminalOutputDelta': 'done\n',
+            'terminalExitCode': 0,
+          },
+        ],
         <Object?>[
           <String, Object?>{
             'op': 'tool_call_patch',
@@ -34,7 +47,7 @@ void main() {
         ],
         <Object?>[
           <String, Object?>{'op': 'text_append', 'delta': 'hello'},
-          <String, Object?>{'op': 'plan_update', 'steps': <Object?>[]},
+          <String, Object?>{'op': 'plan_replace', 'entries': <Object?>[]},
         ],
         <Object?>[],
         <Object?>['not-a-map', <String, Object?>{'op': '   '}],

@@ -198,7 +198,10 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     );
     if (!outcome.result.ok) {
       return LocalApiResponse(
-        statusCode: HttpStatus.conflict,
+        statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+          outcome.result.conflictCode,
+          fallback: HttpStatus.conflict,
+        ),
         body: <String, Object?>{
           ...outcome.result.toJson(),
           'patchId': outcome.patchId,
@@ -261,21 +264,24 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     );
 
     if (!outcome.result.ok) {
-      if (outcome.result.conflictCode == 'no_effective_ops' &&
+      if (outcome.result.conflictKind == KnowledgeConflictCode.noEffectiveOps &&
           outcome.folder == null) {
         return LocalApiResponse(
-          statusCode: HttpStatus.conflict,
+          statusCode: KnowledgeConflictCode.folderCapReached.httpStatus,
           body: <String, Object?>{
             'ok': false,
             'rev': outcome.result.rev,
-            'conflictCode': 'folder_cap_reached',
+            'conflictCode': KnowledgeConflictCode.folderCapReached.wireName,
             'error':
                 'Folder could not be created (active folder cap ${KnowledgeGuardrails.activeFolderSoftCap} reached).',
           },
         );
       }
       return LocalApiResponse(
-        statusCode: HttpStatus.conflict,
+        statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+          outcome.result.conflictCode,
+          fallback: HttpStatus.conflict,
+        ),
         body: outcome.result.toJson(),
       );
     }
@@ -315,9 +321,10 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       );
       if (!result.ok) {
         return LocalApiResponse(
-          statusCode: result.conflictCode == 'undo_snapshot_missing'
-              ? HttpStatus.notFound
-              : HttpStatus.conflict,
+          statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+            result.conflictCode,
+            fallback: HttpStatus.conflict,
+          ),
           body: <String, Object?>{
             ...result.toJson(),
             'mode': 'undo',
@@ -375,7 +382,10 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     final commit = outcome.commitResult;
     if (commit != null && !commit.ok) {
       return LocalApiResponse(
-        statusCode: HttpStatus.conflict,
+        statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+          commit.conflictCode,
+          fallback: HttpStatus.conflict,
+        ),
         body: <String, Object?>{
           ...commit.toJson(),
           'mode': 'apply',
@@ -633,7 +643,10 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
 
     if (!outcome.result.ok) {
       return LocalApiResponse(
-        statusCode: HttpStatus.conflict,
+        statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+          outcome.result.conflictCode,
+          fallback: HttpStatus.conflict,
+        ),
         body: <String, Object?>{
           ...outcome.result.toJson(),
           'patchId': outcome.patchId,
@@ -897,9 +910,10 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
 
     if (!outcome.result.ok) {
       return LocalApiResponse(
-        statusCode: outcome.result.conflictCode == 'edge_not_found'
-            ? HttpStatus.notFound
-            : HttpStatus.conflict,
+        statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+          outcome.result.conflictCode,
+          fallback: HttpStatus.conflict,
+        ),
         body: <String, Object?>{
           ...outcome.result.toJson(),
           'patchId': outcome.patchId,
@@ -975,9 +989,10 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       );
       if (!result.ok) {
         return LocalApiResponse(
-          statusCode: result.conflictCode == 'undo_snapshot_missing'
-              ? HttpStatus.notFound
-              : HttpStatus.conflict,
+          statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+            result.conflictCode,
+            fallback: HttpStatus.conflict,
+          ),
           body: <String, Object?>{
             ...result.toJson(),
             'mode': 'undo',
@@ -1100,7 +1115,10 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     final commit = outcome.commitResult;
     if (commit != null && !commit.ok) {
       return LocalApiResponse(
-        statusCode: HttpStatus.conflict,
+        statusCode: KnowledgeConflictCode.httpStatusForWireCode(
+          commit.conflictCode,
+          fallback: HttpStatus.conflict,
+        ),
         body: <String, Object?>{
           ...commit.toJson(),
           'mode': 'apply',
@@ -1128,10 +1146,10 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
 
   static LocalApiResponse _isolationDeniedResponse(String error) {
     return LocalApiResponse(
-      statusCode: HttpStatus.forbidden,
+      statusCode: KnowledgeConflictCode.isolationBoundaryCrossed.httpStatus,
       body: <String, Object?>{
         'ok': false,
-        'conflictCode': 'isolation_boundary_crossed',
+        'conflictCode': KnowledgeConflictCode.isolationBoundaryCrossed.wireName,
         'error': error,
       },
     );

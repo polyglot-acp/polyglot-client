@@ -1,5 +1,7 @@
 import 'package:meta/meta.dart';
 
+import 'knowledge_conflict_code.dart';
+
 /// Canonical wire protocol version for ADR 0016 knowledge envelopes.
 const int knowledgeSchemaVersion = 1;
 
@@ -917,6 +919,11 @@ class KnowledgeCommitResult {
   final int skippedOpCount;
   final String? conflictCode;
   final String? error;
+
+  /// Parsed canonical [KnowledgeConflictCode], or `null` when [conflictCode] is
+  /// absent or unrecognized.
+  KnowledgeConflictCode? get conflictKind =>
+      KnowledgeConflictCode.tryParse(conflictCode);
 
   Map<String, Object?> toJson() => <String, Object?>{
         'ok': ok,

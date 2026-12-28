@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 
 import '../../agents/agent_adapter.dart';
 import '../../agents/agent_profile.dart';
@@ -919,11 +920,10 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
           items: List<BranchLandOutcome>.unmodifiable(items),
           mergeGroupId: batchMg,
         );
-      } catch (err) {
-        final msg = err.toString().toLowerCase();
-        if (!msg.contains('unknown') &&
-            !msg.contains('unsupported') &&
-            !msg.contains('not found')) {
+      } on UnsupportedError {
+        // Older engine implementation without `session.branch.land_batch`: fall back cleanly.
+      } on HubRelayException catch (err) {
+        if (!_isUnsupportedLandBatchErrorCode(err.code)) {
           rethrow;
         }
         // Older `acpd` binary without `session.branch.land_batch`: fall back cleanly.
@@ -960,4 +960,14 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       mergeGroupId: resolvedGroup,
     );
   }
+
+  static bool _isUnsupportedLandBatchErrorCode(String? code) =>
+      switch (code?.trim().toLowerCase()) {
+        'unsupported_type' ||
+        'unsupported_in_headless_acpd' ||
+        'unsupported_method' ||
+        'unknown_method' ||
+        'method_not_found' => true,
+        _ => false,
+      };
 }

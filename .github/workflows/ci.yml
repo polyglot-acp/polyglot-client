@@ -84,7 +84,11 @@ jobs:
                   mac_exact = {"scripts/fetch_acpd_ffi.sh"}
 
                   for f in changed_files:
-                      if f in shared_exact or f.startswith("app/hook/"):
+                      if (
+                          f in shared_exact
+                          or f.startswith("app/hook/")
+                          or f.startswith("packages/acp/")
+                      ):
                           run_windows = True
                           run_macos = True
                       if f.startswith("app/windows/") or f in win_exact:

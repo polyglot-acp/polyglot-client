@@ -201,17 +201,17 @@ final class KnowledgeDistillationService {
   ) async {
     final sessionId = request.sessionId.trim();
     if (sessionId.isEmpty) {
-      return const DistillationOutcome(
+      return DistillationOutcome(
         ok: false,
         pathUsed: DistillationPath.boundedExcerptFallback,
         forkDisposed: false,
-        funnel: StageAFunnelPackage(
+        funnel: const StageAFunnelPackage(
           isolatedContext: false,
           promptContext: '',
           estimatedTokens: 0,
           utf8ByteLength: 0,
         ),
-        conflictCode: 'invalid_request',
+        conflictCode: KnowledgeConflictCode.invalidRequest.wireName,
         error: 'sessionId must be non-empty.',
       );
     }
@@ -242,20 +242,20 @@ final class KnowledgeDistillationService {
         targetFolderId: effectiveFolderId,
         foldersById: foldersById,
       )) {
-        return const DistillationOutcome(
-          ok: false,
-          pathUsed: DistillationPath.boundedExcerptFallback,
-          forkDisposed: false,
-          funnel: StageAFunnelPackage(
-            isolatedContext: true,
-            promptContext: '',
-            estimatedTokens: 0,
-            utf8ByteLength: 0,
-          ),
-          conflictCode: 'isolation_boundary_crossed',
-          error:
-              'Distillation target folder crosses a FolderScope.isolated boundary for this session.',
-        );
+      return DistillationOutcome(
+        ok: false,
+        pathUsed: DistillationPath.boundedExcerptFallback,
+        forkDisposed: false,
+        funnel: const StageAFunnelPackage(
+          isolatedContext: true,
+          promptContext: '',
+          estimatedTokens: 0,
+          utf8ByteLength: 0,
+        ),
+        conflictCode: KnowledgeConflictCode.isolationBoundaryCrossed.wireName,
+        error:
+            'Distillation target folder crosses a FolderScope.isolated boundary for this session.',
+      );
       }
     }
 
@@ -375,7 +375,7 @@ final class KnowledgeDistillationService {
         pathUsed: DistillationPath.nativeFork,
         forkDisposed: forkDisposed,
         funnel: funnel,
-        conflictCode: 'distillation_timeout',
+        conflictCode: KnowledgeConflictCode.distillationTimeout.wireName,
         error: 'Native session/fork distillation timed out: $lastError',
       );
     }
@@ -390,7 +390,7 @@ final class KnowledgeDistillationService {
               : DistillationPath.boundedExcerptFallback,
           forkDisposed: forkDisposed,
           funnel: funnel,
-          conflictCode: 'distillation_unavailable',
+          conflictCode: KnowledgeConflictCode.distillationUnavailable.wireName,
           error: lastError != null
               ? 'Distillation failed without fallback: $lastError'
               : 'Neither native session/fork nor bounded excerpt fallback is available.',
@@ -406,7 +406,7 @@ final class KnowledgeDistillationService {
           pathUsed: DistillationPath.boundedExcerptFallback,
           forkDisposed: forkDisposed,
           funnel: funnel,
-          conflictCode: 'empty_excerpt',
+          conflictCode: KnowledgeConflictCode.emptyExcerpt.wireName,
           error:
               'Bounded excerpt fallback requires non-empty transcriptExcerpt.',
         );
@@ -427,7 +427,7 @@ final class KnowledgeDistillationService {
           pathUsed: DistillationPath.boundedExcerptFallback,
           forkDisposed: forkDisposed,
           funnel: funnel,
-          conflictCode: 'distillation_timeout',
+          conflictCode: KnowledgeConflictCode.distillationTimeout.wireName,
           error: 'Fallback excerpt distillation timed out: $err',
         );
       } catch (err) {
@@ -436,7 +436,7 @@ final class KnowledgeDistillationService {
           pathUsed: DistillationPath.boundedExcerptFallback,
           forkDisposed: forkDisposed,
           funnel: funnel,
-          conflictCode: 'distillation_failed',
+          conflictCode: KnowledgeConflictCode.distillationFailed.wireName,
           error: 'Fallback excerpt distillation failed: $err',
         );
       }
@@ -450,7 +450,7 @@ final class KnowledgeDistillationService {
         pathUsed: pathUsed,
         forkDisposed: forkDisposed,
         funnel: funnel,
-        conflictCode: 'invalid_distillation_output',
+        conflictCode: KnowledgeConflictCode.invalidDistillationOutput.wireName,
         error: 'Distillation produced no valid candidate KnowledgeCards.',
       );
     }

@@ -284,10 +284,19 @@ final class HubRelayService extends ChangeNotifier
   /// Effective local Node ID advertised when sharing this desktop.
   String get localNodeId {
     final s = settingsService.settings;
-    if (s.hubRelayNodeId.isNotEmpty) return s.hubRelayNodeId;
-    if (s.hubRelayDeviceId.isNotEmpty) return s.hubRelayDeviceId;
+    final relayNodeId = s.hubRelayNodeId.trim();
+    if (relayNodeId.isNotEmpty) return relayNodeId;
+    final relayDeviceId = s.hubRelayDeviceId.trim();
+    if (relayDeviceId.isNotEmpty) return relayDeviceId;
     return '';
   }
+
+  /// Unified local node identity covering both the embedded `acpd-core` engine
+  /// ID and the paired Relay Hub device/node ID.
+  LocalNodeIdentity get localNodeIdentity => LocalNodeIdentity(
+    localEngineNodeId: _localEngineNodeId,
+    pairedDeviceId: localNodeId,
+  );
 
   /// Friendly display name of this desktop for cross-device prompt attribution.
   String get localDeviceName {

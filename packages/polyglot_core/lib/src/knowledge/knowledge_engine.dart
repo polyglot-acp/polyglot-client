@@ -1,4 +1,5 @@
 import 'grounding_validator.dart';
+import 'knowledge_conflict_code.dart';
 import 'knowledge_models.dart';
 import 'knowledge_ports.dart';
 import 'tag_normalizer.dart';
@@ -9,7 +10,7 @@ import 'tag_normalizer.dart';
 final class _PatchAbortException implements Exception {
   const _PatchAbortException(this.conflictCode, this.message);
 
-  final String conflictCode;
+  final KnowledgeConflictCode conflictCode;
   final String message;
 }
 
@@ -45,7 +46,7 @@ class KnowledgeEngine {
       return KnowledgeCommitResult(
         ok: false,
         rev: store.currentRev,
-        conflictCode: 'invalid_patch',
+        conflictCode: KnowledgeConflictCode.invalidPatch.wireName,
         error: 'clientOpId must be non-empty',
       );
     }
@@ -53,7 +54,7 @@ class KnowledgeEngine {
       return KnowledgeCommitResult(
         ok: false,
         rev: store.currentRev,
-        conflictCode: 'invalid_patch',
+        conflictCode: KnowledgeConflictCode.invalidPatch.wireName,
         error: 'patchId must be non-empty',
       );
     }
@@ -61,7 +62,7 @@ class KnowledgeEngine {
       return KnowledgeCommitResult(
         ok: false,
         rev: store.currentRev,
-        conflictCode: 'invalid_patch',
+        conflictCode: KnowledgeConflictCode.invalidPatch.wireName,
         error: 'patch must contain at least one op',
       );
     }
@@ -83,7 +84,7 @@ class KnowledgeEngine {
           return KnowledgeCommitResult(
             ok: false,
             rev: store.currentRev,
-            conflictCode: 'duplicate_patch_id',
+            conflictCode: KnowledgeConflictCode.duplicatePatchId.wireName,
             error: 'patchId "${patch.patchId}" has already been committed',
           );
         }
@@ -93,7 +94,7 @@ class KnowledgeEngine {
           return KnowledgeCommitResult(
             ok: false,
             rev: store.currentRev,
-            conflictCode: 'compaction_stale',
+            conflictCode: KnowledgeConflictCode.compactionStale.wireName,
             error:
                 'expectedRev ${patch.expectedRev} does not match currentRev ${store.currentRev}',
           );
@@ -124,7 +125,7 @@ class KnowledgeEngine {
           return KnowledgeCommitResult(
             ok: false,
             rev: store.currentRev,
-            conflictCode: 'no_effective_ops',
+            conflictCode: KnowledgeConflictCode.noEffectiveOps.wireName,
             appliedOpCount: 0,
             skippedOpCount: skipped,
             error: 'Patch produced no effective changes',
@@ -154,7 +155,7 @@ class KnowledgeEngine {
       return KnowledgeCommitResult(
         ok: false,
         rev: store.currentRev,
-        conflictCode: e.conflictCode,
+        conflictCode: e.conflictCode.wireName,
         error: e.message,
       );
     }
@@ -173,7 +174,7 @@ class KnowledgeEngine {
       return KnowledgeCommitResult(
         ok: false,
         rev: store.currentRev,
-        conflictCode: 'invalid_patch',
+        conflictCode: KnowledgeConflictCode.invalidPatch.wireName,
         error: 'newPatchId and clientOpId must be non-empty',
       );
     }
@@ -192,7 +193,7 @@ class KnowledgeEngine {
         return KnowledgeCommitResult(
           ok: false,
           rev: store.currentRev,
-          conflictCode: 'duplicate_patch_id',
+          conflictCode: KnowledgeConflictCode.duplicatePatchId.wireName,
           error: 'patchId "$newPatchId" has already been committed',
         );
       }
@@ -202,7 +203,7 @@ class KnowledgeEngine {
         return KnowledgeCommitResult(
           ok: false,
           rev: store.currentRev,
-          conflictCode: 'undo_snapshot_missing',
+          conflictCode: KnowledgeConflictCode.undoSnapshotMissing.wireName,
           error: 'No undo snapshot recorded for patchId "$targetPatchId"',
         );
       }
@@ -265,7 +266,7 @@ class KnowledgeEngine {
         authorityNodeId: authorityNodeId,
         patch: pending,
       );
-      if (result.ok || result.conflictCode == 'compaction_stale') {
+      if (result.ok || (result.conflictKind?.isPermanentRejection ?? false)) {
         store.ackOutbox(pending.clientOpId);
       } else {
         break;
@@ -864,7 +865,7 @@ class KnowledgeEngine {
       final grounding = _groundingValidator.validate(candidate, store);
       if (!grounding.isValid) {
         throw _PatchAbortException(
-          'grounding_failed',
+          KnowledgeConflictCode.groundingFailed,
           grounding.formatDiagnostic(),
         );
       }
@@ -903,7 +904,7 @@ class KnowledgeEngine {
     }
     if (incoming.fromId == incoming.toId) {
       throw _PatchAbortException(
-        'invalid_edge',
+        KnowledgeConflictCode.invalidEdge,
         'Edge "${incoming.id}" cannot self-link "${incoming.fromId}".',
       );
     }
@@ -935,7 +936,7 @@ class KnowledgeEngine {
         foldersById: foldersById,
       )) {
         throw _PatchAbortException(
-          'isolation_boundary_crossed',
+          KnowledgeConflictCode.isolationBoundaryCrossed,
           'Edge "${incoming.id}" cannot link "${fromCard.id}" and "${toCard.id}" across a FolderPolicy.isolated boundary.',
         );
       }
@@ -954,7 +955,7 @@ class KnowledgeEngine {
           toCard == null ||
           toCard.isDeleted) {
         throw _PatchAbortException(
-          'invalid_supersedes_endpoints',
+          KnowledgeConflictCode.invalidSupersedesEndpoints,
           'supersedes edge "${incoming.id}" requires active source "${incoming.fromId}" and target "${incoming.toId}" cards.',
         );
       }
@@ -963,7 +964,7 @@ class KnowledgeEngine {
       }
       if (!areKnowledgeScopesCompatible(fromCard.scope, toCard.scope)) {
         throw _PatchAbortException(
-          'invalid_supersedes_scope',
+          KnowledgeConflictCode.invalidSupersedesScope,
           'Cannot create supersedes edge "${incoming.id}" across incompatible scopes: "${fromCard.scope}" vs "${toCard.scope}".',
         );
       }
@@ -972,7 +973,7 @@ class KnowledgeEngine {
           rawEdgeScope.isNotEmpty &&
           !areKnowledgeScopesCompatible(rawEdgeScope, fromCard.scope)) {
         throw _PatchAbortException(
-          'invalid_supersedes_scope',
+          KnowledgeConflictCode.invalidSupersedesScope,
           'supersedes edge "${incoming.id}" scope "$rawEdgeScope" does not match card scope "${fromCard.scope}".',
         );
       }

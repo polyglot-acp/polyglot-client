@@ -26,6 +26,11 @@ final class AgentError {
   String toString() => fixHint != null ? '$message ($fixHint)' : message;
 }
 
+/// Matches `acpd-core`'s formatted `AcpdError::Rpc` carrying the standard ACP
+/// JSON-RPC `AUTH_REQUIRED` error code (`-32000`) when wrapped inside
+/// `provider_probe_failed` during staged rollout.
+final RegExp _acpRpcAuthRequiredRe = RegExp(r'failed \(-32000\):');
+
 /// Classifies engine, transport, or process failures into actionable [AgentError]s.
 AgentError classifyAgentError(
   Object error,
@@ -36,14 +41,15 @@ AgentError classifyAgentError(
 
   final loginCmd = profile.loginCommandHint ?? profile.command;
   if (error is HubRelayException) {
-    final lower = error.message.toLowerCase();
+    final normalizedCode = error.code?.trim().toLowerCase();
     final isAuth =
-        error.code == 'auth_required' ||
-        lower.contains('auth') ||
-        lower.contains('login') ||
-        lower.contains('sign in') ||
-        lower.contains('unauthorized') ||
-        lower.contains('unauthenticated');
+        normalizedCode == 'auth_required' ||
+        normalizedCode == 'unauthorized' ||
+        normalizedCode == 'unauthenticated' ||
+        normalizedCode == 'provider_auth_failed' ||
+        (normalizedCode == 'provider_probe_failed' &&
+            _acpRpcAuthRequiredRe.hasMatch(error.message)) ||
+        error.statusCode == HttpStatus.unauthorized;
     if (isAuth) {
       return AgentError(
         message: '${profile.name} requires authentication: ${error.message}',

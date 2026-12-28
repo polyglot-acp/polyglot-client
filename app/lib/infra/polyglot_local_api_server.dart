@@ -5,7 +5,9 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:polyglot_core/polyglot_core.dart';
 
+import 'acpd_ffi_service.dart';
 import 'local_mcp_extension.dart';
 import 'session_tool_node_identity.dart';
 
@@ -239,6 +241,7 @@ final class PolyglotLocalApiServer {
   PolyglotLocalApiServer({
     required this.delegate,
     this.discoveryFilePath,
+    this.localEngineNodeId = kDesktopLocalEngineNodeId,
   });
 
   static const String mcpServerName = 'polyglot_app';
@@ -249,6 +252,10 @@ final class PolyglotLocalApiServer {
   /// is written while the server is running (e.g. `AppPaths.localApiDiscoveryFilePath`).
   final String? discoveryFilePath;
 
+  /// Embedded local `acpd-core` engine node identifier used by
+  /// [LocalNodeIdentity] when resolving local vs remote `nodeId` targets.
+  final String localEngineNodeId;
+
   HttpServer? _server;
   String? _authToken;
   Future<void>? _starting;
@@ -257,6 +264,7 @@ final class PolyglotLocalApiServer {
   RemoteMcpToolForwarder? _remoteMcpForwarder;
   RemoteNodesSummaryProvider? _remoteNodesProvider;
   String Function()? _localNodeIdProvider;
+  LocalNodeIdentity Function()? _localNodeIdentityProvider;
   final List<LocalMcpExtensionProvider> _mcpExtensions = <LocalMcpExtensionProvider>[];
 
   /// Registers an opt-in MCP extension tool provider (e.g. ADR 0016 taxonomy tools).
@@ -269,10 +277,21 @@ final class PolyglotLocalApiServer {
     required RemoteMcpToolForwarder onForwardRemoteMcpTool,
     required RemoteNodesSummaryProvider onListRemoteNodes,
     required String Function() getLocalNodeId,
+    LocalNodeIdentity Function()? getLocalNodeIdentity,
   }) {
     _remoteMcpForwarder = onForwardRemoteMcpTool;
     _remoteNodesProvider = onListRemoteNodes;
     _localNodeIdProvider = getLocalNodeId;
+    _localNodeIdentityProvider = getLocalNodeIdentity;
+  }
+
+  LocalNodeIdentity _resolveLocalNodeIdentity() {
+    final explicit = _localNodeIdentityProvider?.call();
+    if (explicit != null) return explicit;
+    return LocalNodeIdentity(
+      localEngineNodeId: localEngineNodeId,
+      pairedDeviceId: _localNodeIdProvider?.call() ?? '',
+    );
   }
 
   bool get isRunning => _server != null && !_closed;
@@ -1256,8 +1275,8 @@ final class PolyglotLocalApiServer {
       );
     } else {
       final rawTargetNodeId = args['nodeId'] is String ? (args['nodeId']! as String).trim() : '';
-      final localId = _localNodeIdProvider?.call().trim() ?? '';
-      final isRemote = rawTargetNodeId.isNotEmpty && rawTargetNodeId != localId;
+      final localIdentity = _resolveLocalNodeIdentity();
+      final isRemote = localIdentity.isRemote(rawTargetNodeId);
       if (isRemote) {
         final forwarder = _remoteMcpForwarder;
         if (forwarder == null) {
@@ -1286,7 +1305,7 @@ final class PolyglotLocalApiServer {
       }
       if (resp != null && resp.isSuccess) {
         final enriched = enrichSessionToolNodeIdentityBody(
-          toolName: toolName, body: resp.body, nodeId: isRemote ? rawTargetNodeId : localId,
+          toolName: toolName, body: resp.body, nodeId: isRemote ? rawTargetNodeId : localIdentity.pairedDeviceId,
           nodesSummary: _remoteNodesProvider?.call(), isLocal: !isRemote,
         );
         if (enriched != null) resp = LocalApiResponse(statusCode: resp.statusCode, body: enriched);
