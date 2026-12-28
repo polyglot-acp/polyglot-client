@@ -485,11 +485,19 @@ abstract final class DesktopWindow {
   /// encoded local paths, Windows `/C:/...` prefixes, and resolving relative
   /// paths against [workspacePath] using the matching Windows/POSIX path
   /// semantics).
+  ///
+  /// When [probeFilesystem] is `false`, performs pure lexical normalization
+  /// without probing disk (`File.existsSync` / `Directory.existsSync`), which
+  /// security callers use before root-containment and symlink checks.
   static final RegExp _encodedPathSeparatorRe = RegExp(
     r'%(?:2[fF]|3[aA]|5[cC])',
   );
 
-  static String resolveLocalPath(String rawPath, {String? workspacePath}) {
+  static String resolveLocalPath(
+    String rawPath, {
+    String? workspacePath,
+    bool probeFilesystem = true,
+  }) {
     var cleaned = rawPath.trim();
     if (cleaned.toLowerCase().startsWith('file://')) {
       cleaned = _extractFileUriPath(cleaned);
@@ -508,13 +516,15 @@ abstract final class DesktopWindow {
     if (_encodedPathSeparatorRe.hasMatch(cleaned)) {
       return rawNormalized;
     }
-    try {
-      if (File(rawNormalized).existsSync() ||
-          Directory(rawNormalized).existsSync()) {
-        return rawNormalized;
+    if (probeFilesystem) {
+      try {
+        if (File(rawNormalized).existsSync() ||
+            Directory(rawNormalized).existsSync()) {
+          return rawNormalized;
+        }
+      } catch (_) {
+        // Ignore cross-OS path probes that are invalid on the current host OS.
       }
-    } catch (_) {
-      // Ignore cross-OS path probes that are invalid on the current host OS.
     }
     cleaned = _safeDecodePercent(cleaned);
     return _normalizeAndJoin(cleaned, workspacePath: workspacePath);

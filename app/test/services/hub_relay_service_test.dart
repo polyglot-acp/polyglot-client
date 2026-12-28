@@ -2016,6 +2016,9 @@ void main() {
           final desktopA = await _DesktopHarness.create(label: 'prev_a_');
           final desktopB = await _DesktopHarness.create(label: 'prev_b_');
           await HttpOverrides.runWithHttpOverrides(() async {
+            await desktopA.workspaceService.addProjectFolder(
+              desktopA.tmpDir.path,
+            );
             final docsDir = Directory(p.join(desktopA.tmpDir.path, 'docs'))
               ..createSync(recursive: true);
             File(p.join(docsDir.path, 'report.md'))

@@ -18,9 +18,12 @@ final class _FakeHubServer {
       <String, ({Uint8List bytes, String contentType, String? etag})>{};
   int? nextRawFileErrorStatus;
   String? nextRawFileErrorCode;
+  String? nextRawFileErrorRawBody;
   Uint8List rawFileResponseBytes = Uint8List.fromList(<int>[137, 80, 78, 71]);
   String rawFileResponseMime = 'image/png';
   String? rawFileResponseEtag = '"etag-1"';
+  bool rawFileChunkedResponse = false;
+  bool stallFileStreamUploads = false;
   Map<String, String> lastRawFileQuery = const <String, String>{};
 
   bool rejectAuth = false;
@@ -150,9 +153,17 @@ final class _FakeHubServer {
         if (nextRawFileErrorStatus != null) {
           final status = nextRawFileErrorStatus!;
           final code = nextRawFileErrorCode ?? 'stream_error';
+          final rawBody = nextRawFileErrorRawBody;
           nextRawFileErrorStatus = null;
           nextRawFileErrorCode = null;
+          nextRawFileErrorRawBody = null;
           req.response.statusCode = status;
+          if (rawBody != null) {
+            req.response.headers.contentType = ContentType.text;
+            req.response.write(rawBody);
+            await req.response.close();
+            continue;
+          }
           await _sendJson(req.response, <String, Object?>{
             'ok': false,
             'code': code,
@@ -171,12 +182,19 @@ final class _FakeHubServer {
             rawFileResponseEtag!,
           );
         }
-        req.response.contentLength = rawFileResponseBytes.length;
+        if (!rawFileChunkedResponse) {
+          req.response.contentLength = rawFileResponseBytes.length;
+        }
         req.response.add(rawFileResponseBytes);
         await req.response.close();
         continue;
       }
       if (path.contains('/file-streams/') && req.method == 'PUT') {
+        if (stallFileStreamUploads) {
+          // Intentionally never consume request body or close response to
+          // simulate a stalled consumer / half-open blackhole.
+          continue;
+        }
         final streamId = path.split('/').last;
         final builder = BytesBuilder(copy: false);
         await for (final chunk in req) {
@@ -1075,6 +1093,118 @@ void main() {
       expect(uploaded!.bytes, uploadBytes);
       expect(uploaded.contentType, 'image/gif');
       expect(uploaded.etag, '"gif-etag"');
+    });
+
+    test('aborts stalled uploadNodeFileStream on timeout and cancels source stream', () async {
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-timeout',
+        localNodeId: 'node-desktop-1',
+      );
+      final transport = HubClientTransport(configProvider: () => config);
+      addTearDown(transport.dispose);
+
+      hub.stallFileStreamUploads = true;
+      final sourceCancelled = Completer<void>();
+      final stalledController = StreamController<List<int>>(
+        onCancel: () {
+          if (!sourceCancelled.isCompleted) {
+            sourceCancelled.complete();
+          }
+        },
+      );
+      addTearDown(() async {
+        if (!stalledController.isClosed) {
+          await stalledController.close();
+        }
+      });
+
+      // Emit one chunk, then stall indefinitely (never close).
+      stalledController.add(Uint8List.fromList(<int>[1, 2, 3, 4]));
+
+      await expectLater(
+        transport.uploadNodeFileStream(
+          nodeId: 'node-desktop-1',
+          streamId: 'fs_stalled_1',
+          body: stalledController.stream,
+          contentType: 'application/octet-stream',
+          timeout: const Duration(milliseconds: 120),
+        ),
+        throwsA(
+          isA<HubRelayException>()
+              .having((e) => e.statusCode, 'statusCode', 504)
+              .having((e) => e.code, 'code', 'stream_timeout'),
+        ),
+      );
+
+      // Upstream file handle subscription must be cancelled cleanly.
+      await sourceCancelled.future.timeout(const Duration(seconds: 2));
+    });
+
+    test('enforces maxBytes cap in fetchRemoteFileBytes for declared and chunked responses', () async {
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-cap',
+        localNodeId: 'node-mobile-1',
+      );
+      final transport = HubClientTransport(configProvider: () => config);
+      addTearDown(transport.dispose);
+
+      hub.rawFileResponseBytes = Uint8List.fromList(List<int>.filled(2048, 0x42));
+      hub.rawFileResponseMime = 'image/png';
+
+      // 1. Declared Content-Length > maxBytes fails with 413 file_too_large.
+      hub.rawFileChunkedResponse = false;
+      await expectLater(
+        transport.fetchRemoteFileBytes(
+          nodeId: 'node-desktop-1',
+          path: 'huge.png',
+          maxBytes: 1024,
+        ),
+        throwsA(
+          isA<HubRelayException>()
+              .having((e) => e.statusCode, 'statusCode', HttpStatus.requestEntityTooLarge)
+              .having((e) => e.code, 'code', 'file_too_large'),
+        ),
+      );
+
+      // 2. Chunked response (unknown Content-Length) > maxBytes fails with 413 file_too_large.
+      hub.rawFileChunkedResponse = true;
+      await expectLater(
+        transport.fetchRemoteFileBytes(
+          nodeId: 'node-desktop-1',
+          path: 'huge_chunked.png',
+          maxBytes: 1024,
+        ),
+        throwsA(
+          isA<HubRelayException>()
+              .having((e) => e.statusCode, 'statusCode', HttpStatus.requestEntityTooLarge)
+              .having((e) => e.code, 'code', 'file_too_large'),
+        ),
+      );
+
+      // 3. Exact limit succeeds cleanly.
+      final ok = await transport.fetchRemoteFileBytes(
+        nodeId: 'node-desktop-1',
+        path: 'exact.png',
+        maxBytes: 2048,
+      );
+      expect(ok.bytes.length, 2048);
+
+      // 4. Oversized non-2xx error body is capped cleanly at 64 KiB.
+      hub.nextRawFileErrorStatus = HttpStatus.badGateway;
+      hub.nextRawFileErrorRawBody = 'X' * (256 * 1024);
+      await expectLater(
+        transport.fetchRemoteFileBytes(
+          nodeId: 'node-desktop-1',
+          path: 'huge_err.png',
+        ),
+        throwsA(
+          isA<HubRelayException>()
+              .having((e) => e.statusCode, 'statusCode', HttpStatus.badGateway)
+              .having((e) => e.message.length, 'bounded error message', lessThanOrEqualTo(64 * 1024 + 64)),
+        ),
+      );
     });
   });
 }

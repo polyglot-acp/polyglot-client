@@ -305,11 +305,17 @@ final class HubRelayClient {
     }
   }
 
+  /// Default hard byte ceiling enforced by [fetchRemoteFileBytes] (64 MiB).
+  static const int defaultMaxRemoteFileStreamBytes = 64 * 1024 * 1024;
+  static const int _maxErrorResponseBodyBytes = 64 * 1024;
+
   /// Downloads raw binary file bytes from a remote node via
   /// `GET /v1/nodes/{nodeId}/files/raw`.
   ///
   /// When [ifNoneMatch] matches the target node's current ETag, returns a
-  /// result with `notModified: true` and empty bytes.
+  /// result with `notModified: true` and empty bytes. Rejects responses
+  /// exceeding [maxBytes] (defaults to [defaultMaxRemoteFileStreamBytes]) to
+  /// bound client memory usage.
   Future<HubRemoteFileBytesResult> fetchRemoteFileBytes({
     required Uri baseUri,
     required String token,
@@ -318,6 +324,7 @@ final class HubRelayClient {
     String? workspacePath,
     int? maxWidth,
     String? ifNoneMatch,
+    int? maxBytes,
     Duration? timeout,
     HubRelayCancellationToken? cancelToken,
   }) async {
@@ -325,6 +332,10 @@ final class HubRelayClient {
       throw const HubRelayCancelledException('File stream download cancelled');
     }
     final effectiveTimeout = timeout ?? const Duration(seconds: 30);
+    final effectiveMaxBytes =
+        (maxBytes != null && maxBytes > 0)
+            ? maxBytes
+            : defaultMaxRemoteFileStreamBytes;
     final basePath = baseUri.path.endsWith('/')
         ? baseUri.path.substring(0, baseUri.path.length - 1)
         : baseUri.path;
@@ -369,12 +380,37 @@ final class HubRelayClient {
           notModified: true,
         );
       }
+      final isSuccess = resp.statusCode >= 200 && resp.statusCode < 300;
+      if (isSuccess && resp.contentLength > effectiveMaxBytes) {
+        client.close(force: true);
+        throw HubRelayException(
+          'Remote file stream exceeds maximum allowed size ($effectiveMaxBytes bytes).',
+          statusCode: HttpStatus.requestEntityTooLarge,
+          code: 'file_too_large',
+        );
+      }
+      final bodyLimit = isSuccess
+          ? effectiveMaxBytes
+          : _maxErrorResponseBodyBytes;
       final builder = BytesBuilder(copy: false);
+      var receivedBytes = 0;
       await for (final chunk in resp.timeout(effectiveTimeout)) {
         if (cancelToken?.isCancelled == true) {
           throw const HubRelayCancelledException(
             'File stream download cancelled',
           );
+        }
+        receivedBytes += chunk.length;
+        if (receivedBytes > bodyLimit) {
+          client.close(force: true);
+          if (isSuccess) {
+            throw HubRelayException(
+              'Remote file stream exceeds maximum allowed size ($effectiveMaxBytes bytes).',
+              statusCode: HttpStatus.requestEntityTooLarge,
+              code: 'file_too_large',
+            );
+          }
+          break;
         }
         builder.add(chunk);
       }
@@ -448,6 +484,10 @@ final class HubRelayClient {
 
   /// Streams raw binary file bytes to the Hub's synchronous pipe endpoint via
   /// `PUT /v1/nodes/{nodeId}/file-streams/{streamId}`.
+  ///
+  /// Enforces [timeout] across connection setup, body streaming, and response
+  /// receipt, aborting the HTTP request and cancelling [body] on timeout so
+  /// stalled consumers never leak local file handles or Hub stream slots.
   Future<void> uploadNodeFileStream({
     required Uri baseUri,
     required String token,
@@ -470,8 +510,11 @@ final class HubRelayClient {
       queryParameters: null,
     );
     final client = _createHttpClient(uri);
+    StreamSubscription<List<int>>? bodySub;
+    StreamController<List<int>>? bridged;
+    HttpClientRequest? req;
     try {
-      final req = await client.openUrl('PUT', uri).timeout(effectiveTimeout);
+      req = await client.openUrl('PUT', uri).timeout(effectiveTimeout);
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
       req.headers.set(
         HttpHeaders.contentTypeHeader,
@@ -488,12 +531,73 @@ final class HubRelayClient {
       if (contentLength != null && contentLength >= 0) {
         req.contentLength = contentLength;
       }
-      await req.addStream(body);
+
+      // Bridge the source stream so a timeout can deterministically cancel
+      // the upstream file subscription while preserving backpressure.
+      bridged = StreamController<List<int>>();
+      bridged.onListen = () {
+        bodySub = body.listen(
+          (chunk) {
+            if (!bridged!.isClosed) {
+              bridged.add(chunk);
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!bridged!.isClosed) {
+              bridged.addError(error, stackTrace);
+            }
+          },
+          onDone: () {
+            if (!bridged!.isClosed) {
+              unawaited(bridged.close());
+            }
+          },
+          cancelOnError: true,
+        );
+      };
+      bridged.onPause = () => bodySub?.pause();
+      bridged.onResume = () => bodySub?.resume();
+      bridged.onCancel = () => bodySub?.cancel();
+
+      final addFuture = req.addStream(bridged.stream);
+      // Swallow post-abort rejection on the abandoned addStream future.
+      unawaited(addFuture.then<void>((_) {}, onError: (_, _) {}));
+      await addFuture.timeout(
+        effectiveTimeout,
+        onTimeout: () {
+          unawaited(bodySub?.cancel());
+          if (bridged != null && !bridged.isClosed) {
+            unawaited(bridged.close());
+          }
+          try {
+            req?.abort();
+          } catch (_) {}
+          client.close(force: true);
+          throw TimeoutException(
+            'Uploading file stream $streamId timed out.',
+            effectiveTimeout,
+          );
+        },
+      );
       final resp = await req.close().timeout(effectiveTimeout);
-      final rawBody = await utf8.decoder
-          .bind(resp)
-          .join()
-          .timeout(effectiveTimeout);
+      final respBuilder = BytesBuilder(copy: false);
+      var respBytesRead = 0;
+      await for (final chunk in resp.timeout(effectiveTimeout)) {
+        final remaining = _maxErrorResponseBodyBytes - respBytesRead;
+        if (remaining > 0) {
+          if (chunk.length <= remaining) {
+            respBuilder.add(chunk);
+            respBytesRead += chunk.length;
+          } else {
+            respBuilder.add(chunk.sublist(0, remaining));
+            respBytesRead += remaining;
+            break;
+          }
+        } else {
+          break;
+        }
+      }
+      final rawBody = utf8.decode(respBuilder.takeBytes(), allowMalformed: true);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         String message =
             'HTTP ${resp.statusCode} uploading file stream ${uri.path}';
@@ -524,6 +628,10 @@ final class HubRelayClient {
         code: 'network_error',
       );
     } finally {
+      unawaited(bodySub?.cancel());
+      if (bridged != null && !bridged.isClosed) {
+        unawaited(bridged.close());
+      }
       client.close(force: true);
     }
   }

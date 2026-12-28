@@ -1028,9 +1028,45 @@ final class RelayHostHandler implements HostMemoryParticipant {
     await RelayFileStreamUploader.handlePull(
       envelope: env,
       localNodeId: getLocalNodeId(),
+      allowedRoots: _collectAllowedFileStreamRoots(),
       uploadStream: uploader,
       sendEnvelope: sendEnvelope,
     );
+  }
+
+  List<String> _collectAllowedFileStreamRoots() {
+    final roots = <String>[];
+    for (final project in workspaceService.projectFolders) {
+      if (project.rootPath.trim().isNotEmpty) {
+        roots.add(project.rootPath);
+      }
+      for (final extra in project.extraWorkspacePaths) {
+        if (extra.trim().isNotEmpty) {
+          roots.add(extra);
+        }
+      }
+      for (final wt in workspaceService.workspacesForProject(project.id)) {
+        if (wt.path.trim().isNotEmpty) {
+          roots.add(wt.path);
+        }
+      }
+    }
+    final activeWs = workspaceService.activeWorkspacePath?.trim();
+    if (activeWs != null && activeWs.isNotEmpty) {
+      roots.add(activeWs);
+    }
+    final defaultWs = settingsService.settings.defaultWorkspace?.trim();
+    if (defaultWs != null && defaultWs.isNotEmpty) {
+      roots.add(defaultWs);
+    }
+    for (final session in getSessionManager().sessions) {
+      final ws = session.state.workspacePath.trim();
+      if (ws.isNotEmpty) {
+        roots.add(ws);
+      }
+    }
+    roots.addAll(RelayFileStreamUploader.defaultAppSafeRoots());
+    return roots;
   }
 
   Future<void> handleNodeFileWrite(HubEnvelope env) async {
