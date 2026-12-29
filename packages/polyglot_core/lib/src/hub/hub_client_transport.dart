@@ -61,6 +61,7 @@ final class HubClientTransport {
     this.heartbeatTimeout = const Duration(seconds: 12),
     this.initialReconnectDelay = const Duration(seconds: 2),
     this.maxReconnectDelay = const Duration(seconds: 30),
+    this.reconnectBackoffResetDelay = defaultReconnectBackoffResetDelay,
     this.promptRetryMaxAge = defaultPromptRetryMaxAge,
     this.autoReconnect = true,
     this.maxRemoteFileCacheEntries = 24,
@@ -81,12 +82,21 @@ final class HubClientTransport {
     this.buildHeartbeatPayload,
     this.onLog,
   }) : _client = client ?? const HubRelayClient(),
+       _clock = clock ?? _defaultUtcClock,
        _promptIdempotency = PromptIdempotencyTracker(clock: clock);
+
+  static DateTime _defaultUtcClock() => DateTime.now().toUtc();
 
   /// Maximum UTF-8 JSON byte length allowed on any single outbound WebSocket
   /// frame before blocking transmission (kept 4 MiB below the Hub's 16 MiB cap).
   static const int defaultMaxOutboundFrameBytes =
       HubWebSocketConnection.defaultMaxOutboundFrameBytes;
+
+  /// Minimum duration a WebSocket connection must remain stably open before
+  /// resetting exponential reconnect backoff attempts back to zero.
+  static const Duration defaultReconnectBackoffResetDelay = Duration(
+    seconds: 60,
+  );
 
   /// Maximum age of an unacknowledged `prompt.send` still eligible for
   /// automatic idempotent replay after an unexpected WebSocket reconnect.
@@ -97,12 +107,14 @@ final class HubClientTransport {
   static const int maxUploadChunkRetries = 2;
 
   final HubRelayClient _client;
+  final DateTime Function() _clock;
   final HubClientConnectionConfig? Function()? configProvider;
   final bool Function()? shouldReconnect;
   final Duration heartbeatInterval;
   final Duration heartbeatTimeout;
   final Duration initialReconnectDelay;
   final Duration maxReconnectDelay;
+  final Duration reconnectBackoffResetDelay;
   final Duration promptRetryMaxAge;
   final bool autoReconnect;
   final int maxRemoteFileCacheEntries;
@@ -161,8 +173,10 @@ final class HubClientTransport {
   Timer? _heartbeatTimer;
   Timer? _heartbeatWatchdogTimer;
   Timer? _reconnectTimer;
+  Timer? _stableConnectionTimer;
   String? _pendingHeartbeatId;
   DateTime? _lastHeartbeatAckAt;
+  DateTime? _connectedAt;
   int _reconnectAttempts = 0;
   int _connectAttemptSeq = 0;
   bool _connectInFlight = false;
@@ -367,7 +381,11 @@ final class HubClientTransport {
           return;
         }
         _connection = conn;
-        _reconnectAttempts = 0;
+        _connectedAt = _clock();
+        if (!isAutoReconnect) {
+          _reconnectAttempts = 0;
+        }
+        _armStableConnectionResetTimer(conn);
         _incomingSub = conn.incoming.listen(
           _handleIncomingEnvelope,
           onError: (Object err) {
@@ -430,6 +448,7 @@ final class HubClientTransport {
     _intentionalDisconnect = true;
     _reconnectAttempts = 0;
     _cancelReconnectTimer();
+    _cancelStableConnectionTimer();
     if (clearConfig) {
       _activeConfig = null;
     }
@@ -445,6 +464,8 @@ final class HubClientTransport {
     required bool clearError,
     required bool preserveMirrors,
   }) async {
+    _cancelStableConnectionTimer();
+    _connectedAt = null;
     _stopHeartbeatTimers();
     _isRegisteredAsNode = false;
 
@@ -980,6 +1001,24 @@ final class HubClientTransport {
     _reconnectTimer = null;
   }
 
+  void _armStableConnectionResetTimer(HubWebSocketConnection conn) {
+    _cancelStableConnectionTimer();
+    if (reconnectBackoffResetDelay <= Duration.zero) {
+      _reconnectAttempts = 0;
+      return;
+    }
+    _stableConnectionTimer = Timer(reconnectBackoffResetDelay, () {
+      _stableConnectionTimer = null;
+      if (_disposed || !identical(_connection, conn) || conn.isClosed) return;
+      _reconnectAttempts = 0;
+    });
+  }
+
+  void _cancelStableConnectionTimer() {
+    _stableConnectionTimer?.cancel();
+    _stableConnectionTimer = null;
+  }
+
   void _scheduleReconnect() {
     if (_disposed || _intentionalDisconnect || !autoReconnect) return;
     if (shouldReconnect != null && !shouldReconnect!()) return;
@@ -1008,6 +1047,14 @@ final class HubClientTransport {
     if (_disposed) return;
     if (!identical(_connection, closedConn)) return;
 
+    _cancelStableConnectionTimer();
+    final connectedAt = _connectedAt;
+    _connectedAt = null;
+    if (connectedAt != null &&
+        reconnectBackoffResetDelay > Duration.zero &&
+        _clock().difference(connectedAt) >= reconnectBackoffResetDelay) {
+      _reconnectAttempts = 0;
+    }
     _stopHeartbeatTimers();
     _isRegisteredAsNode = false;
     _connection = null;
@@ -1127,6 +1174,7 @@ final class HubClientTransport {
   void dispose() {
     _disposed = true;
     _cancelReconnectTimer();
+    _cancelStableConnectionTimer();
     _stopHeartbeatTimers();
     _promptEnvelopeToCmid.clear();
     _promptIdempotency.clear();

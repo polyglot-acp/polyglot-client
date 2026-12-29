@@ -732,6 +732,107 @@ void main() {
       );
     });
 
+    test(
+      'increases reconnect backoff up to maxReconnectDelay when repeatedly kicked immediately after connecting',
+      () async {
+        final scheduledDelaysMs = <int>[];
+        final fiveScheduled = Completer<void>();
+        final delayPattern = RegExp(
+          r'Scheduling Relay Hub reconnect attempt #\d+ in (\d+)ms\.',
+        );
+        final config = HubClientConnectionConfig(
+          serverUrl: hub.baseUri.toString(),
+          token: 'tok-kick-loop',
+        );
+        final transport = HubClientTransport(
+          configProvider: () => config,
+          heartbeatInterval: Duration.zero,
+          initialReconnectDelay: const Duration(milliseconds: 20),
+          maxReconnectDelay: const Duration(milliseconds: 100),
+          onAfterConnectedRefresh: ({
+            required isAutoReconnect,
+            required preserveMirrors,
+          }) {
+            if (scheduledDelaysMs.length < 5) {
+              Timer.run(() => unawaited(hub.closeAllSockets()));
+            }
+          },
+          onLog: (msg) {
+            final match = delayPattern.firstMatch(msg);
+            if (match != null) {
+              scheduledDelaysMs.add(int.parse(match.group(1)!));
+              if (scheduledDelaysMs.length >= 5 && !fiveScheduled.isCompleted) {
+                fiveScheduled.complete();
+              }
+            }
+          },
+        );
+        addTearDown(transport.dispose);
+
+        await transport.connect();
+        await fiveScheduled.future.timeout(const Duration(seconds: 5));
+
+        expect(scheduledDelaysMs.take(5).toList(), equals([20, 40, 80, 100, 100]));
+      },
+    );
+
+    test(
+      'resets reconnect backoff back to initialReconnectDelay after connection stays stable past reconnectBackoffResetDelay',
+      () async {
+        final scheduledDelaysMs = <int>[];
+        final stableConnected = Completer<void>();
+        final postStableReconnect = Completer<void>();
+        var fakeNow = DateTime.utc(2026, 12, 30, 1, 20);
+        final delayPattern = RegExp(
+          r'Scheduling Relay Hub reconnect attempt #\d+ in (\d+)ms\.',
+        );
+        final config = HubClientConnectionConfig(
+          serverUrl: hub.baseUri.toString(),
+          token: 'tok-stable-reset',
+        );
+        final transport = HubClientTransport(
+          configProvider: () => config,
+          clock: () => fakeNow,
+          heartbeatInterval: Duration.zero,
+          initialReconnectDelay: const Duration(milliseconds: 20),
+          maxReconnectDelay: const Duration(milliseconds: 100),
+          onAfterConnectedRefresh: ({
+            required isAutoReconnect,
+            required preserveMirrors,
+          }) {
+            if (scheduledDelaysMs.length < 2) {
+              Timer.run(() => unawaited(hub.closeAllSockets()));
+            } else if (!stableConnected.isCompleted) {
+              stableConnected.complete();
+            }
+          },
+          onLog: (msg) {
+            final match = delayPattern.firstMatch(msg);
+            if (match != null) {
+              scheduledDelaysMs.add(int.parse(match.group(1)!));
+              if (scheduledDelaysMs.length >= 3 &&
+                  !postStableReconnect.isCompleted) {
+                postStableReconnect.complete();
+              }
+            }
+          },
+        );
+        addTearDown(transport.dispose);
+
+        await transport.connect();
+        await stableConnected.future.timeout(const Duration(seconds: 5));
+        expect(scheduledDelaysMs, equals([20, 40]));
+
+        // Advance logical clock past defaultReconnectBackoffResetDelay (60s),
+        // then drop the connection -> backoff must restart at initialReconnectDelay (20ms).
+        fakeNow = fakeNow.add(const Duration(seconds: 61));
+        await hub.closeAllSockets();
+        await postStableReconnect.future.timeout(const Duration(seconds: 5));
+
+        expect(scheduledDelaysMs.take(3).toList(), equals([20, 40, 20]));
+      },
+    );
+
     test('fails pending RPC and dispatch waiters cleanly on disconnect and clears standalone config', () async {
       final config = HubClientConnectionConfig(
         serverUrl: hub.baseUri.toString(),
