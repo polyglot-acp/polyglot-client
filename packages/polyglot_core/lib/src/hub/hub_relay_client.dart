@@ -65,13 +65,36 @@ final class HubWebSocketConnection {
   /// Completes when the underlying WebSocket closes.
   Future<void> get done => _doneCompleter.future;
 
+  /// Hard client-side outbound WebSocket frame ceiling (12 MiB UTF-8 JSON),
+  /// kept safely below `polyglot-server`'s 16 MiB `defaultMaxMessageSize`.
+  static const int defaultMaxOutboundFrameBytes = 12 * 1024 * 1024;
+
   bool get isClosed => _closed || _socket.readyState != WebSocket.open;
 
-  void send(HubEnvelope envelope) {
+  void send(
+    HubEnvelope envelope, {
+    int maxFrameBytes = defaultMaxOutboundFrameBytes,
+  }) {
+    sendEncoded(jsonEncode(envelope.toJson()), maxFrameBytes: maxFrameBytes);
+  }
+
+  /// Sends a pre-encoded JSON frame after verifying its UTF-8 byte length stays
+  /// within [maxFrameBytes].
+  void sendEncoded(
+    String encodedJson, {
+    int maxFrameBytes = defaultMaxOutboundFrameBytes,
+  }) {
     if (isClosed) {
       throw const HubRelayException('WebSocket connection is closed.');
     }
-    _socket.add(jsonEncode(envelope.toJson()));
+    final byteLength = utf8.encode(encodedJson).length;
+    if (maxFrameBytes > 0 && byteLength > maxFrameBytes) {
+      throw HubRelayException(
+        'Outbound WebSocket frame ($byteLength bytes) exceeds maximum limit ($maxFrameBytes bytes).',
+        code: 'payload_too_large',
+      );
+    }
+    _socket.add(encodedJson);
   }
 
   Future<void> close([

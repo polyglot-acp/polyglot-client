@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:meta/meta.dart';
@@ -64,6 +65,7 @@ final class HubClientTransport {
     this.autoReconnect = true,
     this.maxRemoteFileCacheEntries = 24,
     this.hardMaxRemoteFileReadBytes = 12 * 1024 * 1024,
+    this.maxOutboundFrameBytes = defaultMaxOutboundFrameBytes,
     DateTime Function()? clock,
     this.onStateChanged,
     this.onBeforeConnect,
@@ -75,10 +77,16 @@ final class HubClientTransport {
     this.onNodeInventorySessions,
     this.onBranchDisposed,
     this.onUnhandledEnvelope,
+    this.onBlockedSessionDelta,
     this.buildHeartbeatPayload,
     this.onLog,
   }) : _client = client ?? const HubRelayClient(),
        _promptIdempotency = PromptIdempotencyTracker(clock: clock);
+
+  /// Maximum UTF-8 JSON byte length allowed on any single outbound WebSocket
+  /// frame before blocking transmission (kept 4 MiB below the Hub's 16 MiB cap).
+  static const int defaultMaxOutboundFrameBytes =
+      HubWebSocketConnection.defaultMaxOutboundFrameBytes;
 
   /// Maximum age of an unacknowledged `prompt.send` still eligible for
   /// automatic idempotent replay after an unexpected WebSocket reconnect.
@@ -99,6 +107,7 @@ final class HubClientTransport {
   final bool autoReconnect;
   final int maxRemoteFileCacheEntries;
   final int hardMaxRemoteFileReadBytes;
+  final int maxOutboundFrameBytes;
 
   final void Function()? onStateChanged;
   final void Function()? onBeforeConnect;
@@ -120,6 +129,16 @@ final class HubClientTransport {
   onNodeInventorySessions;
   final void Function(HubEnvelope env)? onBranchDisposed;
   final void Function(HubEnvelope env)? onUnhandledEnvelope;
+
+  /// Invoked when an outbound `session.delta` frame is blocked by the outbound
+  /// frame-size guard so the host can trigger a budgeted snapshot resync instead
+  /// of silently dropping the delta.
+  final void Function(
+    String sessionId,
+    HubEnvelope blockedEnvelope,
+    int byteLength,
+  )?
+  onBlockedSessionDelta;
   final Map<String, Object?> Function(String nodeId)? buildHeartbeatPayload;
   final void Function(String message)? onLog;
 
@@ -511,10 +530,87 @@ final class HubClientTransport {
     return conn;
   }
 
+  static String _extractEnvelopeSessionId(HubEnvelope env) {
+    final direct = env.payload['sessionId'];
+    if (direct is String && direct.trim().isNotEmpty) {
+      return direct.trim();
+    }
+    final header = env.payload['header'];
+    if (header is Map) {
+      final headerId = header['id'];
+      if (headerId is String && headerId.trim().isNotEmpty) {
+        return headerId.trim();
+      }
+    }
+    return '';
+  }
+
+  /// Single outbound WebSocket send choke-point enforcing [maxOutboundFrameBytes]
+  /// across every message type.
+  ///
+  /// Returns `true` when the frame was written to [conn], or `false` when it
+  /// exceeded the limit and was blocked. When [throwOnOversize] is `true`, an
+  /// oversized frame throws a [HubRelayException] with code `payload_too_large`.
+  bool _sendOutbound(
+    HubWebSocketConnection conn,
+    HubEnvelope env, {
+    bool throwOnOversize = false,
+  }) {
+    final encoded = jsonEncode(env.toJson());
+    final byteLength = utf8.encode(encoded).length;
+    if (maxOutboundFrameBytes <= 0 || byteLength <= maxOutboundFrameBytes) {
+      conn.sendEncoded(encoded, maxFrameBytes: maxOutboundFrameBytes);
+      return true;
+    }
+
+    final sessionId = _extractEnvelopeSessionId(env);
+    _log(
+      'Blocked oversized outbound frame: type=${env.type}, '
+      'sessionId=${sessionId.isEmpty ? "-" : sessionId}, '
+      'bytes=$byteLength, maxBytes=$maxOutboundFrameBytes.',
+    );
+
+    if (env.type == HubMessageType.sessionDelta && sessionId.isNotEmpty) {
+      onBlockedSessionDelta?.call(sessionId, env, byteLength);
+    }
+
+    final message =
+        'Outbound ${env.type} frame ($byteLength bytes) exceeds maximum limit '
+        '($maxOutboundFrameBytes bytes).';
+    if (throwOnOversize) {
+      throw HubRelayException(message, code: 'payload_too_large');
+    }
+
+    final corrId = env.correlationId?.trim();
+    if (corrId != null &&
+        corrId.isNotEmpty &&
+        env.type != HubMessageType.error &&
+        !conn.isClosed) {
+      final errEnv = HubEnvelope(
+        type: HubMessageType.error,
+        nodeId: env.nodeId,
+        correlationId: corrId,
+        payload: <String, Object?>{
+          'code': 'payload_too_large',
+          'message': message,
+          'frameType': env.type,
+          if (sessionId.isNotEmpty) 'sessionId': sessionId,
+          'byteSize': byteLength,
+          'maxBytes': maxOutboundFrameBytes,
+        },
+      );
+      conn.sendEncoded(
+        jsonEncode(errEnv.toJson()),
+        maxFrameBytes: maxOutboundFrameBytes,
+      );
+    }
+    return false;
+  }
+
   void sendIfOpen(HubEnvelope env) {
     final conn = _connection;
     if (conn == null || conn.isClosed) return;
-    conn.send(env);
+    _sendOutbound(conn, env);
   }
 
   Future<Map<String, Object?>> sendCorrelatedRpc(
@@ -525,7 +621,12 @@ final class HubClientTransport {
     final conn = requireConnection();
     final completer = Completer<Map<String, Object?>>();
     _ackWaiters[env.id] = completer;
-    conn.send(env);
+    try {
+      _sendOutbound(conn, env, throwOnOversize: true);
+    } catch (_) {
+      _ackWaiters.remove(env.id);
+      rethrow;
+    }
     try {
       return await completer.future.timeout(timeout);
     } on TimeoutException {
@@ -542,7 +643,12 @@ final class HubClientTransport {
     final conn = requireConnection();
     final completer = Completer<Map<String, Object?>>();
     _dispatchWaiters[env.id] = completer;
-    conn.send(env);
+    try {
+      _sendOutbound(conn, env, throwOnOversize: true);
+    } catch (_) {
+      _dispatchWaiters.remove(env.id);
+      rethrow;
+    }
     try {
       return await completer.future.timeout(timeout);
     } on TimeoutException {
@@ -833,7 +939,7 @@ final class HubClientTransport {
       });
     }
     try {
-      conn.send(env);
+      _sendOutbound(conn, env);
     } catch (_) {
       _handleSocketClosed(conn);
     }
@@ -1010,7 +1116,10 @@ final class HubClientTransport {
       if (_disposed || conn.isClosed) break;
       final env = _buildPromptSendEnvelope(pending);
       _promptEnvelopeToCmid[env.id] = pending.clientMessageId;
-      conn.send(env);
+      if (!_sendOutbound(conn, env)) {
+        _promptEnvelopeToCmid.remove(env.id);
+        _promptIdempotency.acknowledge(pending.clientMessageId);
+      }
     }
   }
 

@@ -1,8 +1,9 @@
 part of 'relay_host_handler.dart';
 
-/// Bounds relayed `session.snapshot` entries to [tailLimit] and caps giant
-/// tool/shell text fields so a single large session never exceeds WebSocket
-/// frame limits or stalls remote clients.
+/// Bounds relayed `session.snapshot` entries to [tailLimit] and enforces the
+/// UTF-8 JSON byte budget ([RelayHostHandler.maxSnapshotPayloadBytes]) so a
+/// single large session never exceeds WebSocket frame limits or stalls remote
+/// clients.
 void _applySnapshotWireBudget(
   Map<String, Object?> snapshotPayload, {
   required int tailLimit,
@@ -22,12 +23,138 @@ void _applySnapshotWireBudget(
       sliced.add(_capWireEntry(copy, localIdentity: localIdentity));
     }
   }
-  snapshotPayload['entries'] = sliced;
-  snapshotPayload['totalEntryCount'] = total;
-  snapshotPayload['hasMoreBefore'] = start > 0;
-  if (sliced.isNotEmpty) {
-    snapshotPayload['oldestSeq'] = start;
+  _applyEntryListWireBudget(
+    snapshotPayload,
+    candidateEntries: sliced,
+    totalEntryCount: total,
+    hasMoreBeforeCandidates: start > 0,
+  );
+}
+
+/// Applies the shared UTF-8 JSON byte budget to any chronological entry list
+/// payload (`session.snapshot` or `session.entries.page`).
+///
+/// Entries are packed newest-to-oldest by their exact serialized UTF-8 byte
+/// length while reserving headroom for the surrounding payload metadata and
+/// outer `HubEnvelope`. If the newest entry alone exceeds the available budget,
+/// it is replaced with a compact omission placeholder preserving `id`, `type`,
+/// and sequence `index` so sessions remain openable and backward pagination
+/// always advances.
+void _applyEntryListWireBudget(
+  Map<String, Object?> payload, {
+  required List<Map<String, Object?>> candidateEntries,
+  required int totalEntryCount,
+  required bool hasMoreBeforeCandidates,
+  int maxPayloadBytes = RelayHostHandler.maxSnapshotPayloadBytes,
+  int envelopeHeadroomBytes = RelayHostHandler.snapshotEnvelopeHeadroomBytes,
+  bool includeNullOldestSeq = false,
+}) {
+  final skeleton = Map<String, Object?>.of(payload)
+    ..['entries'] = const <Object?>[]
+    ..['totalEntryCount'] = totalEntryCount
+    ..['hasMoreBefore'] = true
+    ..['oldestSeq'] = totalEntryCount;
+  final baseBytes = utf8.encode(jsonEncode(skeleton)).length;
+  final availableBytes = maxPayloadBytes - envelopeHeadroomBytes - baseBytes;
+  final entriesBudget = availableBytes < 4096 ? 4096 : availableBytes;
+
+  final keptReversed = <Map<String, Object?>>[];
+  var usedBytes = 0;
+  var droppedOlder = false;
+
+  for (var i = candidateEntries.length - 1; i >= 0; i--) {
+    final entry = candidateEntries[i];
+    final entryBytes = utf8.encode(jsonEncode(entry)).length;
+    final sepBytes = keptReversed.isEmpty ? 0 : 1;
+    if (usedBytes + sepBytes + entryBytes <= entriesBudget) {
+      keptReversed.add(entry);
+      usedBytes += sepBytes + entryBytes;
+    } else if (keptReversed.isEmpty) {
+      final placeholder = _buildOmittedWireEntryPlaceholder(
+        entry,
+        originalByteSize: entryBytes,
+      );
+      final placeholderBytes = utf8.encode(jsonEncode(placeholder)).length;
+      keptReversed.add(placeholder);
+      usedBytes += placeholderBytes;
+    } else {
+      droppedOlder = true;
+      break;
+    }
   }
+
+  final kept = keptReversed.reversed.toList(growable: false);
+  payload['entries'] = kept;
+  payload['totalEntryCount'] = totalEntryCount;
+  payload['hasMoreBefore'] = hasMoreBeforeCandidates || droppedOlder;
+  if (kept.isNotEmpty) {
+    final oldestIndex = kept.first['index'];
+    if (oldestIndex is num) {
+      payload['oldestSeq'] = oldestIndex.toInt();
+    }
+  } else if (includeNullOldestSeq) {
+    payload['oldestSeq'] = null;
+  } else {
+    payload.remove('oldestSeq');
+  }
+}
+
+Map<String, Object?> _buildOmittedWireEntryPlaceholder(
+  Map<String, Object?> entry, {
+  required int originalByteSize,
+}) {
+  String? capShort(Object? raw, {int maxChars = 160}) {
+    if (raw is! String || raw.isEmpty) return null;
+    if (raw.length <= maxChars) return raw;
+    return '${raw.substring(0, maxChars)}…';
+  }
+
+  final type = (entry['type'] as String?) ?? 'assistant_message';
+  final notice =
+      '[Entry omitted: $originalByteSize UTF-8 bytes exceeds relay wire budget]';
+  final placeholder = <String, Object?>{
+    if (entry['id'] != null) 'id': entry['id'],
+    'type': type,
+    if (entry['index'] != null) 'index': entry['index'],
+    if (entry['timestamp'] != null) 'timestamp': entry['timestamp'],
+    if (entry['branchId'] is String) 'branchId': entry['branchId'],
+    if (entry['detached'] == true) 'detached': true,
+    if (entry['detachedAtEpoch'] is num)
+      'detachedAtEpoch': entry['detachedAtEpoch'],
+    if (entry['agentId'] is String) 'agentId': entry['agentId'],
+    if (entry['modelLabel'] is String) 'modelLabel': entry['modelLabel'],
+    'omitted': true,
+    'omittedReason': 'payload_too_large',
+    'originalByteSize': originalByteSize,
+  };
+
+  switch (type) {
+    case 'tool_call':
+      final toolCallId = capShort(entry['toolCallId']);
+      final title = capShort(entry['title']);
+      final kind = capShort(entry['kind'], maxChars: 64);
+      final status = capShort(entry['status'], maxChars: 64);
+      if (toolCallId != null) placeholder['toolCallId'] = toolCallId;
+      if (title != null) placeholder['title'] = title;
+      if (kind != null) placeholder['kind'] = kind;
+      if (status != null) placeholder['status'] = status;
+      placeholder['output'] = notice;
+      placeholder['outputTruncated'] = true;
+    case 'local_shell':
+      final command = capShort(entry['command']);
+      if (command != null) placeholder['command'] = command;
+      if (entry['exitCode'] is num) placeholder['exitCode'] = entry['exitCode'];
+      placeholder['stdout'] = notice;
+      placeholder['truncated'] = true;
+    case 'compaction':
+      if (entry['status'] is String) placeholder['status'] = entry['status'];
+      if (entry['trigger'] is String) placeholder['trigger'] = entry['trigger'];
+      placeholder['summary'] = notice;
+    default:
+      placeholder['text'] = notice;
+  }
+
+  return placeholder;
 }
 
 /// Rewrites local-engine `sourceNodeId` values (e.g. `'desktop-ffi'`) on
@@ -126,6 +253,83 @@ String _detectLocalShellName() {
 /// Inventory, session, and agent wire serialization helpers aligned with
 /// `polyglot-server/internal/protocol/models.go`.
 extension _RelayHostSerialization on RelayHostHandler {
+  Map<String, Object?> _buildBudgetedLocalSnapshotPayload(
+    SessionController controller, {
+    required int tailLimit,
+  }) {
+    final st = controller.state;
+    final db = controller.database;
+    final identity = localIdentity;
+    final safeLimit = tailLimit.clamp(1, RelayHostHandler.maxSnapshotTailLimit);
+    final List<Map<String, Object?>> serializedEntries;
+    final int totalEntryCount;
+    final bool hasMoreBefore;
+
+    if (!st.entriesLoaded && db != null) {
+      final page = db.loadSessionEntriesPage(st.id, limit: safeLimit);
+      serializedEntries = <Map<String, Object?>>[
+        for (var i = 0; i < page.entries.length; i++)
+          _capWireEntry(
+            <String, Object?>{
+              ...HubSessionMapper.entryToJson(page.entries[i]),
+              'index': page.seqs[i],
+            },
+            localIdentity: identity,
+          ),
+      ];
+      totalEntryCount = page.totalEntryCount;
+      hasMoreBefore = page.hasMoreBefore;
+    } else {
+      final all = st.entries;
+      totalEntryCount = all.length;
+      final start = totalEntryCount > safeLimit
+          ? totalEntryCount - safeLimit
+          : 0;
+      serializedEntries = <Map<String, Object?>>[
+        for (var i = start; i < totalEntryCount; i++)
+          _capWireEntry(
+            <String, Object?>{
+              ...HubSessionMapper.entryToJson(all[i]),
+              'index': i,
+            },
+            localIdentity: identity,
+          ),
+      ];
+      hasMoreBefore = start > 0;
+    }
+
+    final activeId = getSessionManager().activeSessionId;
+    final payload = <String, Object?>{
+      'header': _serializeSession(controller, activeSessionId: activeId),
+      'seq': controller.lastRustSeq,
+      'plan': st.plan.map((p) => p.toJson()).toList(growable: false),
+      'usage': <String, Object?>{
+        'contextUsed': st.usage.contextUsed,
+        'contextSize': st.usage.contextSize,
+      },
+      'configOptions': st.configOptions
+          .map((c) => c.toJson())
+          .toList(growable: false),
+      'availableCommands': st.availableCommands
+          .map((c) => c.toJson())
+          .toList(growable: false),
+      'sideBranches': st.sideBranches
+          .map((b) => b.toJson())
+          .toList(growable: false),
+      'branchHandles': st.branchHandles
+          .map((h) => h.toJson())
+          .toList(growable: false),
+      'pendingApprovals': const <Object?>[],
+    };
+    _applyEntryListWireBudget(
+      payload,
+      candidateEntries: serializedEntries,
+      totalEntryCount: totalEntryCount,
+      hasMoreBeforeCandidates: hasMoreBefore,
+    );
+    return payload;
+  }
+
   List<Map<String, Object?>> _serializeLocalProjects() {
     final sessions = getSessionManager().sessions;
     return workspaceService.projects.map((project) {
