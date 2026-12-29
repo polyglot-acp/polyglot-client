@@ -63,7 +63,8 @@ extension HubClientTransportRpc on HubClientTransport {
     int? fromSeq,
   }) {
     final conn = requireConnection();
-    conn.send(
+    _sendOutbound(
+      conn,
       HubEnvelope(
         type: HubMessageType.sessionSubscribe,
         nodeId: nodeId,
@@ -73,6 +74,7 @@ extension HubClientTransportRpc on HubClientTransport {
           'fromSeq': ?fromSeq,
         },
       ),
+      throwOnOversize: true,
     );
   }
 
@@ -129,7 +131,13 @@ extension HubClientTransportRpc on HubClientTransport {
     );
     final env = _buildPromptSendEnvelope(pending);
     _promptEnvelopeToCmid[env.id] = pending.clientMessageId;
-    conn.send(env);
+    try {
+      _sendOutbound(conn, env, throwOnOversize: true);
+    } catch (_) {
+      _promptEnvelopeToCmid.remove(env.id);
+      _promptIdempotency.acknowledge(pending.clientMessageId);
+      rethrow;
+    }
   }
 
   /// Cancels the active turn on a remote session.
@@ -182,7 +190,8 @@ extension HubClientTransportRpc on HubClientTransport {
     String? sessionId,
   }) {
     final conn = requireConnection();
-    conn.send(
+    _sendOutbound(
+      conn,
       HubEnvelope(
         type: HubMessageType.approvalDecide,
         nodeId: nodeId,
@@ -193,6 +202,7 @@ extension HubClientTransportRpc on HubClientTransport {
           'outcome': outcome.toJson(),
         },
       ),
+      throwOnOversize: true,
     );
   }
 

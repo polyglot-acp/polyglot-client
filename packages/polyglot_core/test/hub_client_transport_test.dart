@@ -732,6 +732,352 @@ void main() {
       );
     });
 
+    test(
+      'increases reconnect backoff up to maxReconnectDelay when repeatedly kicked immediately after connecting',
+      () async {
+        final scheduledDelaysMs = <int>[];
+        final fiveScheduled = Completer<void>();
+        final delayPattern = RegExp(
+          r'Scheduling Relay Hub reconnect attempt #\d+ in (\d+)ms\.',
+        );
+        final config = HubClientConnectionConfig(
+          serverUrl: hub.baseUri.toString(),
+          token: 'tok-kick-loop',
+        );
+        final transport = HubClientTransport(
+          configProvider: () => config,
+          heartbeatInterval: Duration.zero,
+          initialReconnectDelay: const Duration(milliseconds: 20),
+          maxReconnectDelay: const Duration(milliseconds: 100),
+          onAfterConnectedRefresh: ({
+            required isAutoReconnect,
+            required preserveMirrors,
+          }) {
+            if (scheduledDelaysMs.length < 5) {
+              Timer.run(() => unawaited(hub.closeAllSockets()));
+            }
+          },
+          onLog: (msg) {
+            final match = delayPattern.firstMatch(msg);
+            if (match != null) {
+              scheduledDelaysMs.add(int.parse(match.group(1)!));
+              if (scheduledDelaysMs.length >= 5 && !fiveScheduled.isCompleted) {
+                fiveScheduled.complete();
+              }
+            }
+          },
+        );
+        addTearDown(transport.dispose);
+
+        await transport.connect();
+        await fiveScheduled.future.timeout(const Duration(seconds: 5));
+
+        expect(scheduledDelaysMs.take(5).toList(), equals([20, 40, 80, 100, 100]));
+      },
+    );
+
+    test(
+      'keeps increasing reconnect backoff when each connection lasts 33s before WebSocket 1009 close and blocks verbatim resend of triggering content',
+      () async {
+        final scheduledDelaysMs = <int>[];
+        final fiveScheduled = Completer<void>();
+        final postBlockConnected = Completer<void>();
+        var fakeNow = DateTime.utc(2026, 12, 30, 0, 30);
+        final delayPattern = RegExp(
+          r'Scheduling Relay Hub reconnect attempt #\d+ in (\d+)ms\.',
+        );
+        final config = HubClientConnectionConfig(
+          serverUrl: hub.baseUri.toString(),
+          token: 'tok-1009-33s',
+          localNodeId: 'node-desktop-1',
+        );
+        final triggeringPayload = <String, Object?>{
+          'sessionId': 'sess-oversize-1009',
+          'blob': 'X' * 4096,
+        };
+        late HubClientTransport transport;
+        transport = HubClientTransport(
+          configProvider: () => config,
+          clock: () => fakeNow,
+          heartbeatInterval: Duration.zero,
+          initialReconnectDelay: const Duration(milliseconds: 20),
+          maxReconnectDelay: const Duration(milliseconds: 100),
+          // Intentionally shorter than 33s to prove duration alone never resets on 1009.
+          reconnectBackoffResetDelay: const Duration(seconds: 30),
+          onAfterConnectedRefresh: ({
+            required isAutoReconnect,
+            required preserveMirrors,
+          }) {
+            if (scheduledDelaysMs.length < 5) {
+              Timer.run(() async {
+                // Deliver a business ack and stay connected 33s (> 30s reset delay),
+                // then trigger a 1009 (Message Too Big) close from the peer.
+                for (final ws in List<WebSocket>.of(hub.sockets)) {
+                  if (ws.readyState != WebSocket.open) continue;
+                  ws.add(
+                    jsonEncode(
+                      HubEnvelope(
+                        type: HubMessageType.ack,
+                        nodeId: 'node-desktop-1',
+                        payload: const <String, Object?>{
+                          'detail': 'up_to_date',
+                          'nodeId': 'node-desktop-1',
+                          'sessionId': 'sess-oversize-1009',
+                        },
+                      ).toJson(),
+                    ),
+                  );
+                }
+                if (scheduledDelaysMs.isEmpty) {
+                  // On first cycle, send the offending payload right before 1009.
+                  transport.sendIfOpen(
+                    HubEnvelope(
+                      type: HubMessageType.sessionSnapshot,
+                      nodeId: 'node-desktop-1',
+                      correlationId: 'sub-initial',
+                      payload: triggeringPayload,
+                    ),
+                  );
+                }
+                fakeNow = fakeNow.add(const Duration(seconds: 33));
+                for (final ws in List<WebSocket>.of(hub.sockets)) {
+                  if (ws.readyState != WebSocket.open) continue;
+                  await ws.close(
+                    WebSocketStatus.messageTooBig,
+                    'read limited at 16777217 bytes',
+                  );
+                }
+              });
+            } else if (!postBlockConnected.isCompleted) {
+              postBlockConnected.complete();
+            }
+          },
+          onLog: (msg) {
+            final match = delayPattern.firstMatch(msg);
+            if (match != null) {
+              scheduledDelaysMs.add(int.parse(match.group(1)!));
+              if (scheduledDelaysMs.length >= 5 && !fiveScheduled.isCompleted) {
+                fiveScheduled.complete();
+              }
+            }
+          },
+        );
+        addTearDown(transport.dispose);
+
+        await transport.connect();
+        await fiveScheduled.future.timeout(const Duration(seconds: 5));
+
+        // Every 33s connection ended with 1009 -> backoff MUST strictly grow up to max.
+        expect(
+          scheduledDelaysMs.take(5).toList(),
+          equals([20, 40, 80, 100, 100]),
+        );
+
+        // Once reconnected, verbatim resend of the exact triggering payload MUST be blocked,
+        // returning an explicit payload_too_large error instead of resending verbatim.
+        await postBlockConnected.future.timeout(const Duration(seconds: 5));
+        hub.received.clear();
+        transport.sendIfOpen(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-desktop-1',
+            correlationId: 'sub-retry',
+            payload: Map<String, Object?>.of(triggeringPayload),
+          ),
+        );
+        // Modified (smaller/budgeted) payload MUST still be allowed through.
+        transport.sendIfOpen(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-desktop-1',
+            correlationId: 'sub-budgeted',
+            payload: const <String, Object?>{
+              'sessionId': 'sess-oversize-1009',
+              'blob': 'trimmed',
+            },
+          ),
+        );
+
+        // Wait until the budgeted frame reaches the server.
+        final deadline = DateTime.now().add(const Duration(seconds: 3));
+        while (hub.received.where((e) => e.correlationId == 'sub-budgeted').isEmpty &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+
+        expect(
+          hub.received.where(
+            (e) =>
+                e.type == HubMessageType.sessionSnapshot &&
+                e.correlationId == 'sub-retry',
+          ),
+          isEmpty,
+        );
+        final errReply = hub.received.firstWhere(
+          (e) =>
+              e.type == HubMessageType.error && e.correlationId == 'sub-retry',
+        );
+        expect(errReply.payload['code'], 'payload_too_large');
+        expect(
+          hub.received.where(
+            (e) =>
+                e.type == HubMessageType.sessionSnapshot &&
+                e.correlationId == 'sub-budgeted',
+          ),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'does not reset reconnect backoff on non-1009 disconnect without business confirmation, and resets only after both stability and business ack',
+      () async {
+        final scheduledDelaysMs = <int>[];
+        final noAckConnected = Completer<void>();
+        final afterNoAckDrop = Completer<void>();
+        final withAckConnected = Completer<void>();
+        final ackReceived = Completer<void>();
+        final afterAckDrop = Completer<void>();
+        var fakeNow = DateTime.utc(2026, 12, 30, 1, 20);
+        final delayPattern = RegExp(
+          r'Scheduling Relay Hub reconnect attempt #\d+ in (\d+)ms\.',
+        );
+        final config = HubClientConnectionConfig(
+          serverUrl: hub.baseUri.toString(),
+          token: 'tok-stable-ack-reset',
+          localNodeId: 'node-desktop-1',
+        );
+        final transport = HubClientTransport(
+          configProvider: () => config,
+          clock: () => fakeNow,
+          heartbeatInterval: Duration.zero,
+          initialReconnectDelay: const Duration(milliseconds: 20),
+          maxReconnectDelay: const Duration(milliseconds: 100),
+          onSubscribeUpToDate: (_, _) {
+            if (!ackReceived.isCompleted) {
+              ackReceived.complete();
+            }
+          },
+          onAfterConnectedRefresh: ({
+            required isAutoReconnect,
+            required preserveMirrors,
+          }) {
+            if (scheduledDelaysMs.length < 2) {
+              Timer.run(() => unawaited(hub.closeAllSockets()));
+            } else if (scheduledDelaysMs.length == 2 &&
+                !noAckConnected.isCompleted) {
+              noAckConnected.complete();
+            } else if (scheduledDelaysMs.length == 3 &&
+                !withAckConnected.isCompleted) {
+              withAckConnected.complete();
+            }
+          },
+          onLog: (msg) {
+            final match = delayPattern.firstMatch(msg);
+            if (match != null) {
+              scheduledDelaysMs.add(int.parse(match.group(1)!));
+              if (scheduledDelaysMs.length == 3 &&
+                  !afterNoAckDrop.isCompleted) {
+                afterNoAckDrop.complete();
+              } else if (scheduledDelaysMs.length == 4 &&
+                  !afterAckDrop.isCompleted) {
+                afterAckDrop.complete();
+              }
+            }
+          },
+        );
+        addTearDown(transport.dispose);
+
+        await transport.connect();
+        await noAckConnected.future.timeout(const Duration(seconds: 5));
+        expect(scheduledDelaysMs, equals([20, 40]));
+
+        // Stay connected > 60s WITHOUT any business confirmation, then drop (non-1009).
+        // Backoff must NOT reset -> grows to 80ms.
+        fakeNow = fakeNow.add(const Duration(seconds: 65));
+        await hub.closeAllSockets();
+        await afterNoAckDrop.future.timeout(const Duration(seconds: 5));
+        expect(scheduledDelaysMs, equals([20, 40, 80]));
+
+        // Next connection receives a real business confirmation AND stays open > 60s,
+        // then drops cleanly (non-1009) -> backoff resets to initialReconnectDelay (20ms).
+        await withAckConnected.future.timeout(const Duration(seconds: 5));
+        for (final ws in List<WebSocket>.of(hub.sockets)) {
+          if (ws.readyState != WebSocket.open) continue;
+          ws.add(
+            jsonEncode(
+              HubEnvelope(
+                type: HubMessageType.ack,
+                nodeId: 'node-desktop-1',
+                payload: const <String, Object?>{
+                  'detail': 'up_to_date',
+                  'nodeId': 'node-desktop-1',
+                  'sessionId': 'sess-1',
+                },
+              ).toJson(),
+            ),
+          );
+        }
+        await ackReceived.future.timeout(const Duration(seconds: 5));
+        fakeNow = fakeNow.add(const Duration(seconds: 65));
+        await hub.closeAllSockets();
+        await afterAckDrop.future.timeout(const Duration(seconds: 5));
+
+        expect(scheduledDelaysMs, equals([20, 40, 80, 20]));
+      },
+    );
+
+    test(
+      'drops in-flight unacknowledged prompt replay after WebSocket 1009 close so reconnect does not resend it verbatim',
+      () async {
+        final reconnected = Completer<void>();
+        final config = HubClientConnectionConfig(
+          serverUrl: hub.baseUri.toString(),
+          token: 'tok-1009-prompt',
+          localNodeId: 'node-desktop-1',
+        );
+        final transport = HubClientTransport(
+          configProvider: () => config,
+          heartbeatInterval: Duration.zero,
+          initialReconnectDelay: const Duration(milliseconds: 20),
+          maxReconnectDelay: const Duration(milliseconds: 100),
+          onAfterConnectedRefresh: ({
+            required isAutoReconnect,
+            required preserveMirrors,
+          }) {
+            if (isAutoReconnect && !reconnected.isCompleted) {
+              reconnected.complete();
+            }
+          },
+        );
+        addTearDown(transport.dispose);
+
+        await transport.connect();
+        hub.received.clear();
+
+        // Send a prompt and immediately close from peer with 1009 (Message Too Big).
+        transport.sendRemotePrompt(
+          nodeId: 'node-desktop-1',
+          sessionId: 'sess-1009-prompt',
+          prompt: 'payload that server rejects with 1009',
+        );
+        expect(transport.pendingPromptRetries, hasLength(1));
+
+        for (final ws in List<WebSocket>.of(hub.sockets)) {
+          if (ws.readyState != WebSocket.open) continue;
+          await ws.close(WebSocketStatus.messageTooBig, 'message too big');
+        }
+
+        await reconnected.future.timeout(const Duration(seconds: 5));
+        expect(transport.pendingPromptRetries, isEmpty);
+        // Only the initial send (at most 1) occurred; zero verbatim replays after 1009.
+        final promptFrames = hub.received
+            .where((e) => e.type == HubMessageType.promptSend)
+            .toList();
+        expect(promptFrames.length, lessThanOrEqualTo(1));
+      },
+    );
+
     test('fails pending RPC and dispatch waiters cleanly on disconnect and clears standalone config', () async {
       final config = HubClientConnectionConfig(
         serverUrl: hub.baseUri.toString(),

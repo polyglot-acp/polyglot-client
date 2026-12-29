@@ -127,6 +127,8 @@ final class HubRelayService extends ChangeNotifier
         _mirrorStore.handleBranchDisposed(env);
       },
       onUnhandledEnvelope: _handleUnhandledEnvelope,
+      onBlockedSessionDelta: (sessionId, _, _) =>
+          _hostHandler.triggerSessionResync(sessionId),
       buildHeartbeatPayload: _buildHeartbeatPayload,
       onLog: _log,
     );

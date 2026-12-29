@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:meta/meta.dart';
@@ -60,10 +61,12 @@ final class HubClientTransport {
     this.heartbeatTimeout = const Duration(seconds: 12),
     this.initialReconnectDelay = const Duration(seconds: 2),
     this.maxReconnectDelay = const Duration(seconds: 30),
+    this.reconnectBackoffResetDelay = defaultReconnectBackoffResetDelay,
     this.promptRetryMaxAge = defaultPromptRetryMaxAge,
     this.autoReconnect = true,
     this.maxRemoteFileCacheEntries = 24,
     this.hardMaxRemoteFileReadBytes = 12 * 1024 * 1024,
+    this.maxOutboundFrameBytes = defaultMaxOutboundFrameBytes,
     DateTime Function()? clock,
     this.onStateChanged,
     this.onBeforeConnect,
@@ -75,10 +78,27 @@ final class HubClientTransport {
     this.onNodeInventorySessions,
     this.onBranchDisposed,
     this.onUnhandledEnvelope,
+    this.onBlockedSessionDelta,
     this.buildHeartbeatPayload,
     this.onLog,
   }) : _client = client ?? const HubRelayClient(),
+       _clock = clock ?? _defaultUtcClock,
        _promptIdempotency = PromptIdempotencyTracker(clock: clock);
+
+  static DateTime _defaultUtcClock() => DateTime.now().toUtc();
+
+  /// Maximum UTF-8 JSON byte length allowed on any single outbound WebSocket
+  /// frame before blocking transmission (kept 4 MiB below the Hub's 16 MiB cap).
+  static const int defaultMaxOutboundFrameBytes =
+      HubWebSocketConnection.defaultMaxOutboundFrameBytes;
+
+  /// Minimum duration a WebSocket connection must remain stably open (in
+  /// addition to receiving a business confirmation and not closing with RFC
+  /// 6455 1009 Message Too Big) before resetting exponential reconnect backoff.
+  static const Duration defaultReconnectBackoffResetDelay = Duration(
+    seconds: 60,
+  );
+  static const int _maxBlocked1009Fingerprints = 64;
 
   /// Maximum age of an unacknowledged `prompt.send` still eligible for
   /// automatic idempotent replay after an unexpected WebSocket reconnect.
@@ -89,16 +109,19 @@ final class HubClientTransport {
   static const int maxUploadChunkRetries = 2;
 
   final HubRelayClient _client;
+  final DateTime Function() _clock;
   final HubClientConnectionConfig? Function()? configProvider;
   final bool Function()? shouldReconnect;
   final Duration heartbeatInterval;
   final Duration heartbeatTimeout;
   final Duration initialReconnectDelay;
   final Duration maxReconnectDelay;
+  final Duration reconnectBackoffResetDelay;
   final Duration promptRetryMaxAge;
   final bool autoReconnect;
   final int maxRemoteFileCacheEntries;
   final int hardMaxRemoteFileReadBytes;
+  final int maxOutboundFrameBytes;
 
   final void Function()? onStateChanged;
   final void Function()? onBeforeConnect;
@@ -120,6 +143,16 @@ final class HubClientTransport {
   onNodeInventorySessions;
   final void Function(HubEnvelope env)? onBranchDisposed;
   final void Function(HubEnvelope env)? onUnhandledEnvelope;
+
+  /// Invoked when an outbound `session.delta` frame is blocked by the outbound
+  /// frame-size guard so the host can trigger a budgeted snapshot resync instead
+  /// of silently dropping the delta.
+  final void Function(
+    String sessionId,
+    HubEnvelope blockedEnvelope,
+    int byteLength,
+  )?
+  onBlockedSessionDelta;
   final Map<String, Object?> Function(String nodeId)? buildHeartbeatPayload;
   final void Function(String message)? onLog;
 
@@ -131,6 +164,8 @@ final class HubClientTransport {
       <String, Completer<Map<String, Object?>>>{};
   final Map<String, Completer<Map<String, Object?>>> _ackWaiters =
       <String, Completer<Map<String, Object?>>>{};
+  final LinkedHashSet<String> _blocked1009Fingerprints =
+      LinkedHashSet<String>();
 
   HubClientConnectionConfig? _activeConfig;
   HubRelayConnectionState _connectionState =
@@ -144,6 +179,16 @@ final class HubClientTransport {
   Timer? _reconnectTimer;
   String? _pendingHeartbeatId;
   DateTime? _lastHeartbeatAckAt;
+  DateTime? _connectedAt;
+  bool _hasBusinessConfirmation = false;
+  ({
+    String fingerprint,
+    String envelopeId,
+    String type,
+    String sessionId,
+    int byteLength,
+  })?
+  _lastNonHeartbeatOutbound;
   int _reconnectAttempts = 0;
   int _connectAttemptSeq = 0;
   bool _connectInFlight = false;
@@ -348,7 +393,12 @@ final class HubClientTransport {
           return;
         }
         _connection = conn;
-        _reconnectAttempts = 0;
+        _connectedAt = _clock();
+        _hasBusinessConfirmation = false;
+        _lastNonHeartbeatOutbound = null;
+        if (!isAutoReconnect) {
+          _reconnectAttempts = 0;
+        }
         _incomingSub = conn.incoming.listen(
           _handleIncomingEnvelope,
           onError: (Object err) {
@@ -413,6 +463,7 @@ final class HubClientTransport {
     _cancelReconnectTimer();
     if (clearConfig) {
       _activeConfig = null;
+      _blocked1009Fingerprints.clear();
     }
     await _teardownTransport(
       intentional: true,
@@ -426,6 +477,9 @@ final class HubClientTransport {
     required bool clearError,
     required bool preserveMirrors,
   }) async {
+    _connectedAt = null;
+    _hasBusinessConfirmation = false;
+    _lastNonHeartbeatOutbound = null;
     _stopHeartbeatTimers();
     _isRegisteredAsNode = false;
 
@@ -511,10 +565,160 @@ final class HubClientTransport {
     return conn;
   }
 
+  static String _extractEnvelopeSessionId(HubEnvelope env) {
+    final direct = env.payload['sessionId'];
+    if (direct is String && direct.trim().isNotEmpty) {
+      return direct.trim();
+    }
+    final header = env.payload['header'];
+    if (header is Map) {
+      final headerId = header['id'];
+      if (headerId is String && headerId.trim().isNotEmpty) {
+        return headerId.trim();
+      }
+    }
+    return '';
+  }
+
+  /// Computes a stable content fingerprint over `(type, nodeId, payload)` so
+  /// verbatim resends of a payload that triggered WebSocket 1009 are detected
+  /// even when wrapped in a freshly generated envelope ID/timestamp.
+  static String _computeContentFingerprint(HubEnvelope env) {
+    final payloadBytes = utf8.encode(jsonEncode(env.payload));
+    var h1 = 0x811c9dc5;
+    var h2 = 0x9e3779b9;
+    for (var i = 0; i < payloadBytes.length; i++) {
+      final b = payloadBytes[i];
+      h1 = ((h1 ^ b) * 0x01000193) & 0xffffffff;
+      h2 = (((h2 << 5) + h2 + b) ^ (i & 0xff)) & 0xffffffff;
+    }
+    return '${env.type}|${env.nodeId ?? ""}|${payloadBytes.length}|$h1|$h2';
+  }
+
+  void _recordBlocked1009Fingerprint(String fingerprint) {
+    if (fingerprint.isEmpty) return;
+    _blocked1009Fingerprints.remove(fingerprint);
+    _blocked1009Fingerprints.add(fingerprint);
+    while (_blocked1009Fingerprints.length > _maxBlocked1009Fingerprints) {
+      _blocked1009Fingerprints.remove(_blocked1009Fingerprints.first);
+    }
+  }
+
+  bool _rejectOutboundFrame(
+    HubWebSocketConnection conn,
+    HubEnvelope env, {
+    required int byteLength,
+    required String sessionId,
+    required String logMessage,
+    required String errorMessage,
+    required bool throwOnOversize,
+  }) {
+    _log(logMessage);
+
+    if (env.type == HubMessageType.sessionDelta && sessionId.isNotEmpty) {
+      onBlockedSessionDelta?.call(sessionId, env, byteLength);
+    }
+
+    if (throwOnOversize) {
+      throw HubRelayException(errorMessage, code: 'payload_too_large');
+    }
+
+    final corrId = env.correlationId?.trim();
+    if (corrId != null &&
+        corrId.isNotEmpty &&
+        env.type != HubMessageType.error &&
+        !conn.isClosed) {
+      final errEnv = HubEnvelope(
+        type: HubMessageType.error,
+        nodeId: env.nodeId,
+        correlationId: corrId,
+        payload: <String, Object?>{
+          'code': 'payload_too_large',
+          'message': errorMessage,
+          'frameType': env.type,
+          if (sessionId.isNotEmpty) 'sessionId': sessionId,
+          'byteSize': byteLength,
+          'maxBytes': maxOutboundFrameBytes,
+        },
+      );
+      conn.sendEncoded(
+        jsonEncode(errEnv.toJson()),
+        maxFrameBytes: maxOutboundFrameBytes,
+      );
+    }
+    return false;
+  }
+
+  /// Single outbound WebSocket send choke-point enforcing [maxOutboundFrameBytes]
+  /// and WebSocket 1009 verbatim-resend blocking across every message type.
+  ///
+  /// Returns `true` when the frame was written to [conn], or `false` when it
+  /// was blocked. When [throwOnOversize] is `true`, a blocked frame throws a
+  /// [HubRelayException] with code `payload_too_large`.
+  bool _sendOutbound(
+    HubWebSocketConnection conn,
+    HubEnvelope env, {
+    bool throwOnOversize = false,
+  }) {
+    final encoded = jsonEncode(env.toJson());
+    final byteLength = utf8.encode(encoded).length;
+    final sessionId = _extractEnvelopeSessionId(env);
+    final trackable =
+        env.type != HubMessageType.nodeHeartbeat &&
+        env.type != HubMessageType.error;
+    final fingerprint = trackable ? _computeContentFingerprint(env) : '';
+
+    if (trackable && _blocked1009Fingerprints.contains(fingerprint)) {
+      return _rejectOutboundFrame(
+        conn,
+        env,
+        byteLength: byteLength,
+        sessionId: sessionId,
+        logMessage:
+            'Blocked verbatim resend after WebSocket 1009: type=${env.type}, '
+            'sessionId=${sessionId.isEmpty ? "-" : sessionId}, '
+            'bytes=$byteLength.',
+        errorMessage:
+            'Outbound ${env.type} frame ($byteLength bytes) matches content '
+            'previously rejected with WebSocket 1009 (message too big).',
+        throwOnOversize: throwOnOversize,
+      );
+    }
+
+    if (maxOutboundFrameBytes > 0 && byteLength > maxOutboundFrameBytes) {
+      return _rejectOutboundFrame(
+        conn,
+        env,
+        byteLength: byteLength,
+        sessionId: sessionId,
+        logMessage:
+            'Blocked oversized outbound frame: type=${env.type}, '
+            'sessionId=${sessionId.isEmpty ? "-" : sessionId}, '
+            'bytes=$byteLength, maxBytes=$maxOutboundFrameBytes.',
+        errorMessage:
+            'Outbound ${env.type} frame ($byteLength bytes) exceeds maximum '
+            'limit ($maxOutboundFrameBytes bytes).',
+        throwOnOversize: throwOnOversize,
+      );
+    }
+
+    conn.sendEncoded(encoded, maxFrameBytes: maxOutboundFrameBytes);
+    if (trackable) {
+      _lastNonHeartbeatOutbound = (
+        fingerprint: fingerprint,
+        envelopeId: env.id,
+        type: env.type,
+        sessionId: sessionId,
+        byteLength: byteLength,
+      );
+    }
+    return true;
+  }
+
   void sendIfOpen(HubEnvelope env) {
     final conn = _connection;
     if (conn == null || conn.isClosed) return;
-    conn.send(env);
+    _sendOutbound(conn, env);
   }
 
   Future<Map<String, Object?>> sendCorrelatedRpc(
@@ -525,7 +729,12 @@ final class HubClientTransport {
     final conn = requireConnection();
     final completer = Completer<Map<String, Object?>>();
     _ackWaiters[env.id] = completer;
-    conn.send(env);
+    try {
+      _sendOutbound(conn, env, throwOnOversize: true);
+    } catch (_) {
+      _ackWaiters.remove(env.id);
+      rethrow;
+    }
     try {
       return await completer.future.timeout(timeout);
     } on TimeoutException {
@@ -542,7 +751,12 @@ final class HubClientTransport {
     final conn = requireConnection();
     final completer = Completer<Map<String, Object?>>();
     _dispatchWaiters[env.id] = completer;
-    conn.send(env);
+    try {
+      _sendOutbound(conn, env, throwOnOversize: true);
+    } catch (_) {
+      _dispatchWaiters.remove(env.id);
+      rethrow;
+    }
     try {
       return await completer.future.timeout(timeout);
     } on TimeoutException {
@@ -563,17 +777,24 @@ final class HubClientTransport {
         if (detail == 'registered') {
           _isRegisteredAsNode = true;
           _emitStateChanged();
-        } else if (detail == 'up_to_date') {
-          final ackNodeId =
-              (env.payload['nodeId'] as String?) ?? env.nodeId ?? '';
-          final ackSessionId = (env.payload['sessionId'] as String?) ?? '';
-          onSubscribeUpToDate?.call(ackNodeId, ackSessionId);
+        } else {
+          _hasBusinessConfirmation = true;
+          if (detail == 'up_to_date') {
+            final ackNodeId =
+                (env.payload['nodeId'] as String?) ?? env.nodeId ?? '';
+            final ackSessionId = (env.payload['sessionId'] as String?) ?? '';
+            onSubscribeUpToDate?.call(ackNodeId, ackSessionId);
+          }
         }
         final ackCmid = env.payload['clientMessageId'];
         if (ackCmid is String && ackCmid.isNotEmpty) {
+          _hasBusinessConfirmation = true;
           _promptIdempotency.acknowledge(ackCmid);
         }
         if (env.correlationId != null) {
+          if (_lastNonHeartbeatOutbound?.envelopeId == env.correlationId) {
+            _lastNonHeartbeatOutbound = null;
+          }
           final trackedCmid = _promptEnvelopeToCmid.remove(env.correlationId);
           if (trackedCmid != null && trackedCmid.isNotEmpty) {
             _promptIdempotency.acknowledge(trackedCmid);
@@ -608,7 +829,11 @@ final class HubClientTransport {
       case HubMessageType.nodeInventory:
         _handleNodeInventory(env);
       case HubMessageType.sessionBranchDisposed:
+        _hasBusinessConfirmation = true;
         if (env.correlationId != null) {
+          if (_lastNonHeartbeatOutbound?.envelopeId == env.correlationId) {
+            _lastNonHeartbeatOutbound = null;
+          }
           final waiter = _ackWaiters.remove(env.correlationId);
           if (waiter != null && !waiter.isCompleted) {
             waiter.complete(env.payload);
@@ -616,6 +841,11 @@ final class HubClientTransport {
         }
         onBranchDisposed?.call(env);
       case HubMessageType.sendToSessionResult:
+        _hasBusinessConfirmation = true;
+        if (env.correlationId != null &&
+            _lastNonHeartbeatOutbound?.envelopeId == env.correlationId) {
+          _lastNonHeartbeatOutbound = null;
+        }
         _handleIncomingSendToSessionResult(env);
       default:
         final corr = env.correlationId;
@@ -623,6 +853,10 @@ final class HubClientTransport {
             env.type != HubMessageType.hostHookResult &&
             (env.type.endsWith('.result') || env.type.endsWith('.res'));
         if (isRpcReplyType && corr != null && corr.isNotEmpty) {
+          _hasBusinessConfirmation = true;
+          if (_lastNonHeartbeatOutbound?.envelopeId == corr) {
+            _lastNonHeartbeatOutbound = null;
+          }
           final ackWaiter = _ackWaiters.remove(corr);
           if (ackWaiter != null) {
             if (!ackWaiter.isCompleted) {
@@ -630,6 +864,10 @@ final class HubClientTransport {
             }
             return;
           }
+        }
+        if (env.type == HubMessageType.sessionSnapshot ||
+            env.type == HubMessageType.sessionDelta) {
+          _hasBusinessConfirmation = true;
         }
         onUnhandledEnvelope?.call(env);
     }
@@ -833,7 +1071,7 @@ final class HubClientTransport {
       });
     }
     try {
-      conn.send(env);
+      _sendOutbound(conn, env);
     } catch (_) {
       _handleSocketClosed(conn);
     }
@@ -901,6 +1139,48 @@ final class HubClientTransport {
   void _handleSocketClosed(HubWebSocketConnection closedConn) {
     if (_disposed) return;
     if (!identical(_connection, closedConn)) return;
+
+    final closeCode = closedConn.closeCode;
+    final closeReason = closedConn.closeReason;
+    final isMessageTooBig = closeCode == WebSocketStatus.messageTooBig;
+    final connectedAt = _connectedAt;
+    final hadBusinessConfirmation = _hasBusinessConfirmation;
+    final lastOutbound = _lastNonHeartbeatOutbound;
+    _connectedAt = null;
+    _hasBusinessConfirmation = false;
+    _lastNonHeartbeatOutbound = null;
+
+    if (isMessageTooBig) {
+      if (lastOutbound != null) {
+        _recordBlocked1009Fingerprint(lastOutbound.fingerprint);
+        _log(
+          'Relay Hub closed with WebSocket 1009 (message too big'
+          '${closeReason != null && closeReason.isNotEmpty ? ": $closeReason" : ""}); '
+          'preserving reconnect backoff and blocking verbatim resend of '
+          'type=${lastOutbound.type}, '
+          'sessionId=${lastOutbound.sessionId.isEmpty ? "-" : lastOutbound.sessionId}, '
+          'bytes=${lastOutbound.byteLength}.',
+        );
+      } else {
+        _log(
+          'Relay Hub closed with WebSocket 1009 (message too big'
+          '${closeReason != null && closeReason.isNotEmpty ? ": $closeReason" : ""}); '
+          'preserving reconnect backoff.',
+        );
+      }
+      // Prevent automatic verbatim replay of any in-flight unacknowledged
+      // prompts sent on the connection that just triggered 1009.
+      for (final cmid in _promptEnvelopeToCmid.values) {
+        if (cmid.isNotEmpty) {
+          _promptIdempotency.acknowledge(cmid);
+        }
+      }
+    } else if (connectedAt != null &&
+        hadBusinessConfirmation &&
+        reconnectBackoffResetDelay > Duration.zero &&
+        _clock().difference(connectedAt) >= reconnectBackoffResetDelay) {
+      _reconnectAttempts = 0;
+    }
 
     _stopHeartbeatTimers();
     _isRegisteredAsNode = false;
@@ -1010,7 +1290,10 @@ final class HubClientTransport {
       if (_disposed || conn.isClosed) break;
       final env = _buildPromptSendEnvelope(pending);
       _promptEnvelopeToCmid[env.id] = pending.clientMessageId;
-      conn.send(env);
+      if (!_sendOutbound(conn, env)) {
+        _promptEnvelopeToCmid.remove(env.id);
+        _promptIdempotency.acknowledge(pending.clientMessageId);
+      }
     }
   }
 
@@ -1019,6 +1302,7 @@ final class HubClientTransport {
     _disposed = true;
     _cancelReconnectTimer();
     _stopHeartbeatTimers();
+    _blocked1009Fingerprints.clear();
     _promptEnvelopeToCmid.clear();
     _promptIdempotency.clear();
     _remoteFileCache.clear();

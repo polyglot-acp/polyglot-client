@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -72,6 +73,13 @@ final class RelayHostHandler implements HostMemoryParticipant {
   static const int defaultInventorySessionLimit = 50;
   static const int defaultSnapshotTailLimit = 80;
   static const int maxSnapshotTailLimit = 200;
+  /// Target UTF-8 JSON byte budget for relayed `session.snapshot` and
+  /// `session.entries.page` payloads, kept well below the 12 MiB outbound frame
+  /// guard and 16 MiB Hub read limit.
+  static const int maxSnapshotPayloadBytes = 8 * 1024 * 1024;
+  /// Headroom reserved inside [maxSnapshotPayloadBytes] for outer `HubEnvelope`
+  /// metadata and serialization overhead.
+  static const int snapshotEnvelopeHeadroomBytes = 64 * 1024;
   static const int maxSnapshotEntryFieldChars = 64 * 1024;
   static const int maxSnapshotToolRawInputBytes = maxToolRawInputBytes;
   static const int maxTrackedCorrelationIds = 512;
@@ -108,6 +116,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
   final BoundedMap<String, int> _requestedTailLimits = BoundedMap<String, int>(maxEntries: maxRelayedSessions);
   final BoundedMap<String, String> _rustPendingApprovals = BoundedMap<String, String>(maxEntries: maxRelayedSessions);
   final BoundedSet<String> _forwardedCorrelationIds = BoundedSet<String>(maxEntries: maxTrackedCorrelationIds);
+  final Set<String> _resyncInFlightSessions = <String>{};
   StreamSubscription<Map<String, Object?>>? _rustEventSub;
 
   bool get _hasEngine => acpdEngineBridge != null && acpdEngineBridge!.isAvailable;
@@ -281,6 +290,38 @@ final class RelayHostHandler implements HostMemoryParticipant {
         payload: rewrittenPayload,
       ),
     );
+  }
+
+  /// Emits a fresh, UTF-8 byte-budgeted uncorrelated `session.snapshot` for
+  /// [sessionId] when an outbound `session.delta` frame was blocked by the
+  /// transport frame-size guard so subscribers resync instead of silently
+  /// losing updates.
+  void triggerSessionResync(String sessionId) {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty || _disposed || !isConnected()) return;
+    if (!_resyncInFlightSessions.add(trimmed)) return;
+    try {
+      final controller = getSessionManager().sessionById(trimmed);
+      if (controller == null) return;
+      final tailLimit = _requestedTailLimits[trimmed] ?? defaultSnapshotTailLimit;
+      final payload = _buildBudgetedLocalSnapshotPayload(
+        controller,
+        tailLimit: tailLimit,
+      );
+      final localNodeId = getLocalNodeId();
+      onLog?.call(
+        'Triggering budgeted session.snapshot resync for $trimmed after blocked delta.',
+      );
+      sendEnvelope(
+        HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          payload: payload,
+        ),
+      );
+    } finally {
+      _resyncInFlightSessions.remove(trimmed);
+    }
   }
 
   void attachSessionManager() {
@@ -1284,7 +1325,6 @@ final class RelayHostHandler implements HostMemoryParticipant {
       final List<Map<String, Object?>> serialized;
       final int totalEntryCount;
       final bool hasMoreBefore;
-      final int? oldestSeq;
 
       if (!st.entriesLoaded && db != null) {
         // Indexed SQLite reverse-cursor read without loading entire session into RAM.
@@ -1306,7 +1346,6 @@ final class RelayHostHandler implements HostMemoryParticipant {
         ];
         totalEntryCount = page.totalEntryCount;
         hasMoreBefore = page.hasMoreBefore;
-        oldestSeq = page.oldestSeq;
       } else {
         if (!st.entriesLoaded) {
           controller.ensureEntriesLoaded();
@@ -1329,18 +1368,21 @@ final class RelayHostHandler implements HostMemoryParticipant {
             ),
         ];
         hasMoreBefore = start > 0;
-        oldestSeq = start < end ? start : null;
       }
 
-      _sendAck(corr, <String, Object?>{
+      final pagePayload = <String, Object?>{
         'ok': true,
         'sessionId': sessionId,
-        'entries': serialized,
-        'totalEntryCount': totalEntryCount,
-        'hasMoreBefore': hasMoreBefore,
-        'oldestSeq': oldestSeq,
         'limit': limit,
-      });
+      };
+      _applyEntryListWireBudget(
+        pagePayload,
+        candidateEntries: serialized,
+        totalEntryCount: totalEntryCount,
+        hasMoreBeforeCandidates: hasMoreBefore,
+        includeNullOldestSeq: true,
+      );
+      _sendAck(corr, pagePayload);
     } catch (err) {
       _sendError(corr, 'entries_page_failed', err.toString());
     }
@@ -1382,54 +1424,17 @@ final class RelayHostHandler implements HostMemoryParticipant {
         controller.database != null) {
       try {
         _rustRelayedSessions.add(sessionId);
-        final page = controller.database!.loadSessionEntriesPage(
-          sessionId,
-          limit: tailLimit,
+        final localNodeId = localIdentity.pairedDeviceId;
+        final payload = _buildBudgetedLocalSnapshotPayload(
+          controller,
+          tailLimit: tailLimit,
         );
-        final identity = localIdentity;
-        final serializedEntries = <Map<String, Object?>>[
-          for (var i = 0; i < page.entries.length; i++)
-            _capWireEntry(
-              <String, Object?>{
-                ...HubSessionMapper.entryToJson(page.entries[i]),
-                'index': page.seqs[i],
-              },
-              localIdentity: identity,
-            ),
-        ];
-        final localNodeId = identity.pairedDeviceId;
-        final activeId = getSessionManager().activeSessionId;
         sendEnvelope(
           HubEnvelope(
             type: HubMessageType.sessionSnapshot,
             nodeId: localNodeId.isNotEmpty ? localNodeId : null,
             correlationId: corr,
-            payload: <String, Object?>{
-              'header': _serializeSession(controller, activeSessionId: activeId),
-              'seq': controller.lastRustSeq,
-              'entries': serializedEntries,
-              'totalEntryCount': page.totalEntryCount,
-              'hasMoreBefore': page.hasMoreBefore,
-              if (page.oldestSeq != null) 'oldestSeq': page.oldestSeq,
-              'plan': st.plan.map((p) => p.toJson()).toList(growable: false),
-              'usage': <String, Object?>{
-                'contextUsed': st.usage.contextUsed,
-                'contextSize': st.usage.contextSize,
-              },
-              'configOptions': st.configOptions
-                  .map((c) => c.toJson())
-                  .toList(growable: false),
-              'availableCommands': st.availableCommands
-                  .map((c) => c.toJson())
-                  .toList(growable: false),
-              'sideBranches': st.sideBranches
-                  .map((b) => b.toJson())
-                  .toList(growable: false),
-              'branchHandles': st.branchHandles
-                  .map((h) => h.toJson())
-                  .toList(growable: false),
-              'pendingApprovals': const <Object?>[],
-            },
+            payload: payload,
           ),
         );
         return;

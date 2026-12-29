@@ -43,6 +43,8 @@ final class HubWebSocketConnection {
         }
       },
       onDone: () {
+        _closeCode = _socket.closeCode;
+        _closeReason = _socket.closeReason;
         _closed = true;
         if (!_doneCompleter.isCompleted) {
           _doneCompleter.complete();
@@ -58,6 +60,8 @@ final class HubWebSocketConnection {
   final Completer<void> _doneCompleter = Completer<void>();
   StreamSubscription<dynamic>? _socketSub;
   bool _closed = false;
+  int? _closeCode;
+  String? _closeReason;
 
   /// Stream of decoded incoming [HubEnvelope] frames.
   Stream<HubEnvelope> get incoming => _incomingController.stream;
@@ -65,13 +69,43 @@ final class HubWebSocketConnection {
   /// Completes when the underlying WebSocket closes.
   Future<void> get done => _doneCompleter.future;
 
+  /// RFC 6455 WebSocket close status code reported when the socket closed
+  /// (for example `1009` / [WebSocketStatus.messageTooBig]), if available.
+  int? get closeCode => _closeCode ?? _socket.closeCode;
+
+  /// Optional WebSocket close reason reported when the socket closed.
+  String? get closeReason => _closeReason ?? _socket.closeReason;
+
+  /// Hard client-side outbound WebSocket frame ceiling (12 MiB UTF-8 JSON),
+  /// kept safely below `polyglot-server`'s 16 MiB `defaultMaxMessageSize`.
+  static const int defaultMaxOutboundFrameBytes = 12 * 1024 * 1024;
+
   bool get isClosed => _closed || _socket.readyState != WebSocket.open;
 
-  void send(HubEnvelope envelope) {
+  void send(
+    HubEnvelope envelope, {
+    int maxFrameBytes = defaultMaxOutboundFrameBytes,
+  }) {
+    sendEncoded(jsonEncode(envelope.toJson()), maxFrameBytes: maxFrameBytes);
+  }
+
+  /// Sends a pre-encoded JSON frame after verifying its UTF-8 byte length stays
+  /// within [maxFrameBytes].
+  void sendEncoded(
+    String encodedJson, {
+    int maxFrameBytes = defaultMaxOutboundFrameBytes,
+  }) {
     if (isClosed) {
       throw const HubRelayException('WebSocket connection is closed.');
     }
-    _socket.add(jsonEncode(envelope.toJson()));
+    final byteLength = utf8.encode(encodedJson).length;
+    if (maxFrameBytes > 0 && byteLength > maxFrameBytes) {
+      throw HubRelayException(
+        'Outbound WebSocket frame ($byteLength bytes) exceeds maximum limit ($maxFrameBytes bytes).',
+        code: 'payload_too_large',
+      );
+    }
+    _socket.add(encodedJson);
   }
 
   Future<void> close([
