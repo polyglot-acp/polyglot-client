@@ -43,6 +43,8 @@ final class HubWebSocketConnection {
         }
       },
       onDone: () {
+        _closeCode = _socket.closeCode;
+        _closeReason = _socket.closeReason;
         _closed = true;
         if (!_doneCompleter.isCompleted) {
           _doneCompleter.complete();
@@ -58,12 +60,21 @@ final class HubWebSocketConnection {
   final Completer<void> _doneCompleter = Completer<void>();
   StreamSubscription<dynamic>? _socketSub;
   bool _closed = false;
+  int? _closeCode;
+  String? _closeReason;
 
   /// Stream of decoded incoming [HubEnvelope] frames.
   Stream<HubEnvelope> get incoming => _incomingController.stream;
 
   /// Completes when the underlying WebSocket closes.
   Future<void> get done => _doneCompleter.future;
+
+  /// RFC 6455 WebSocket close status code reported when the socket closed
+  /// (for example `1009` / [WebSocketStatus.messageTooBig]), if available.
+  int? get closeCode => _closeCode ?? _socket.closeCode;
+
+  /// Optional WebSocket close reason reported when the socket closed.
+  String? get closeReason => _closeReason ?? _socket.closeReason;
 
   /// Hard client-side outbound WebSocket frame ceiling (12 MiB UTF-8 JSON),
   /// kept safely below `polyglot-server`'s 16 MiB `defaultMaxMessageSize`.
