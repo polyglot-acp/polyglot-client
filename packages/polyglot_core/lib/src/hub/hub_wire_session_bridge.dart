@@ -435,6 +435,8 @@ final class HubWireSessionBridge {
     String? envelopeId,
     String? timestamp,
     String? correlationId,
+    int windowBaseSeq = 0,
+    int? totalEntryCountOverride,
   }) {
     final header = _asMap(rawSnapshot['header']);
     final sessionId = _str(header['id']);
@@ -491,6 +493,8 @@ final class HubWireSessionBridge {
         shell: shell,
         wireSeq: wireSeq,
         pendingApprovalIds: emittedApprovalIds,
+        windowBaseSeq: windowBaseSeq,
+        totalEntryCountOverride: totalEntryCountOverride,
       );
       return HubRoutedFrames(
         controlFrames: List<HubEnvelope>.unmodifiable(approvalFrames),

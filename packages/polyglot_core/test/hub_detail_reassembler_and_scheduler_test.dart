@@ -264,6 +264,70 @@ void main() {
         expect(fetchCalls, 3);
       },
     );
+
+    test(
+      'syncs authoritative detailTag from host response when ahead of last delta (no spin loop)',
+      () async {
+        const target = EntryDetailTarget(entryId: 'tc-ahead');
+        final reassembler = EntryDetailReassembler();
+        var fetchCalls = 0;
+
+        final controller = RunningDetailPullController(
+          target: target,
+          reassembler: reassembler,
+          fetcher: ({required target, cursor, ifNoneMatchTag}) async {
+            fetchCalls++;
+            return SessionEntryDetailResult(
+              sessionId: 'sess-1',
+              target: target,
+              detailTag: 'live:9',
+              notModified: false,
+              resetToStart: false,
+              items: const <DetailPageItem>[],
+              hasMore: false,
+              nextCursor: null,
+            );
+          },
+        );
+
+        controller.expand(currentDetailTag: 'live:7');
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+        expect(fetchCalls, 1);
+
+        // Delayed delta carrying the tag we already fetched triggers 0 requests.
+        controller.onCatalogDetailTagChanged('live:9');
+        await Future<void>.delayed(Duration.zero);
+        expect(fetchCalls, 1);
+      },
+    );
+
+    test(
+      'TextSliceReassembler never silently concatenates disjoint slices across interior gaps',
+      () {
+        final reasm = TextSliceReassembler();
+        reasm.addSlice(
+          'abc',
+          const TextByteSlice(
+            offsetBytes: 0,
+            lengthBytes: 3,
+            totalBytes: 10,
+            isComplete: false,
+          ),
+        );
+        reasm.addSlice(
+          'ghij',
+          const TextByteSlice(
+            offsetBytes: 6,
+            lengthBytes: 4,
+            totalBytes: 10,
+            isComplete: true,
+          ),
+        );
+        expect(reasm.isIncomplete, isTrue);
+        expect(reasm.buildText(), 'abc');
+      },
+    );
   });
 
   group('HubPageScheduler (connection-wide single-flight & 15s deadline)', () {
@@ -577,6 +641,9 @@ void main() {
           expect(snapshotsSeen, equals(<String>['sess-ok']));
 
           // Send a LATE snapshot for the timed-out sess-drop -> MUST be dropped!
+          // Follow immediately with an ordered RPC on the same WS stream so
+          // the late frame is guaranteed processed before asserting stats (no
+          // wall-clock delay).
           serverWs!.add(
             jsonEncode(
               HubEnvelope(
@@ -590,9 +657,6 @@ void main() {
               ).toJson(),
             ),
           );
-          await Future<void>.delayed(const Duration(milliseconds: 30));
-          expect(snapshotsSeen, equals(<String>['sess-ok']));
-          expect(transport.pageScheduler.stats.ignoredLateResponseCount, 1);
 
           // 2. Fetch entry detail via scheduled single-flight RPC.
           final detail = await transport.fetchRemoteSessionEntryDetail(
@@ -602,6 +666,24 @@ void main() {
           );
           expect(detail.items.single, isA<ThoughtDetailItem>());
           expect((detail.items.single as ThoughtDetailItem).text, 'deep thought');
+          expect(snapshotsSeen, equals(<String>['sess-ok']));
+          expect(transport.pageScheduler.stats.ignoredLateResponseCount, 1);
+
+          // 2b. Cancelling a detail fetch via cancelToken immediately releases
+          // the single-flight HubPageScheduler slot without waiting 15s.
+          final cancelTok = HubRelayCancellationToken();
+          final cancelledFuture = transport.fetchRemoteSessionEntryDetail(
+            nodeId: 'node-1',
+            sessionId: 'sess-ok',
+            target: const EntryDetailTarget(entryId: 'th-cancelled'),
+            cancelToken: cancelTok,
+          );
+          cancelTok.cancel();
+          await expectLater(
+            cancelledFuture,
+            throwsA(isA<HubPageCancelledException>()),
+          );
+          expect(transport.pageScheduler.stats.inFlightCount, 0);
 
           // 3. Fetch session diffs via session.diffs.read -> session.diffs.result.
           final diffs = await transport.fetchRemoteSessionDiffs(

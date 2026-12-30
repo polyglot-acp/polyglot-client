@@ -38,6 +38,11 @@ final class RemoteSessionDelegate {
     this.onControlQueue,
     this.onRunShellCommand,
     this.onLoadOlderEntries,
+    this.onRequestEntryDetail,
+    this.onCollapseEntryDetail,
+    this.onLoadMoreApprovalDetail,
+    this.onLoadSessionDiffs,
+    this.onFetchEntryAssetBytes,
     this.onReconnect,
     this.getLocalNodeId,
     this.getLocalDeviceName,
@@ -97,6 +102,23 @@ final class RemoteSessionDelegate {
   final Future<void> Function(String command, {required bool sharedWithAgent})?
   onRunShellCommand;
   final Future<void> Function()? onLoadOlderEntries;
+  final Future<void> Function(
+    String entryId, {
+    String? traceEntryId,
+    bool forceRetry,
+  })?
+  onRequestEntryDetail;
+  final void Function(String entryId, {String? traceEntryId})?
+  onCollapseEntryDetail;
+  final Future<void> Function(String approvalId)? onLoadMoreApprovalDetail;
+  final Future<void> Function({bool includeContent})? onLoadSessionDiffs;
+  final Future<HubRemoteFileBytesResult> Function({
+    required String entryId,
+    required String assetId,
+    String? traceEntryId,
+    int? maxWidth,
+  })?
+  onFetchEntryAssetBytes;
   final void Function({bool manualRetry})? onReconnect;
   final String? Function()? getLocalNodeId;
   final String? Function()? getLocalDeviceName;

@@ -528,7 +528,11 @@ extension HubClientTransportRpc on HubClientTransport {
     String? ifNoneMatchTag,
     HubPagePriority priority = HubPagePriority.activeEntryDetail,
     Duration? deadline,
+    HubRelayCancellationToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      throw const HubPageCancelledException('detail_cancelled');
+    }
     final request = SessionEntryDetailGetRequest(
       nodeId: nodeId,
       sessionId: sessionId,
@@ -542,6 +546,10 @@ extension HubClientTransportRpc on HubClientTransport {
       nodeId: nodeId,
       payload: request.toJson(),
     );
+    void onCancel() {
+      pageScheduler.cancelRequest(env.id, reason: 'detail_cancelled');
+    }
+    cancelToken?.addListener(onCancel);
     try {
       final payload = await pageScheduler.schedule<Map<String, Object?>>(
         requestId: env.id,
@@ -559,6 +567,8 @@ extension HubClientTransportRpc on HubClientTransport {
         _recordExpiredPageRequestId(env.id);
       }
       rethrow;
+    } finally {
+      cancelToken?.removeListener(onCancel);
     }
   }
 

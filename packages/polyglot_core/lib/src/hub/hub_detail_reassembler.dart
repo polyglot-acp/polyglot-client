@@ -108,6 +108,10 @@ final class TextSliceReassembler {
     var cursor = 0;
     for (final off in offsets) {
       final chunk = _chunksByOffset[off]!;
+      if (builder.isNotEmpty && off > cursor) {
+        // Never silently concatenate disjoint slices across an interior gap.
+        break;
+      }
       if (off + chunk.length <= cursor) continue;
       if (off < cursor) {
         builder.add(chunk.sublist(cursor - off));
@@ -582,10 +586,14 @@ final class RunningDetailPullController {
 
   /// Collapses the card and immediately stops all future pulls.
   void collapse() {
+    final wasInFlight = _inFlight;
     _expanded = false;
     _pendingFollowUp = false;
     _epoch++;
     _inFlight = false;
+    if (wasInFlight) {
+      onUpdated?.call();
+    }
   }
 
   /// Stops pulling when leaving the session view.
@@ -652,6 +660,12 @@ final class RunningDetailPullController {
       if (runEpoch != _epoch || !_expanded) return;
 
       reassembler.applyPage(result);
+      // If no newer catalog delta arrived while this RPC was in flight, the
+      // host response's detailTag is authoritative (it may already be ahead of
+      // the last delta we saw). Syncing prevents an infinite spin loop.
+      if (!_pendingFollowUp && reassembler.detailTag != null) {
+        _latestObservedTag = reassembler.detailTag;
+      }
       _lastError = null;
     } catch (err) {
       if (runEpoch != _epoch || !_expanded) return;
@@ -663,8 +677,8 @@ final class RunningDetailPullController {
         onUpdated?.call();
         if (_expanded && _lastError == null) {
           final needsTagCatchUp =
-              _pendingFollowUp ||
-              (_latestObservedTag != null &&
+              _pendingFollowUp &&
+              (_latestObservedTag == null ||
                   reassembler.detailTag != _latestObservedTag);
           final needsMorePages =
               reassembler.hasMore && reassembler.nextCursor != null;

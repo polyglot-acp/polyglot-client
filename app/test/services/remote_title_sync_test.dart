@@ -168,6 +168,10 @@ void main() {
               'nodeId': 'node-demo',
               'sessionId': 'sess-remote-1',
               'seq': 1,
+              'totalEntryCount': 0,
+              'hasMoreBefore': false,
+              'nextBeforeCursor': null,
+              'pendingApprovalIds': const <String>[],
               'header': <String, Object?>{
                 'id': 'sess-remote-1',
                 'nodeId': 'node-demo',
@@ -199,8 +203,16 @@ void main() {
                   'op': 'entry_append',
                   'entry': <String, Object?>{
                     'id': 'u-1',
+                    'seq': 0,
+                    'timestamp': '2026-12-30T00:00:00Z',
                     'type': 'user_prompt',
                     'text': 'Check remote title behavior',
+                    'textSlice': const <String, Object?>{
+                      'offsetBytes': 0,
+                      'lengthBytes': 27,
+                      'totalBytes': 27,
+                      'isComplete': true,
+                    },
                   },
                 },
               ],
@@ -214,7 +226,7 @@ void main() {
         );
         expect(headerUpdates.last.title, 'Check remote title behavior');
 
-        // Subsequent Agent title_update replaces the fallback cleanly.
+        // Subsequent Agent session_meta_update replaces the fallback cleanly.
         store.handleSessionDelta(
           HubEnvelope(
             type: HubMessageType.sessionDelta,
@@ -225,7 +237,7 @@ void main() {
               'seq': 3,
               'ops': <Object?>[
                 <String, Object?>{
-                  'op': 'title_update',
+                  'op': 'session_meta_update',
                   'title': 'Remote Title Diagnostics',
                 },
               ],

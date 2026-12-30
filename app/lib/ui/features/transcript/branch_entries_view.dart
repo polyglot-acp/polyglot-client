@@ -15,6 +15,7 @@ import 'thought_row.dart';
 import 'tool_call_row.dart';
 import 'turn_stats_footer.dart';
 import 'widgets/child_completion_capsule.dart';
+import 'widgets/remote_catalog_detail_widgets.dart';
 
 sealed class _BranchRenderSegment {
   const _BranchRenderSegment();
@@ -542,6 +543,7 @@ final class LandedTraceView extends StatelessWidget {
     this.onOpenImage,
     this.onOpenDiffInReview,
     this.remoteFileLoader,
+    this.remoteCatalogForTrace,
   });
 
   final List<TranscriptEntry> entries;
@@ -562,6 +564,8 @@ final class LandedTraceView extends StatelessWidget {
   final ValueChanged<String>? onOpenImage;
   final ValueChanged<String>? onOpenDiffInReview;
   final RemoteAssetPreviewLoader? remoteFileLoader;
+  final RemoteCatalogEntryBinding? Function(String traceEntryId)?
+  remoteCatalogForTrace;
 
   @override
   Widget build(BuildContext context) {
@@ -598,6 +602,7 @@ final class LandedTraceView extends StatelessWidget {
           onOpenFileLink: onOpenFileLink,
           onOpenImage: onOpenImage,
           remoteFileLoader: remoteFileLoader,
+          remoteCatalog: remoteCatalogForTrace?.call(entry.id),
           initialExpanded: expandedThoughtIds.contains(entry.id),
           onExpandedChanged: (expanded) {
             if (expanded) {
@@ -617,6 +622,7 @@ final class LandedTraceView extends StatelessWidget {
           key: ValueKey<String>('$keyPrefix-tool-${entry.id}'),
           entry: entry,
           workspacePath: workspacePath,
+          remoteCatalog: remoteCatalogForTrace?.call(entry.id),
           initialExpanded: expandedToolIds.contains(entry.id),
           onExpandedChanged: (expanded) {
             if (expanded) {

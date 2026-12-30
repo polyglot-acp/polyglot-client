@@ -21,7 +21,8 @@ import '../infra/log_buffer.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../knowledge/knowledge_mcp_handler.dart';
 import '../knowledge/knowledge_service.dart';
-import '../session/hub_session_mapper.dart';
+import '../session/hub_catalog_mapper.dart';
+import '../session/remote_catalog_state.dart';
 import '../session/session_controller.dart';
 import '../session/transcript_models.dart';
 import 'acpd_engine_bridge.dart';
@@ -36,6 +37,7 @@ import 'workspace_service.dart';
 
 export 'relay/relay_models.dart';
 
+part 'relay/relay_catalog_rpc.dart';
 part 'relay/relay_turn_graph_rpc.dart';
 
 /// Event-driven M6.1 C2C Relay Hub connector bridging this Polyglot desktop
@@ -146,9 +148,13 @@ final class HubRelayService extends ChangeNotifier
       onControlQueue: controlRemoteQueue,
       onRunShellCommand: runRemoteShellCommand,
       onFetchEntriesPage: fetchRemoteSessionEntriesPage,
+      onFetchEntryDetail: fetchRemoteSessionEntryDetail,
+      onFetchSessionDiffs: fetchRemoteSessionDiffs,
+      onFetchEntryAssetBytes: fetchRemoteEntryAssetBytes,
       onResubscribe: subscribeRemoteSession,
       onChanged: _notifyIfAlive,
       onHeaderUpdated: _transport.upsertKnownRemoteSession,
+      onLog: _log,
       getLocalNodeId: () => localNodeId,
       getLocalDeviceName: () => localDeviceName,
       onResetMainline: resetRemoteMainline,
@@ -245,7 +251,22 @@ final class HubRelayService extends ChangeNotifier
       );
   final Map<String, Future<RemoteNodeSkillsSnapshot>> _remoteSkillsInFlight =
       <String, Future<RemoteNodeSkillsSnapshot>>{};
+  String? _activeRemoteSessionKey;
   bool _disposed = false;
+
+  /// Records the currently focused remote session so multi-session reconnects
+  /// schedule its snapshot ahead of background mirrors through the
+  /// connection-wide single-flight page scheduler (`ADR 0007 §4.3`).
+  void setActiveRemoteSession(String? nodeId, String? sessionId) {
+    if (nodeId == null ||
+        nodeId.isEmpty ||
+        sessionId == null ||
+        sessionId.isEmpty) {
+      _activeRemoteSessionKey = null;
+      return;
+    }
+    _activeRemoteSessionKey = mirrorKey(nodeId, sessionId);
+  }
 
   @override
   String get memoryParticipantId => 'hub_relay';
@@ -422,20 +443,64 @@ final class HubRelayService extends ChangeNotifier
   // Outbound Client RPCs (session control, shell L1/L2, skills, file preview)
   // ---------------------------------------------------------------------------
 
-  /// Subscribes to live snapshots, deltas, and approvals for a remote session.
+  /// Subscribes to live snapshots, deltas, and approvals for a remote session
+  /// through the connection-wide single-flight page scheduler (`ADR 0007 §4.3`).
   void subscribeRemoteSession(
     String nodeId,
     String sessionId, {
     required HubSubscribeTrigger trigger,
+    HubPagePriority? priority,
   }) {
     _transport.requireConnection();
-    final fromSeq = _mirrorStore.markSubscribed(nodeId, sessionId);
-    _transport.subscribeRemoteSession(
-      nodeId,
-      sessionId,
-      trigger: trigger,
-      fromSeq: fromSeq,
+    unawaited(
+      subscribeRemoteSessionAsync(
+        nodeId,
+        sessionId,
+        trigger: trigger,
+        priority: priority,
+      ),
     );
+  }
+
+  /// Async variant of [subscribeRemoteSession] completing when the scheduled
+  /// `session.snapshot` or `ack` (`up_to_date` / `replayed`) arrives, or
+  /// recording a manual-retry error on single-flight deadline expiry.
+  Future<void> subscribeRemoteSessionAsync(
+    String nodeId,
+    String sessionId, {
+    required HubSubscribeTrigger trigger,
+    HubPagePriority? priority,
+    Duration? deadline,
+  }) async {
+    _transport.requireConnection();
+    final fromSeq = _mirrorStore.markSubscribed(nodeId, sessionId);
+    final effectivePriority =
+        priority ??
+        (trigger == HubSubscribeTrigger.manual
+            ? HubPagePriority.activeSnapshot
+            : (_activeRemoteSessionKey == mirrorKey(nodeId, sessionId)
+                  ? HubPagePriority.activeSnapshot
+                  : HubPagePriority.backgroundResync));
+    try {
+      await _transport.subscribeRemoteSessionScheduled(
+        nodeId,
+        sessionId,
+        trigger: trigger,
+        fromSeq: fromSeq,
+        priority: effectivePriority,
+        deadline: deadline,
+      );
+    } on HubPageTimeoutException catch (err) {
+      _log(
+        'Subscribe timed out for $nodeId/$sessionId (${err.deadline.inSeconds}s): ${err.message}',
+      );
+      _mirrorStore.handleSubscribeFailure(nodeId, sessionId, err.message);
+    } on HubPageCancelledException {
+      // Cancelled on unsubscribe or disconnect; no retry.
+    } catch (err) {
+      _log('Subscribe failed for $nodeId/$sessionId: $err');
+      _mirrorStore.handleSubscribeFailure(nodeId, sessionId, err.toString());
+    }
   }
 
   /// Unsubscribes from a remote session.
@@ -569,20 +634,6 @@ final class HubRelayService extends ChangeNotifier
     sessionId: sessionId,
     instructions: instructions,
     trigger: trigger,
-  );
-
-  /// Requests an older reverse-chronological page of transcript entries for a
-  /// remote session via `session.entries.page`.
-  Future<RemoteSessionEntriesPage> fetchRemoteSessionEntriesPage({
-    required String nodeId,
-    required String sessionId,
-    int? beforeSeq,
-    int limit = 60,
-  }) => _transport.fetchRemoteSessionEntriesPage(
-    nodeId: nodeId,
-    sessionId: sessionId,
-    beforeSeq: beforeSeq,
-    limit: limit,
   );
 
   /// Generates a unique `xfer_...` transfer identifier for resumable uploads.
@@ -1211,6 +1262,10 @@ final class HubRelayService extends ChangeNotifier
         _hostHandler.handleSessionUnsubscribe(env);
       case HubMessageType.sessionEntriesPage:
         unawaited(_hostHandler.handleSessionEntriesPage(env));
+      case HubMessageType.sessionEntryDetailGet:
+        unawaited(_hostHandler.handleSessionEntryDetailGet(env));
+      case HubMessageType.sessionDiffsRead:
+        unawaited(_hostHandler.handleSessionDiffsRead(env));
       case HubMessageType.promptSend || HubMessageType.sessionPromptAlias:
         unawaited(_hostHandler.handlePromptSend(env));
       case HubMessageType.promptCancel:
@@ -1331,12 +1386,21 @@ final class HubRelayService extends ChangeNotifier
     final activeMirrors = _mirrorStore.remoteMirrors.values
         .where((m) => m.isSubscribed)
         .toList(growable: false);
-    for (final mirror in activeMirrors) {
+    for (var i = 0; i < activeMirrors.length; i++) {
+      final mirror = activeMirrors[i];
+      final key = mirrorKey(mirror.nodeId, mirror.sessionId);
+      final priority =
+          (_activeRemoteSessionKey != null
+              ? key == _activeRemoteSessionKey
+              : i == 0)
+          ? HubPagePriority.activeSnapshot
+          : HubPagePriority.backgroundResync;
       try {
         subscribeRemoteSession(
           mirror.nodeId,
           mirror.sessionId,
           trigger: HubSubscribeTrigger.auto,
+          priority: priority,
         );
       } catch (err) {
         _log(

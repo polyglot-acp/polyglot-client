@@ -135,6 +135,8 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
       existingSessionIds: existingSessionIds,
       onForkFromPrompt: onForkFromPrompt,
       onResetMainlineHere: canResetFromPrompt ? onResetMainlineHere : null,
+      isTextIncomplete:
+          state.remoteCatalog?.entryMeta(prompt.id)?.isTextIncomplete ?? false,
     );
     final attachedBranches = state.sideBranches
         .where(

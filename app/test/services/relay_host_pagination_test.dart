@@ -107,8 +107,7 @@ void main() {
       'serves cold-restored idle session tail snapshot directly from SQLite and pages older entries via session.entries.page',
       () async {
         final now = DateTime(2026, 12, 14, 2, 45);
-        final hugeOutput =
-            'X' * (RelayHostHandler.maxSnapshotEntryFieldChars + 500);
+        final hugeOutput = 'X' * 65536;
         final entries = <TranscriptEntry>[
           for (var i = 0; i < 6; i++)
             UserPromptEntry(
@@ -162,43 +161,53 @@ void main() {
         expect(snapEnv.correlationId, 'sub-1');
         expect(snapEnv.payload['totalEntryCount'], 7);
         expect(snapEnv.payload['hasMoreBefore'], isTrue);
-        expect(snapEnv.payload['oldestSeq'], 4);
+        final oldestCursor =
+            snapEnv.payload['nextBeforeCursor'] as Map<String, Object?>?;
+        expect(oldestCursor, isNotNull);
+        expect(oldestCursor!['entrySeq'], 4);
+        expect(
+          utf8.encode(jsonEncode(snapEnv.toJson())).length,
+          lessThanOrEqualTo(kMaxWirePageBytes),
+        );
 
         final snapEntries = (snapEnv.payload['entries'] as List<Object?>)
             .cast<Map<String, Object?>>();
         expect(snapEntries, hasLength(3));
         expect(snapEntries[0]['text'], 'Cold message #4');
         expect(snapEntries[1]['text'], 'Cold message #5');
-        expect(
-          (snapEntries[2]['stdout'] as String).length,
-          lessThan(hugeOutput.length),
-        );
-        expect(snapEntries[2]['truncated'], isTrue);
+        // Catalog format omits shell stdout body and advertises detail parts.
+        expect(snapEntries[2].containsKey('stdout'), isFalse);
+        expect(snapEntries[2]['detailTag'], isA<String>());
+        expect(snapEntries[2]['details'], isA<List<Object?>>());
+        expect(snapEntries[2]['details'] as List<Object?>, isNotEmpty);
 
-        // 2. Fetch older page via session.entries.page(beforeSeq=4, limit=3).
+        // 2. Fetch older page via session.entries.page(beforeCursor, maxEntries=3).
         sent.clear();
         await handler.handleSessionEntriesPage(
           HubEnvelope(
             id: 'page-1',
             type: HubMessageType.sessionEntriesPage,
-            payload: const <String, Object?>{
+            payload: <String, Object?>{
+              'nodeId': 'node-host',
               'sessionId': 'sess-cold-1',
-              'beforeSeq': 4,
-              'limit': 3,
+              'beforeCursor': oldestCursor,
+              'maxEntries': 3,
             },
           ),
         );
 
         expect(ctrl.state.entriesLoaded, isFalse);
         expect(sent, hasLength(1));
-        final ack = sent.single;
-        expect(ack.type, HubMessageType.ack);
-        expect(ack.correlationId, 'page-1');
-        expect(ack.payload['ok'], isTrue);
-        expect(ack.payload['totalEntryCount'], 7);
-        expect(ack.payload['hasMoreBefore'], isTrue);
-        expect(ack.payload['oldestSeq'], 1);
-        final olderEntries = (ack.payload['entries'] as List<Object?>)
+        final pageRes = sent.single;
+        expect(pageRes.type, HubMessageType.sessionEntriesPageResult);
+        expect(pageRes.correlationId, 'page-1');
+        expect(pageRes.payload['totalEntryCount'], 7);
+        expect(pageRes.payload['hasMoreBefore'], isTrue);
+        final nextCursor =
+            pageRes.payload['nextBeforeCursor'] as Map<String, Object?>?;
+        expect(nextCursor, isNotNull);
+        expect(nextCursor!['entrySeq'], 1);
+        final olderEntries = (pageRes.payload['entries'] as List<Object?>)
             .cast<Map<String, Object?>>();
         expect(
           olderEntries.map((e) => e['text']).toList(),
@@ -555,7 +564,7 @@ void main() {
     );
 
     test(
-      'bounds oversized ToolCall rawInput to <= 4 KiB on cold SQLite snapshots while preserving compact MCP metadata',
+      'omits ToolCall rawInput/rawOutput on cold catalog snapshots while preserving portal metadata and serving detail on demand',
       () async {
         final now = DateTime(2026, 12, 26, 10, 0);
         final mcpReadInput = <String, Object?>{
@@ -569,7 +578,7 @@ void main() {
         final hugeWriteInput = <String, Object?>{
           'Path': '/repo/lib/huge.dart',
           'Overwrite': true,
-          'Content': '哈' * 20000,
+          'Content': 'A' * 20000,
         };
         db.saveSession(
           SessionSnapshot(
@@ -618,19 +627,46 @@ void main() {
         );
 
         expect(sent, hasLength(1));
+        expect(
+          utf8.encode(jsonEncode(sent.single.toJson())).length,
+          lessThanOrEqualTo(kMaxWirePageBytes),
+        );
         final entries = (sent.single.payload['entries'] as List<Object?>)
             .cast<Map<String, Object?>>();
         expect(entries, hasLength(2));
-        expect(entries[0]['rawInput'], equals(mcpReadInput));
+        expect(entries[0].containsKey('rawInput'), isFalse);
+        expect(entries[0].containsKey('rawOutput'), isFalse);
+        expect(entries[0]['toolName'], 'polyglot_read_session');
+        expect(entries[0]['portal'], isA<Map<String, Object?>>());
+        expect(entries[1].containsKey('rawInput'), isFalse);
+        expect(entries[1]['details'], isNotEmpty);
 
-        final boundedWrite = entries[1]['rawInput'] as Map<String, Object?>;
-        expect(
-          utf8.encode(jsonEncode(boundedWrite)).length,
-          lessThanOrEqualTo(RelayHostHandler.maxSnapshotToolRawInputBytes),
+        // Fetch tc-write details on demand via session.entry.detail.get.
+        sent.clear();
+        await handler.handleSessionEntryDetailGet(
+          HubEnvelope(
+            id: 'det-1',
+            type: HubMessageType.sessionEntryDetailGet,
+            payload: const <String, Object?>{
+              'nodeId': 'node-host',
+              'sessionId': 'sess-cold-raw-input',
+              'target': <String, Object?>{
+                'kind': 'entry',
+                'entryId': 'tc-write',
+                'traceEntryId': null,
+              },
+              'cursor': null,
+            },
+          ),
         );
-        expect(boundedWrite['Path'], '/repo/lib/huge.dart');
-        expect(boundedWrite['Overwrite'], isTrue);
-        expect(boundedWrite['Content'] as String, endsWith('…'));
+        expect(sent, hasLength(1));
+        expect(sent.single.type, HubMessageType.sessionEntryDetailResult);
+        expect(
+          utf8.encode(jsonEncode(sent.single.toJson())).length,
+          lessThanOrEqualTo(kMaxWirePageBytes),
+        );
+        final detailRes = SessionEntryDetailResult.fromJson(sent.single.payload);
+        expect(detailRes.items, isNotEmpty);
       },
     );
   });

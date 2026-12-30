@@ -13,7 +13,6 @@ import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/relay/relay_host_handler.dart';
 import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
-import 'package:polyglot/session/hub_session_mapper.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
@@ -52,7 +51,7 @@ ToolCallEntry _makeImageToolCall({
   required int imageBytesEach,
 }) {
   // Mirrors real-world inline image tool_call duplicating base64 in both
-  // content[].content.data and rawOutput.result without matching field-name hacks.
+  // content[].content.data and rawOutput.result.
   final blob = 'A' * imageBytesEach;
   return ToolCallEntry(
     id: id,
@@ -75,11 +74,7 @@ ToolCallEntry _makeImageToolCall({
 }
 
 void main() {
-  const hubMaxFrameBytes = 16 * 1024 * 1024;
-  // Snapshot budget must remain well below 16 MiB with headroom for the outer envelope.
-  const expectedSnapshotCeilingBytes = 12 * 1024 * 1024;
-
-  group('RelayHostHandler UTF-8 snapshot & pagination wire budget', () {
+  group('RelayHostHandler ADR 0007 256 KiB UTF-8 wire budget', () {
     late Directory tmpDir;
     late PolyglotDatabase db;
     late SettingsService settings;
@@ -140,10 +135,10 @@ void main() {
     });
 
     test(
-      'caps multi-image session.snapshot well below 16 MiB by dropping oldest entries while preserving oldestSeq, hasMoreBefore, and totalEntryCount',
+      'projects multi-image tool_call session into a single <= 256 KiB catalog snapshot without inline base64',
       () async {
         final now = DateTime(2026, 12, 30, 0, 32);
-        // 3 tool_call entries x ~6 MiB each (~18 MiB total, reproducing production).
+        // 3 tool_call entries x ~6 MiB each (~18 MiB raw).
         final entries = <TranscriptEntry>[
           UserPromptEntry(id: 'u-0', timestamp: now, text: 'start'),
           _makeImageToolCall(
@@ -196,26 +191,29 @@ void main() {
         expect(sent, hasLength(1));
         final snap = sent.single;
         expect(snap.type, HubMessageType.sessionSnapshot);
-        final wireBytes = _envelopeUtf8Bytes(snap);
-        expect(wireBytes, lessThan(expectedSnapshotCeilingBytes));
-        expect(wireBytes, lessThan(hubMaxFrameBytes));
+        expect(_envelopeUtf8Bytes(snap), lessThanOrEqualTo(kMaxWirePageBytes));
 
-        final snapEntries = (snap.payload['entries'] as List<Object?>)
-            .cast<Map<String, Object?>>();
-        expect(snapEntries, isNotEmpty);
-        expect(snapEntries.last['id'], 'a-4');
-        expect(snap.payload['totalEntryCount'], 5);
-        expect(snap.payload['hasMoreBefore'], isTrue);
-        expect(snap.payload['oldestSeq'], snapEntries.first['index']);
-        expect((snap.payload['oldestSeq'] as int), greaterThan(0));
+        final parsed = CatalogSessionSnapshot.fromJson(snap.payload);
+        expect(parsed.totalEntryCount, 5);
+        expect(parsed.hasMoreBefore, isFalse);
+        expect(parsed.entries.map((e) => e.id).toList(), <String>[
+          'u-0',
+          'tool-1',
+          'tool-2',
+          'tool-3',
+          'a-4',
+        ]);
+        for (final entry in parsed.entries.whereType<ToolCallCatalogEntry>()) {
+          expect(entry.details, isNotEmpty);
+          expect(entry.detailTag, isNotEmpty);
+        }
       },
     );
 
     test(
-      'replaces a single oversized entry with an omission placeholder preserving id, type, and sequence so session remains openable',
+      'projects a single 17 MiB tool_call into a strict <= 256 KiB catalog entry and serves paginated detail on demand',
       () async {
         final now = DateTime(2026, 12, 30, 0, 40);
-        // Single entry ~17 MiB (8.5 MiB x 2) exceeds both snapshot budget and Hub 16 MiB limit.
         final entries = <TranscriptEntry>[
           UserPromptEntry(id: 'u-0', timestamp: now, text: 'prompt'),
           _makeImageToolCall(
@@ -252,164 +250,51 @@ void main() {
         expect(sent, hasLength(1));
         final snap = sent.single;
         expect(snap.type, HubMessageType.sessionSnapshot);
-        expect(_envelopeUtf8Bytes(snap), lessThan(expectedSnapshotCeilingBytes));
+        expect(_envelopeUtf8Bytes(snap), lessThanOrEqualTo(kMaxWirePageBytes));
 
-        final snapEntries = (snap.payload['entries'] as List<Object?>)
-            .cast<Map<String, Object?>>();
-        expect(snapEntries, isNotEmpty);
-        final giant = snapEntries.last;
-        expect(giant['id'], 'tool-giant');
-        expect(giant['type'], 'tool_call');
-        expect(giant['index'], 1);
-        expect(giant['omitted'], isTrue);
+        final parsed = CatalogSessionSnapshot.fromJson(snap.payload);
+        expect(parsed.entries, hasLength(2));
+        final giant = parsed.entries.last as ToolCallCatalogEntry;
+        expect(giant.id, 'tool-giant');
+        expect(giant.seq, 1);
+        expect(giant.details.any((d) => d.kind == DetailKind.image), isTrue);
+        expect(giant.details.any((d) => d.kind == DetailKind.toolOutput), isTrue);
 
-        // Must decode cleanly on remote clients without throwing.
-        final remoteDecoded = HubRemoteTranscriptEntry.fromJson(giant);
-        expect(remoteDecoded.id, 'tool-giant');
-        expect(remoteDecoded.type, 'tool_call');
-        final mapped = HubSessionMapper.entryFromJson(giant);
-        expect(mapped.id, 'tool-giant');
-      },
-    );
-
-    test(
-      'backward pagination applies the same UTF-8 budget and always advances past single oversized entries until history completes',
-      () async {
-        final now = DateTime(2026, 12, 30, 0, 45);
-        final entries = <TranscriptEntry>[
-          UserPromptEntry(id: 'u-0', timestamp: now, text: 'oldest'),
-          // Single ~10 MiB entry at seq=1 that exceeds budget on its own.
-          _makeImageToolCall(
-            id: 'tool-giant-1',
-            timestamp: now.add(const Duration(seconds: 1)),
-            imageBytesEach: 5 * 1024 * 1024,
-          ),
-          // Two ~5 MiB entries at seq=2 and seq=3.
-          _makeImageToolCall(
-            id: 'tool-med-2',
-            timestamp: now.add(const Duration(seconds: 2)),
-            imageBytesEach: (2.5 * 1024 * 1024).round(),
-          ),
-          _makeImageToolCall(
-            id: 'tool-med-3',
-            timestamp: now.add(const Duration(seconds: 3)),
-            imageBytesEach: (2.5 * 1024 * 1024).round(),
-          ),
-          AssistantMessageEntry(
-            id: 'a-4',
-            timestamp: now.add(const Duration(seconds: 4)),
-            text: 'newest',
-            isStreaming: false,
-          ),
-        ];
-        db.saveSession(
-          SessionSnapshot(
-            id: 'sess-page-walk',
-            agentProfileId: 'agy',
-            workspacePath: tmpDir.path,
-            title: 'Pagination Walk',
-            status: SessionStatus.idle,
-            entries: entries,
-            createdAt: now,
-            updatedAt: now.add(const Duration(seconds: 10)),
-          ),
-        );
-        sessionManager.restoreFromDatabase(lazyLoadEntries: true);
-
-        // Step 1: initial subscribe
-        await handler.handleSessionSubscribe(
+        // On-demand detail fetch stays strictly <= 256 KiB per page.
+        sent.clear();
+        await handler.handleSessionEntryDetailGet(
           HubEnvelope(
-            id: 'sub-walk',
-            type: HubMessageType.sessionSubscribe,
+            id: 'det-giant',
+            type: HubMessageType.sessionEntryDetailGet,
             payload: const <String, Object?>{
-              'sessionId': 'sess-page-walk',
-              'tailLimit': 50,
+              'nodeId': 'node-local',
+              'sessionId': 'sess-single-giant',
+              'target': <String, Object?>{
+                'kind': 'entry',
+                'entryId': 'tool-giant',
+                'traceEntryId': null,
+              },
+              'cursor': null,
             },
           ),
         );
         expect(sent, hasLength(1));
-        final firstSnap = sent.single;
+        expect(sent.single.type, HubMessageType.sessionEntryDetailResult);
         expect(
-          _envelopeUtf8Bytes(firstSnap),
-          lessThan(expectedSnapshotCeilingBytes),
+          _envelopeUtf8Bytes(sent.single),
+          lessThanOrEqualTo(kMaxWirePageBytes),
         );
-
-        final collectedIds = <String>[];
-        final collectedSeqs = <int>[];
-        void recordEntries(List<Object?> raw) {
-          final list = raw.cast<Map<String, Object?>>();
-          collectedIds.insertAll(
-            0,
-            list.map((e) => e['id'] as String),
-          );
-          collectedSeqs.insertAll(
-            0,
-            list.map((e) => e['index'] as int),
-          );
-        }
-
-        recordEntries(firstSnap.payload['entries'] as List<Object?>);
-        var hasMore = firstSnap.payload['hasMoreBefore'] == true;
-        var cursor = firstSnap.payload['oldestSeq'] as int;
-        var pages = 0;
-
-        while (hasMore) {
-          pages++;
-          expect(pages, lessThanOrEqualTo(10), reason: 'pagination must not loop');
-          sent.clear();
-          await handler.handleSessionEntriesPage(
-            HubEnvelope(
-              id: 'page-$pages',
-              type: HubMessageType.sessionEntriesPage,
-              payload: <String, Object?>{
-                'sessionId': 'sess-page-walk',
-                'beforeSeq': cursor,
-                'limit': 50,
-              },
-            ),
-          );
-          expect(sent, hasLength(1));
-          final pageAck = sent.single;
-          expect(pageAck.type, HubMessageType.ack);
-          expect(
-            _envelopeUtf8Bytes(pageAck),
-            lessThan(expectedSnapshotCeilingBytes),
-          );
-          final nextEntries = pageAck.payload['entries'] as List<Object?>;
-          expect(nextEntries, isNotEmpty);
-          final nextOldest = pageAck.payload['oldestSeq'] as int;
-          expect(
-            nextOldest,
-            lessThan(cursor),
-            reason: 'each page must strictly advance past oversized entries',
-          );
-          recordEntries(nextEntries);
-          cursor = nextOldest;
-          hasMore = pageAck.payload['hasMoreBefore'] == true;
-        }
-
-        expect(
-          collectedIds,
-          equals(['u-0', 'tool-giant-1', 'tool-med-2', 'tool-med-3', 'a-4']),
-        );
-        expect(collectedSeqs, equals([0, 1, 2, 3, 4]));
       },
     );
 
     test(
-      'counts multi-byte Chinese text by UTF-8 byte length rather than UTF-16 code units',
+      'backward pagination splits multi-byte Chinese prose strictly under 256 KiB UTF-8 and reassembles losslessly',
       () async {
         final now = DateTime(2026, 12, 30, 0, 50);
-        // Each Chinese character is 1 UTF-16 code unit but 3 UTF-8 bytes.
-        // 3 entries x 1,300,000 Chinese chars = 3.9M UTF-16 chars, but ~11.7 MiB in UTF-8!
-        final cjkBlock = '汉' * 1300000;
+        // Each Chinese character is 3 UTF-8 bytes: 120,000 chars ~= 360 KiB (> 256 KiB).
+        final cjkBlock = '汉' * 120000;
         final entries = <TranscriptEntry>[
-          AssistantMessageEntry(
-            id: 'cjk-0',
-            timestamp: now,
-            text: cjkBlock,
-            isStreaming: false,
-          ),
+          UserPromptEntry(id: 'u-0', timestamp: now, text: 'start'),
           AssistantMessageEntry(
             id: 'cjk-1',
             timestamp: now.add(const Duration(seconds: 1)),
@@ -449,28 +334,86 @@ void main() {
         );
 
         expect(sent, hasLength(1));
-        final snap = sent.single;
-        final utf8Bytes = _envelopeUtf8Bytes(snap);
-        expect(utf8Bytes, lessThan(9 * 1024 * 1024));
-        expect(snap.payload['hasMoreBefore'], isTrue);
-        expect(snap.payload['totalEntryCount'], 3);
-        final snapEntries = (snap.payload['entries'] as List<Object?>)
-            .cast<Map<String, Object?>>();
-        expect(snapEntries.length, lessThan(3));
-        expect(snapEntries.last['id'], 'cjk-2');
+        final snapEnv = sent.single;
+        expect(
+          _envelopeUtf8Bytes(snapEnv),
+          lessThanOrEqualTo(kMaxWirePageBytes),
+        );
+        final snap = CatalogSessionSnapshot.fromJson(snapEnv.payload);
+        expect(snap.hasMoreBefore, isTrue);
+        expect(snap.totalEntryCount, 3);
+        expect(snap.nextBeforeCursor, isNotNull);
+
+        final reassemblers = <String, TextSliceReassembler>{};
+        void ingest(List<CatalogEntry> list) {
+          for (final e in list) {
+            if (e is AssistantMessageCatalogEntry) {
+              reassemblers
+                  .putIfAbsent(e.id, TextSliceReassembler.new)
+                  .addSlice(e.text, e.textSlice);
+            } else if (e is UserPromptCatalogEntry) {
+              reassemblers
+                  .putIfAbsent(e.id, TextSliceReassembler.new)
+                  .addSlice(e.text, e.textSlice);
+            }
+          }
+        }
+
+        ingest(snap.entries);
+        var hasMore = snap.hasMoreBefore;
+        var cursor = snap.nextBeforeCursor;
+        var pages = 0;
+
+        while (hasMore) {
+          pages++;
+          expect(pages, lessThanOrEqualTo(20), reason: 'pagination must finish');
+          expect(cursor, isNotNull);
+          sent.clear();
+          await handler.handleSessionEntriesPage(
+            HubEnvelope(
+              id: 'page-cjk-$pages',
+              type: HubMessageType.sessionEntriesPage,
+              payload: <String, Object?>{
+                'nodeId': 'node-local',
+                'sessionId': 'sess-cjk-utf8',
+                'beforeCursor': cursor!.toJson(),
+                'maxEntries': 50,
+              },
+            ),
+          );
+          expect(sent, hasLength(1));
+          final pageEnv = sent.single;
+          expect(pageEnv.type, HubMessageType.sessionEntriesPageResult);
+          expect(
+            _envelopeUtf8Bytes(pageEnv),
+            lessThanOrEqualTo(kMaxWirePageBytes),
+          );
+          final pageRes = SessionEntriesPageResult.fromJson(pageEnv.payload);
+          ingest(pageRes.entries);
+          hasMore = pageRes.hasMoreBefore;
+          cursor = pageRes.nextBeforeCursor;
+        }
+
+        expect(reassemblers['u-0']?.buildText(), 'start');
+        expect(reassemblers['cjk-1']?.isComplete, isTrue);
+        expect(reassemblers['cjk-1']?.buildText(), cjkBlock);
+        expect(reassemblers['cjk-2']?.isComplete, isTrue);
+        expect(reassemblers['cjk-2']?.buildText(), cjkBlock);
       },
     );
 
     test(
-      'triggerSessionResync emits a budgeted uncorrelated session.snapshot and warm in-memory pagination advances cleanly',
+      'triggerSessionResync emits a <= 256 KiB uncorrelated catalog snapshot and warm in-memory pagination advances cleanly',
       () async {
         final now = DateTime(2026, 12, 30, 0, 55);
+        final hugeProse = 'X' * 300000;
         final entries = <TranscriptEntry>[
           UserPromptEntry(id: 'w-0', timestamp: now, text: 'first'),
-          _makeImageToolCall(
+          AssistantMessageEntry(
             id: 'w-giant-1',
             timestamp: now.add(const Duration(seconds: 1)),
-            imageBytesEach: (8.5 * 1024 * 1024).round(),
+            text: hugeProse,
+            isStreaming: false,
           ),
           AssistantMessageEntry(
             id: 'w-2',
@@ -496,42 +439,57 @@ void main() {
 
         handler.triggerSessionResync('sess-warm-resync');
         expect(sent, hasLength(1));
-        final resyncSnap = sent.single;
-        expect(resyncSnap.type, HubMessageType.sessionSnapshot);
-        expect(resyncSnap.correlationId, isNull);
+        final resyncSnapEnv = sent.single;
+        expect(resyncSnapEnv.type, HubMessageType.sessionSnapshot);
+        expect(resyncSnapEnv.correlationId, isNull);
         expect(
-          _envelopeUtf8Bytes(resyncSnap),
-          lessThan(expectedSnapshotCeilingBytes),
+          _envelopeUtf8Bytes(resyncSnapEnv),
+          lessThanOrEqualTo(kMaxWirePageBytes),
         );
-        expect(resyncSnap.payload['hasMoreBefore'], isTrue);
-        expect(resyncSnap.payload['oldestSeq'], 2);
+        final resyncSnap = CatalogSessionSnapshot.fromJson(
+          resyncSnapEnv.payload,
+        );
+        expect(resyncSnap.hasMoreBefore, isTrue);
+        expect(resyncSnap.nextBeforeCursor, isNotNull);
 
-        // Page backward on warm in-memory entries past the 17 MiB entry at seq=1.
-        sent.clear();
-        await handler.handleSessionEntriesPage(
-          HubEnvelope(
-            id: 'warm-page-1',
-            type: HubMessageType.sessionEntriesPage,
-            payload: const <String, Object?>{
-              'sessionId': 'sess-warm-resync',
-              'beforeSeq': 2,
-              'limit': 50,
-            },
-          ),
-        );
-        expect(sent, hasLength(1));
-        final pageAck = sent.single;
-        expect(pageAck.type, HubMessageType.ack);
-        expect(
-          _envelopeUtf8Bytes(pageAck),
-          lessThan(expectedSnapshotCeilingBytes),
-        );
-        expect(pageAck.payload['hasMoreBefore'], isFalse);
-        expect(pageAck.payload['oldestSeq'], 0);
-        final pageEntries = (pageAck.payload['entries'] as List<Object?>)
-            .cast<Map<String, Object?>>();
-        expect(pageEntries.map((e) => e['id']).toList(), equals(['w-0', 'w-giant-1']));
-        expect(pageEntries[1]['omitted'], isTrue);
+        // Page backward on warm in-memory entries until history completes.
+        var cursor = resyncSnap.nextBeforeCursor;
+        var hasMore = resyncSnap.hasMoreBefore;
+        final seenIds = <String>{
+          for (final e in resyncSnap.entries) e.id,
+        };
+        var pages = 0;
+        while (hasMore) {
+          pages++;
+          expect(pages, lessThanOrEqualTo(10));
+          sent.clear();
+          await handler.handleSessionEntriesPage(
+            HubEnvelope(
+              id: 'warm-page-$pages',
+              type: HubMessageType.sessionEntriesPage,
+              payload: <String, Object?>{
+                'nodeId': 'node-local',
+                'sessionId': 'sess-warm-resync',
+                'beforeCursor': cursor!.toJson(),
+                'maxEntries': 50,
+              },
+            ),
+          );
+          expect(sent, hasLength(1));
+          final pageEnv = sent.single;
+          expect(pageEnv.type, HubMessageType.sessionEntriesPageResult);
+          expect(
+            _envelopeUtf8Bytes(pageEnv),
+            lessThanOrEqualTo(kMaxWirePageBytes),
+          );
+          final pageRes = SessionEntriesPageResult.fromJson(pageEnv.payload);
+          for (final e in pageRes.entries) {
+            seenIds.add(e.id);
+          }
+          cursor = pageRes.nextBeforeCursor;
+          hasMore = pageRes.hasMoreBefore;
+        }
+        expect(seenIds, containsAll(<String>['w-0', 'w-giant-1', 'w-2']));
       },
     );
   });

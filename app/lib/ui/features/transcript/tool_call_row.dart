@@ -14,6 +14,7 @@ import '../../design/web_chip_brand_icons.dart';
 import '../../design/web_chip_presets.dart';
 import '../review/diff_view.dart';
 import 'web_chip_interactive_card.dart';
+import 'widgets/remote_catalog_detail_widgets.dart';
 
 /// Collapsible one-line tool summary row that expands into a calm, border-diet
 /// thread-rail view (unified terminal surface, borderless inline diffs with
@@ -29,6 +30,7 @@ final class ToolCallRow extends StatefulWidget {
     this.onPreviewFile,
     this.onOpenTurnGraph,
     this.onOpenSessionPortal,
+    this.remoteCatalog,
   });
 
   final ToolCallEntry entry;
@@ -40,6 +42,7 @@ final class ToolCallRow extends StatefulWidget {
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenTurnGraph;
   final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
+  final RemoteCatalogEntryBinding? remoteCatalog;
 
   @override
   State<ToolCallRow> createState() => _ToolCallRowState();
@@ -84,10 +87,13 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     final l10n = context.l10n;
     final isDark = context.isDark;
     final entry = widget.entry;
+    final remoteMeta = widget.remoteCatalog?.meta;
     final branchDetails = _BranchToolCallDetails.extract(entry);
     final polyglotPresentation = PolyglotToolPresenter.present(
       title: entry.title,
       kind: entry.kind,
+      toolName: remoteMeta?.toolName,
+      portal: remoteMeta?.portal,
       rawInput: entry.rawInput,
       rawOutput: entry.rawOutput,
       outputText: entry.outputText,
@@ -119,7 +125,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
         branchDetails?.badgeLabel(l10n) ??
         scheduleDetails?.badgeLabel(l10n) ??
         _kindLabel(entry, l10n);
-    final (added, removed) = entry.diffDelta;
+    final (added, removed) = entry.diffs.isNotEmpty
+        ? entry.diffDelta
+        : (remoteMeta?.catalogDiffDelta ?? (0, 0));
     final searchDetails =
         branchDetails == null && scheduleDetails == null && !usePolyglotBadge
         ? _SearchCallDetails.extract(entry, l10n)
@@ -133,7 +141,11 @@ final class _ToolCallRowState extends State<ToolCallRow> {
         polyglotPresentation != null ||
         searchDetails != null ||
         scheduleDetails != null ||
-        entry.rawInput != null;
+        entry.rawInput != null ||
+        (remoteMeta?.hasAnyDetails ?? false) ||
+        (remoteMeta?.isDetailLoading ?? false) ||
+        remoteMeta?.detailError != null ||
+        (remoteMeta?.isDetailIncomplete ?? false);
     final primaryFilePath = entry.diffs.isNotEmpty
         ? entry.diffs.first.path
         : (entry.locations.isNotEmpty ? entry.locations.first.path : null);
@@ -769,6 +781,8 @@ final class _ToolCallRowState extends State<ToolCallRow> {
         ),
       );
     }
+
+    appendRemoteCatalogToolBlocks(blocks, widget.remoteCatalog);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

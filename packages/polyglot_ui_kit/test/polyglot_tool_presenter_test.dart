@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 Widget _wrap({
@@ -797,6 +798,53 @@ void main() {
         expect(opened?.sessionId, 'sess_example0001_very_long_identifier_9999');
         expect(opened?.nodeId, 'node-remote-workstation-alpha-001');
         expect(opened?.nodeLabel, 'Workstation Alpha');
+      },
+    );
+
+    test(
+      'presents catalog SessionPortalMeta and toolName without rawInput or rawOutput',
+      () {
+        final created = PolyglotToolPresenter.present(
+          title: 'call_mcp_tool',
+          toolName: 'polyglot_create_session',
+          portal: const SessionPortalMeta(
+            action: SessionPortalAction.createSession,
+            outcome: SessionPortalOutcome.dispatched,
+            targetSessionId: 'sess-portal-1',
+            targetNodeId: 'node-alpha',
+            targetNodeName: 'Alpha Node',
+            targetTitle: 'Catalog Task',
+          ),
+        )!;
+        expect(created.hasNavigablePortal, isTrue);
+        expect(created.title, 'Created session');
+        expect(created.summary, 'Catalog Task · @Alpha Node');
+        expect(created.portalTarget?.sessionId, 'sess-portal-1');
+        expect(created.portalTarget?.nodeId, 'node-alpha');
+        expect(
+          created.metadataChips,
+          containsAll(<String>['dispatched', '@Alpha Node']),
+        );
+
+        final denied = PolyglotToolPresenter.present(
+          title: 'call_mcp_tool',
+          portal: const SessionPortalMeta(
+            action: SessionPortalAction.sendToSession,
+            outcome: SessionPortalOutcome.denied,
+            targetSessionId: 'sess-portal-2',
+            targetTitle: 'Protected Session',
+          ),
+        )!;
+        expect(denied.isError, isTrue);
+        expect(denied.hasNavigablePortal, isFalse);
+        expect(denied.title, 'Send to session · Denied');
+
+        final uiCtrl = PolyglotToolPresenter.present(
+          title: 'call_mcp_tool',
+          toolName: 'polyglot_set_ui_mode',
+        )!;
+        expect(uiCtrl.category, PolyglotToolCategory.uiControl);
+        expect(uiCtrl.title, 'UI Mode');
       },
     );
   });

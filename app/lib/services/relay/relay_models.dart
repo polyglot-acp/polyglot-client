@@ -5,10 +5,7 @@ import '../shell_assistant_service.dart';
 import '../skills_registry.dart';
 
 export 'package:polyglot_core/polyglot_core.dart'
-    show
-        HubRelayConnectionState,
-        RemoteSessionEntriesPage,
-        RemoteSessionMirror;
+    show HubRelayConnectionState, RemoteSessionMirror;
 
 /// Cached lightweight skills & slash commands fetched on-demand from a peer
 /// remote Node via `node.skills.list` (metadata only; skill files never leave

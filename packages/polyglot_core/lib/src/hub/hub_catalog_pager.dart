@@ -572,16 +572,23 @@ final class CatalogProjectionState {
 
   /// Builds a strict `<= 256 KiB` outer-envelope [CatalogSessionSnapshot] from
   /// a raw host snapshot map (`ADR 0007 §4.3, §4.4`).
+  ///
+  /// When serving a cold-restored session from a bounded tail window rather
+  /// than all entries, pass [windowBaseSeq] and [totalEntryCountOverride] so
+  /// sequence numbers, `totalEntryCount`, `hasMoreBefore`, and
+  /// `nextBeforeCursor` stay exact without loading the full session.
   CatalogSessionSnapshot buildCatalogSnapshot({
     required Map<String, Object?> rawSnapshot,
     required HubEnvelopeShell shell,
     required int wireSeq,
     List<String>? pendingApprovalIds,
+    int windowBaseSeq = 0,
+    int? totalEntryCountOverride,
   }) {
     final header = _asMap(rawSnapshot['header']);
     final sessionId = _str(header['id']);
     final rawEntries = _asMapList(rawSnapshot['entries']);
-    final total = rawEntries.length;
+    final total = totalEntryCountOverride ?? (windowBaseSeq + rawEntries.length);
     final touchedFiles = aggregateTouchedFilesFromRawEntries(rawEntries);
 
     final effectivePendingIds =
@@ -667,7 +674,7 @@ final class CatalogProjectionState {
     final packed = _packCatalogEntriesReverseWindow(
       sessionId: sessionId,
       totalEntryCount: total,
-      windowBaseSeq: 0,
+      windowBaseSeq: windowBaseSeq,
       windowEntries: rawEntries,
       beforeCursor: null,
       maxEntries: kDefaultCatalogPageMaxEntries,

@@ -374,7 +374,10 @@ final class TestHubServer {
           HubMessageType.nodeSkillsList ||
           HubMessageType.nodeFileRead ||
           HubMessageType.nodeFileWrite ||
-          HubMessageType.nodeMcpCall:
+          HubMessageType.nodeMcpCall ||
+          HubMessageType.sessionEntriesPage ||
+          HubMessageType.sessionEntryDetailGet ||
+          HubMessageType.sessionDiffsRead:
         if (type == HubMessageType.sessionCompact) {
           sessionCompactPayloads.add(Map<String, Object?>.of(payload));
         }
@@ -386,7 +389,11 @@ final class TestHubServer {
         }
         final fwd = Map<String, Object?>.of(env)..['correlationId'] = reqId;
         _safeSend(_socketsByDeviceId[targetNodeId], jsonEncode(fwd));
-      case HubMessageType.ack || HubMessageType.error:
+      case HubMessageType.ack ||
+          HubMessageType.error ||
+          HubMessageType.sessionEntriesPageResult ||
+          HubMessageType.sessionEntryDetailResult ||
+          HubMessageType.sessionDiffsResult:
         final corr = env['correlationId'] as String?;
         if (corr != null) {
           final waiterDeviceId = _pendingRpcWaiters.remove(corr);
@@ -414,11 +421,19 @@ final class TestHubServer {
 
   Future<void> _handleFileRawGet(HttpRequest req, String nodeId) async {
     final path = req.uri.queryParameters['path']?.trim() ?? '';
-    if (path.isEmpty) {
+    final sessionId = req.uri.queryParameters['sessionId']?.trim() ?? '';
+    final entryId = req.uri.queryParameters['entryId']?.trim() ?? '';
+    final assetId = req.uri.queryParameters['assetId']?.trim() ?? '';
+    final traceEntryId = req.uri.queryParameters['traceEntryId']?.trim();
+    final hasPathMode = path.isNotEmpty;
+    final hasAssetMode =
+        sessionId.isNotEmpty && entryId.isNotEmpty && assetId.isNotEmpty;
+    if (hasPathMode == hasAssetMode) {
       _writeJson(req.response, HttpStatus.badRequest, const <String, Object?>{
         'ok': false,
         'code': 'invalid_payload',
-        'error': 'path query parameter is required',
+        'error':
+            'Provide either path OR (sessionId, entryId, assetId) query parameters',
       });
       return;
     }
@@ -446,6 +461,22 @@ final class TestHubServer {
     final ifNoneMatch = req.headers
         .value(HttpHeaders.ifNoneMatchHeader)
         ?.trim();
+    final Map<String, Object?> source = hasPathMode
+        ? <String, Object?>{
+            'kind': 'path',
+            'path': path,
+            if (wsPath != null && wsPath.isNotEmpty) 'workspacePath': wsPath,
+          }
+        : <String, Object?>{
+            'kind': 'entry_asset',
+            'sessionId': sessionId,
+            'entryId': entryId,
+            'traceEntryId':
+                (traceEntryId != null && traceEntryId.isNotEmpty)
+                ? traceEntryId
+                : null,
+            'assetId': assetId,
+          };
 
     _safeSend(
       nodeSocket,
@@ -456,8 +487,7 @@ final class TestHubServer {
           payload: <String, Object?>{
             'nodeId': nodeId,
             'streamId': streamId,
-            'path': path,
-            if (wsPath != null && wsPath.isNotEmpty) 'workspacePath': wsPath,
+            'source': source,
             if (maxWidth != null && maxWidth > 0) 'maxWidth': maxWidth,
             if (ifNoneMatch != null && ifNoneMatch.isNotEmpty)
               'ifNoneMatch': ifNoneMatch,

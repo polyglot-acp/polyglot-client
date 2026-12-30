@@ -9,9 +9,13 @@ import '../../agents/composer_attachment.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/hub_sync.dart';
 import '../../session/agent_state_event.dart';
+import '../../session/hub_catalog_mapper.dart';
 import '../../session/hub_session_mapper.dart';
+import '../../session/remote_catalog_state.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
+import 'relay_mirror_detail_manager.dart';
+import 'relay_mirror_helpers.dart';
 import 'relay_models.dart';
 
 /// Client-side state store for mirrored remote sessions and their native
@@ -35,9 +39,13 @@ final class RelayMirrorStore {
     this.onControlQueue,
     required this.onRunShellCommand,
     this.onFetchEntriesPage,
+    this.onFetchEntryDetail,
+    this.onFetchSessionDiffs,
+    this.onFetchEntryAssetBytes,
     required this.onResubscribe,
     required this.onChanged,
     this.onHeaderUpdated,
+    this.onLog,
     this.getLocalNodeId,
     this.getLocalDeviceName,
     this.onResetMainline,
@@ -53,7 +61,20 @@ final class RelayMirrorStore {
     this.onCancelBranch,
     this.onUpdateBranch,
     this.onRestoreBranch,
-  });
+  }) {
+    _detailManager = RelayMirrorDetailManager(
+      isConnected: isConnected,
+      getSnapshot: (k) => _mappedSnapshots[k],
+      setSnapshot: (k, next) {
+        _mappedSnapshots[k] = next;
+        _syncMirrorController(k);
+        onChanged();
+      },
+      onFetchEntryDetail: onFetchEntryDetail,
+      onFetchSessionDiffs: onFetchSessionDiffs,
+      onFetchEntryAssetBytes: onFetchEntryAssetBytes,
+    );
+  }
 
   final AgentRegistry agentRegistry;
   final bool Function() isConnected;
@@ -123,13 +144,16 @@ final class RelayMirrorStore {
     String? workspacePath,
   })
   onRunShellCommand;
-  final Future<RemoteSessionEntriesPage> Function({
+  final Future<SessionEntriesPageResult> Function({
     required String nodeId,
     required String sessionId,
-    int? beforeSeq,
-    int limit,
+    CatalogPageCursor? beforeCursor,
+    int? maxEntries,
   })?
   onFetchEntriesPage;
+  final EntryDetailFetcher? onFetchEntryDetail;
+  final SessionDiffsFetcher? onFetchSessionDiffs;
+  final EntryAssetBytesFetcher? onFetchEntryAssetBytes;
   final void Function(
     String nodeId,
     String sessionId, {
@@ -138,6 +162,7 @@ final class RelayMirrorStore {
   onResubscribe;
   final VoidCallback onChanged;
   final void Function(String nodeId, HubRemoteSession header)? onHeaderUpdated;
+  final void Function(String message)? onLog;
   final String? Function()? getLocalNodeId;
   final String? Function()? getLocalDeviceName;
   final Future<MainlineResetOutcome?> Function({
@@ -263,12 +288,18 @@ final class RelayMirrorStore {
   })?
   onRestoreBranch;
 
+  late final RelayMirrorDetailManager _detailManager;
   final Map<String, RemoteSessionMirror> _remoteMirrors =
       <String, RemoteSessionMirror>{};
   final Map<String, SessionSnapshot> _mappedSnapshots =
       <String, SessionSnapshot>{};
   final Map<String, SessionSyncTracker> _syncTrackers =
       <String, SessionSyncTracker>{};
+  final Map<String, Map<String, TextSliceReassembler>> _proseReassemblers =
+      <String, Map<String, TextSliceReassembler>>{};
+  final Map<String, Map<String, PaginatedApprovalRequestedEvent>>
+  _pendingApprovalEvents =
+      <String, Map<String, PaginatedApprovalRequestedEvent>>{};
   final Map<String, SessionController> _mirrorControllers =
       <String, SessionController>{};
   final AgentStateEventBus _remoteEventBus = AgentStateEventBus();
@@ -304,9 +335,11 @@ final class RelayMirrorStore {
           header: findKnownSessionHeader(nodeId, sessionId),
         );
     final profile = _resolveRemoteProfile(mirror.header);
-    final snapshot = _buildRemoteSessionSnapshot(
+    final snapshot = buildSyncedMirrorSnapshot(
       mirror: mirror,
       profile: profile,
+      mapped: _mappedSnapshots[key],
+      isConnected: isConnected(),
     );
     final controller = SessionController.remote(
       snapshot: snapshot,
@@ -430,7 +463,7 @@ final class RelayMirrorStore {
                     // switching remote providers (#7).
                     final nextOpts = remoteAgent != null &&
                             remoteAgent.configOptions.isNotEmpty
-                        ? _toNativeConfigOptions(remoteAgent.configOptions)
+                        ? toNativeRemoteConfigOptions(remoteAgent.configOptions)
                         : const <ConfigOption>[];
                     _mappedSnapshots[key] = mapped.copyWith(
                       agentProfileId: updated.agentId,
@@ -482,6 +515,54 @@ final class RelayMirrorStore {
         onLoadOlderEntries: onFetchEntriesPage == null
             ? null
             : () => loadOlderEntries(nodeId, sessionId),
+        onRequestEntryDetail: onFetchEntryDetail == null
+            ? null
+            : (entryId, {traceEntryId, forceRetry = false}) =>
+                _detailManager.requestEntryDetail(
+                  sessionKey: key,
+                  nodeId: nodeId,
+                  sessionId: sessionId,
+                  entryId: entryId,
+                  traceEntryId: traceEntryId,
+                  forceRetry: forceRetry,
+                ),
+        onCollapseEntryDetail: (entryId, {traceEntryId}) =>
+            _detailManager.collapseEntryDetail(
+              sessionKey: key,
+              entryId: entryId,
+              traceEntryId: traceEntryId,
+            ),
+        onLoadMoreApprovalDetail: onFetchEntryDetail == null
+            ? null
+            : (approvalId) => _detailManager.loadMoreApprovalDetail(
+                sessionKey: key,
+                nodeId: nodeId,
+                sessionId: sessionId,
+                approvalId: approvalId,
+              ),
+        onLoadSessionDiffs: onFetchSessionDiffs == null
+            ? null
+            : ({includeContent = true}) => _detailManager.loadSessionDiffs(
+                sessionKey: key,
+                nodeId: nodeId,
+                sessionId: sessionId,
+                includeContent: includeContent,
+              ),
+        onFetchEntryAssetBytes: onFetchEntryAssetBytes == null
+            ? null
+            : ({
+                required entryId,
+                required assetId,
+                traceEntryId,
+                maxWidth,
+              }) => _detailManager.fetchEntryAssetBytes(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                entryId: entryId,
+                assetId: assetId,
+                traceEntryId: traceEntryId,
+                maxWidth: maxWidth,
+              ),
         onReconnect: ({bool manualRetry = false}) {
           if (isConnected()) {
             onResubscribe(
@@ -725,15 +806,41 @@ final class RelayMirrorStore {
   }
 
   /// Marks every currently tracked mirror for `fromSeq` catch-up after an
-  /// unexpected transport drop so subsequent re-subscriptions stay contiguous.
+  /// unexpected transport drop so subsequent re-subscriptions stay contiguous,
+  /// and stops all running detail pulls (`ADR 0007 §4.5`: reconnect never
+  /// auto-resumes detail pulls).
   void beginReconnectResyncAll() {
+    _detailManager.stopAllOnDisconnect();
     for (final tracker in _syncTrackers.values) {
       tracker.beginReconnectResync();
     }
   }
 
+  /// Records a single-flight `session.subscribe` deadline/error without
+  /// triggering automatic retries (`ADR 0007 §4.3`).
+  void handleSubscribeFailure(String nodeId, String sessionId, String error) {
+    final key = mirrorKey(nodeId, sessionId);
+    final existing = _remoteMirrors[key];
+    if (existing != null) {
+      _remoteMirrors[key] = existing.copyWith(subscribeError: error);
+    }
+    final mapped = _mappedSnapshots[key];
+    if (mapped != null) {
+      final overlay =
+          mapped.remoteCatalog ?? const RemoteSessionCatalogOverlay();
+      _mappedSnapshots[key] = mapped.copyWith(
+        remoteCatalog: overlay.copyWith(subscribeError: error),
+      );
+    }
+    _syncMirrorController(key);
+    onChanged();
+  }
+
   void removeMirror(String nodeId, String sessionId) {
     final key = mirrorKey(nodeId, sessionId);
+    _detailManager.clearSession(key);
+    _proseReassemblers.remove(key);
+    _pendingApprovalEvents.remove(key);
     _remoteMirrors.remove(key);
     _mappedSnapshots.remove(key);
     _syncTrackers.remove(key);
@@ -742,6 +849,9 @@ final class RelayMirrorStore {
   }
 
   void clearMirrors() {
+    _detailManager.clearAll();
+    _proseReassemblers.clear();
+    _pendingApprovalEvents.clear();
     _remoteMirrors.clear();
     _mappedSnapshots.clear();
     _syncTrackers.clear();
@@ -784,11 +894,19 @@ final class RelayMirrorStore {
   }
 
   void handleSessionSnapshot(HubEnvelope env) {
-    final headerRaw = env.payload['header'];
-    final headerMap = headerRaw is Map
-        ? headerRaw.map((k, v) => MapEntry(k.toString(), v))
-        : const <String, Object?>{};
-    final nodeId = env.nodeId ?? (headerMap['nodeId'] as String?) ?? '';
+    late final CatalogSessionSnapshot snap;
+    try {
+      snap = CatalogSessionSnapshot.fromJson(env.payload);
+    } on FormatException catch (err) {
+      onLog?.call('Rejected invalid session.snapshot payload: ${err.message}');
+      return;
+    }
+
+    final headerMap = snap.header;
+    final nodeId =
+        (env.nodeId != null && env.nodeId!.isNotEmpty)
+            ? env.nodeId!
+            : ((headerMap['nodeId'] as String?) ?? '');
     final sessionId =
         (headerMap['id'] as String?) ??
         (env.payload['sessionId'] as String?) ??
@@ -800,97 +918,39 @@ final class RelayMirrorStore {
     var header = headerMap.isNotEmpty
         ? HubRemoteSession.fromJson(headerMap, fallbackNodeId: nodeId)
         : existing?.header;
-    final rawEntries = env.payload['entries'];
-    final entries = rawEntries is List
-        ? rawEntries
-              .whereType<Map<Object?, Object?>>()
-              .map(
-                (m) => HubRemoteTranscriptEntry.fromJson(
-                  m.map((k, v) => MapEntry(k.toString(), v)),
-                ),
-              )
-              .toList(growable: false)
-        : const <HubRemoteTranscriptEntry>[];
+    final entries = snap.entries
+        .map(catalogEntryToMirrorSummary)
+        .toList(growable: false);
     final providerChanged =
         header != null &&
         existing?.header != null &&
         header.agentId.isNotEmpty &&
         header.agentId != existing!.header!.agentId;
-    final rawConfigOptions = env.payload['configOptions'];
-    final configOptions = rawConfigOptions is List
-        ? rawConfigOptions
-              .whereType<Map<Object?, Object?>>()
-              .map(
-                (m) => HubRemoteConfigOption.fromJson(
-                  m.map((k, v) => MapEntry(k.toString(), v)),
-                ),
-              )
-              .toList(growable: false)
+    final configOptions = snap.configOptions
+        .map(HubRemoteConfigOption.fromJson)
+        .toList(growable: false);
+    final effectiveConfigOptions = configOptions.isNotEmpty
+        ? configOptions
         : (providerChanged
               ? const <HubRemoteConfigOption>[]
               : (existing?.configOptions ?? const <HubRemoteConfigOption>[]));
-    final seq = env.payload['seq'] is num
-        ? (env.payload['seq']! as num).toInt()
-        : (existing?.lastSeq ?? 0);
-    _trackerFor(key).applySnapshot(seq);
+    _trackerFor(key).applySnapshot(snap.seq);
 
-    final hasPendingApprovalsKey =
-        env.payload.containsKey('pendingApprovals') ||
-        env.payload.containsKey('pendingApproval');
-    List<HubRemoteApprovalRequest>? parsedPendingApprovals;
-    if (hasPendingApprovalsKey) {
-      final collected = <HubRemoteApprovalRequest>[];
-      final seenIds = <String>{};
-      void ingestRawApproval(Object? raw) {
-        if (raw is! Map) return;
-        final map = raw.map((k, v) => MapEntry(k.toString(), v));
-        final parsed = HubRemoteApprovalRequest.fromJson(
-          map,
-          fallbackNodeId: nodeId,
-        );
-        if (parsed.approvalId.isEmpty || !seenIds.add(parsed.approvalId)) {
-          return;
-        }
-        collected.add(
-          parsed.sessionId.isNotEmpty
-              ? parsed
-              : HubRemoteApprovalRequest(
-                  approvalId: parsed.approvalId,
-                  nodeId: parsed.nodeId.isNotEmpty ? parsed.nodeId : nodeId,
-                  sessionId: sessionId,
-                  kind: parsed.kind,
-                  receivedAt: parsed.receivedAt,
-                  permission: parsed.permission,
-                  question: parsed.question,
-                ),
-        );
-      }
-
-      ingestRawApproval(env.payload['pendingApproval']);
-      final rawPendingApprovals = env.payload['pendingApprovals'];
-      if (rawPendingApprovals is List) {
-        for (final item in rawPendingApprovals) {
-          ingestRawApproval(item);
-        }
-      }
-      parsedPendingApprovals = List<HubRemoteApprovalRequest>.unmodifiable(
-        collected,
-      );
+    final pendingIdSet = snap.pendingApprovalIds.toSet();
+    final retainedApprovals = (existing?.pendingApprovals ??
+            const <HubRemoteApprovalRequest>[])
+        .where((a) => pendingIdSet.contains(a.approvalId))
+        .toList(growable: false);
+    final pendingEvents = _pendingApprovalEvents[key];
+    if (pendingEvents != null) {
+      pendingEvents.removeWhere((id, _) => !pendingIdSet.contains(id));
     }
-
-    final hasMoreBefore = env.payload['hasMoreBefore'] == true;
-    final oldestSeq = env.payload['oldestSeq'] is num
-        ? (env.payload['oldestSeq']! as num).toInt()
-        : null;
-    final totalEntryCount = env.payload['totalEntryCount'] is num
-        ? (env.payload['totalEntryCount']! as num).toInt()
-        : entries.length;
 
     final resolvedHeader = header;
     if (resolvedHeader != null &&
         SessionSnapshot.isPlaceholderTitle(resolvedHeader.title)) {
-      for (final entry in entries) {
-        if (entry.type == 'user_prompt') {
+      for (final entry in snap.entries) {
+        if (entry is UserPromptCatalogEntry) {
           final fallback = SessionSnapshot.deriveFallbackTitle(entry.text);
           if (fallback != null) {
             header = resolvedHeader.copyWith(title: fallback);
@@ -905,39 +965,47 @@ final class RelayMirrorStore {
             .copyWith(
               header: header,
               entries: entries,
-              configOptions: configOptions,
-              pendingApprovals: parsedPendingApprovals,
-              lastSeq: seq,
+              configOptions: effectiveConfigOptions,
+              pendingApprovals: List<HubRemoteApprovalRequest>.unmodifiable(
+                retainedApprovals,
+              ),
+              lastSeq: snap.seq,
               isSubscribed: true,
-              hasMoreBefore: hasMoreBefore,
-              oldestSeq: oldestSeq,
-              clearOldestSeq: oldestSeq == null,
-              totalEntryCount: totalEntryCount,
+              hasMoreBefore: snap.hasMoreBefore,
+              nextBeforeCursor: snap.nextBeforeCursor,
+              clearNextBeforeCursor: snap.nextBeforeCursor == null,
+              totalEntryCount: snap.totalEntryCount,
               loadingMoreBefore: false,
               clearLoadMoreError: true,
+              clearSubscribeError: true,
             );
+
     final profile = _resolveRemoteProfile(header);
-    final baseSnapshot = _mappedSnapshots[key] ??
-        _emptySnapshotFor(sessionId: sessionId, header: header, profile: profile);
-    _mappedSnapshots[key] = HubSessionMapper.applySnapshot(
+    final baseSnapshot =
+        _mappedSnapshots[key] ??
+        _emptySnapshotFor(
+          sessionId: sessionId,
+          header: header,
+          profile: profile,
+        );
+    final reassemblers = _proseReassemblers.putIfAbsent(
+      key,
+      () => <String, TextSliceReassembler>{},
+    );
+    _mappedSnapshots[key] = HubCatalogMapper.applyCatalogSnapshot(
       baseSnapshot,
-      env.payload,
+      snap,
       profile: profile,
-    ).state.copyWith(
-      acpSessionId: isConnected() ? sessionId : null,
-      hasMoreBefore: hasMoreBefore,
-      oldestLoadedSeq: oldestSeq,
-      clearOldestLoadedSeq: oldestSeq == null,
-      totalEntryCount: totalEntryCount,
-      loadingMoreBefore: false,
-      clearLoadMoreError: true,
+      proseReassemblers: reassemblers,
+      isConnected: isConnected(),
     );
     _syncMirrorController(key);
     onChanged();
   }
 
-  /// Fetches the next older page of transcript entries for `(nodeId, sessionId)`
-  /// and prepends deduplicated entries without disrupting scroll position.
+  /// Fetches the next older catalog page for `(nodeId, sessionId)` via the
+  /// connection-wide single-flight scheduler (`ADR 0007 §4.3`), reassembling
+  /// sliced prose entries and flagging gaps/missing cursors cleanly.
   Future<void> loadOlderEntries(
     String nodeId,
     String sessionId, {
@@ -948,6 +1016,23 @@ final class RelayMirrorStore {
     final key = mirrorKey(nodeId, sessionId);
     final cur = _remoteMirrors[key];
     if (cur == null || !cur.hasMoreBefore || cur.loadingMoreBefore) return;
+    if (cur.nextBeforeCursor == null) {
+      const msg = 'Missing pagination cursor while more entries remain.';
+      _remoteMirrors[key] = cur.copyWith(
+        hasMoreBefore: false,
+        loadMoreError: msg,
+      );
+      final curMapped = _mappedSnapshots[key];
+      if (curMapped != null) {
+        _mappedSnapshots[key] = curMapped.copyWith(
+          hasMoreBefore: false,
+          loadMoreError: msg,
+        );
+      }
+      _syncMirrorController(key);
+      onChanged();
+      return;
+    }
 
     _remoteMirrors[key] = cur.copyWith(
       loadingMoreBefore: true,
@@ -967,8 +1052,8 @@ final class RelayMirrorStore {
       final page = await fetcher(
         nodeId: nodeId,
         sessionId: sessionId,
-        beforeSeq: cur.oldestSeq,
-        limit: limit,
+        beforeCursor: cur.nextBeforeCursor,
+        maxEntries: limit,
       );
       final latest = _remoteMirrors[key];
       if (latest == null) return;
@@ -979,52 +1064,50 @@ final class RelayMirrorStore {
       };
       final prependedWire = <HubRemoteTranscriptEntry>[
         for (final e in page.entries)
-          if (e.id.isEmpty || !existingIds.contains(e.id)) e,
+          if (e.id.isEmpty || !existingIds.contains(e.id))
+            catalogEntryToMirrorSummary(e),
       ];
       final mergedWire = List<HubRemoteTranscriptEntry>.unmodifiable([
         ...prependedWire,
         ...latest.entries,
       ]);
 
-      final nextTotal = page.totalEntryCount ?? latest.totalEntryCount;
+      final missingCursorFault =
+          page.hasMoreBefore && page.nextBeforeCursor == null;
       _remoteMirrors[key] = latest.copyWith(
         entries: mergedWire,
-        hasMoreBefore: page.hasMoreBefore,
-        oldestSeq: page.oldestSeq,
-        clearOldestSeq: page.oldestSeq == null,
-        totalEntryCount: nextTotal,
+        hasMoreBefore: missingCursorFault ? false : page.hasMoreBefore,
+        nextBeforeCursor: page.nextBeforeCursor,
+        clearNextBeforeCursor: page.nextBeforeCursor == null,
+        totalEntryCount: page.totalEntryCount,
         loadingMoreBefore: false,
-        clearLoadMoreError: true,
+        loadMoreError: missingCursorFault
+            ? 'Pagination terminated early: missing nextBeforeCursor.'
+            : null,
+        clearLoadMoreError: !missingCursorFault,
       );
 
       final mapped = _mappedSnapshots[key];
       if (mapped != null) {
-        final mappedIds = <String>{
-          for (final e in mapped.entries)
-            if (e.id.isNotEmpty) e.id,
-        };
         final fallbackAgent = latest.header?.agentId ?? mapped.agentProfileId;
-        final prependedNative = <TranscriptEntry>[
-          for (final raw in page.rawEntries)
-            if ((raw['id'] as String?)?.isNotEmpty != true ||
-                !mappedIds.contains(raw['id']))
-              HubSessionMapper.entryFromJson(
-                raw,
-                fallbackAgentId: fallbackAgent,
-              ),
-        ];
-        _mappedSnapshots[key] = mapped.copyWith(
-          entries: List<TranscriptEntry>.unmodifiable([
-            ...prependedNative,
-            ...mapped.entries,
-          ]),
-          hasMoreBefore: page.hasMoreBefore,
-          oldestLoadedSeq: page.oldestSeq,
-          clearOldestLoadedSeq: page.oldestSeq == null,
-          totalEntryCount: nextTotal,
-          loadingMoreBefore: false,
-          clearLoadMoreError: true,
+        final reassemblers = _proseReassemblers.putIfAbsent(
+          key,
+          () => <String, TextSliceReassembler>{},
         );
+        var nextMapped = HubCatalogMapper.applyEntriesPage(
+          mapped,
+          page,
+          proseReassemblers: reassemblers,
+          fallbackAgentId: fallbackAgent,
+        );
+        if (missingCursorFault) {
+          nextMapped = nextMapped.copyWith(
+            hasMoreBefore: false,
+            loadMoreError:
+                'Pagination terminated early: missing nextBeforeCursor.',
+          );
+        }
+        _mappedSnapshots[key] = nextMapped;
       }
       _syncMirrorController(key);
       onChanged();
@@ -1049,8 +1132,16 @@ final class RelayMirrorStore {
   }
 
   void handleSessionDelta(HubEnvelope env) {
-    final nodeId = (env.payload['nodeId'] as String?) ?? env.nodeId ?? '';
-    final sessionId = (env.payload['sessionId'] as String?) ?? '';
+    late final CatalogSessionDelta delta;
+    try {
+      delta = CatalogSessionDelta.fromJson(env.payload);
+    } on FormatException catch (err) {
+      onLog?.call('Rejected invalid session.delta payload: ${err.message}');
+      return;
+    }
+
+    final nodeId = (env.nodeId ?? '').trim();
+    final sessionId = delta.sessionId;
     if (nodeId.isEmpty || sessionId.isEmpty) return;
 
     final key = mirrorKey(nodeId, sessionId);
@@ -1062,194 +1153,160 @@ final class RelayMirrorStore {
           header: findKnownSessionHeader(nodeId, sessionId),
           isSubscribed: true,
         );
-    final rawSeq = env.payload['seq'];
-    final int seq;
-    if (rawSeq is num && rawSeq.toInt() > 0) {
-      final incomingSeq = rawSeq.toInt();
-      final tracker = _trackerFor(key, initialSeq: existing.lastSeq);
-      final decision = tracker.ingestDelta(incomingSeq);
-      switch (decision.kind) {
-        case DeltaIngestKind.ignoreDuplicate:
-        case DeltaIngestKind.awaitingResync:
-          return;
-        case DeltaIngestKind.requestResync:
-          if (isConnected()) {
-            onResubscribe(
-              nodeId,
-              sessionId,
-              trigger: HubSubscribeTrigger.auto,
-            );
-          }
-          return;
-        case DeltaIngestKind.apply:
-          seq = incomingSeq;
-      }
-    } else {
-      seq = existing.lastSeq;
-    }
-    final rawOps = env.payload['ops'];
-    if (rawOps is! List) return;
 
-    final entries = List<HubRemoteTranscriptEntry>.of(existing.entries);
-    var header = existing.header;
-
-    for (final rawOp in rawOps) {
-      if (rawOp is! Map) continue;
-      final op = rawOp.map((k, v) => MapEntry(k.toString(), v));
-      switch (op['op']) {
-        case 'entry_append':
-          final entryRaw = op['entry'];
-          if (entryRaw is Map) {
-            final parsed = HubRemoteTranscriptEntry.fromJson(
-              entryRaw.map((k, v) => MapEntry(k.toString(), v)),
-            );
-            final existingIdx = entries.indexWhere((e) => e.id == parsed.id);
-            if (existingIdx >= 0) {
-              entries[existingIdx] = parsed;
-            } else {
-              entries.add(parsed);
-            }
-            if (parsed.type == 'user_prompt' &&
-                header != null &&
-                SessionSnapshot.isPlaceholderTitle(header.title)) {
-              final fallback = SessionSnapshot.deriveFallbackTitle(parsed.text);
-              if (fallback != null) {
-                header = header.copyWith(
-                  title: fallback,
-                  entryCount: entries.length,
-                  updatedAt: DateTime.now().toUtc(),
-                );
-              }
-            }
-          }
-        case 'text_append':
-          final entryId = op['entryId'] as String?;
-          final delta = (op['delta'] as String?) ?? '';
-          final isStreaming = op['isStreaming'] as bool?;
-          if (entryId != null) {
-            final idx = entries.indexWhere((e) => e.id == entryId);
-            if (idx >= 0) {
-              entries[idx] = entries[idx].copyWith(
-                text: '${entries[idx].text}$delta',
-                isStreaming: isStreaming ?? entries[idx].isStreaming,
-              );
-            }
-          }
-        case 'entry_update':
-          final entryId = op['entryId'] as String?;
-          final entryRaw = op['entry'];
-          if (entryRaw is Map) {
-            final parsed = HubRemoteTranscriptEntry.fromJson(
-              entryRaw.map((k, v) => MapEntry(k.toString(), v)),
-            );
-            final targetId = entryId ?? parsed.id;
-            final idx = entries.indexWhere((e) => e.id == targetId);
-            if (idx >= 0) {
-              entries[idx] = parsed;
-            } else {
-              entries.add(parsed);
-            }
-          }
-        case 'title_update':
-          final nextTitle = (op['title'] as String?)?.trim();
-          if (nextTitle != null && nextTitle.isNotEmpty) {
-            header =
-                (header ??
-                        HubRemoteSession(
-                          id: sessionId,
-                          nodeId: nodeId,
-                          title: nextTitle,
-                          agentId: '',
-                          status: 'idle',
-                        ))
-                    .copyWith(
-                      title: nextTitle,
-                      entryCount: entries.length,
-                      updatedAt: DateTime.now().toUtc(),
-                    );
-          }
-        case 'status_update':
-          final nextStatus = op['status'] as String?;
-          final nextTitle = (op['title'] as String?)?.trim();
-          if (header != null &&
-              ((nextStatus != null && nextStatus.isNotEmpty) ||
-                  (nextTitle != null && nextTitle.isNotEmpty))) {
-            header = header.copyWith(
-              status: (nextStatus != null && nextStatus.isNotEmpty)
-                  ? nextStatus
-                  : null,
-              title: (nextTitle != null && nextTitle.isNotEmpty)
-                  ? nextTitle
-                  : null,
-              entryCount: entries.length,
-              updatedAt: DateTime.now().toUtc(),
-            );
-          }
-      }
+    final tracker = _trackerFor(key, initialSeq: existing.lastSeq);
+    final decision = tracker.ingestDelta(delta.seq);
+    switch (decision.kind) {
+      case DeltaIngestKind.ignoreDuplicate:
+      case DeltaIngestKind.awaitingResync:
+        return;
+      case DeltaIngestKind.requestResync:
+        if (isConnected()) {
+          onResubscribe(
+            nodeId,
+            sessionId,
+            trigger: HubSubscribeTrigger.auto,
+          );
+        }
+        return;
+      case DeltaIngestKind.apply:
+        break;
     }
 
-    if (header != null && header.entryCount != entries.length) {
-      header = header.copyWith(entryCount: entries.length);
+    final profile = _resolveRemoteProfile(existing.header);
+    final baseSnapshot =
+        _mappedSnapshots[key] ??
+        _emptySnapshotFor(
+          sessionId: sessionId,
+          header: existing.header,
+          profile: profile,
+        );
+    final reassemblers = _proseReassemblers.putIfAbsent(
+      key,
+      () => <String, TextSliceReassembler>{},
+    );
+    late final CatalogDeltaApplyResult applied;
+    try {
+      applied = HubCatalogMapper.applyCatalogDelta(
+        baseSnapshot,
+        delta,
+        profile: profile,
+        proseReassemblers: reassemblers,
+        isConnected: isConnected(),
+      );
+    } on FormatException catch (err) {
+      onLog?.call('Rejected invalid delta op payload: ${err.message}');
+      return;
     }
 
+    _mappedSnapshots[key] = applied.state;
+
+    final header = applyMirrorDeltaHeaderUpdate(
+      existingHeader: existing.header,
+      nodeId: nodeId,
+      sessionId: sessionId,
+      ops: delta.ops,
+      appliedState: applied.state,
+    );
     final headerTitleChanged =
         header != null && header.title != existing.header?.title;
 
+    final updatedSummaries = applied.state.entries
+        .map(nativeEntryToMirrorSummary)
+        .toList(growable: false);
     _remoteMirrors[key] = existing.copyWith(
       header: header,
-      entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
-      lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
+      entries: List<HubRemoteTranscriptEntry>.unmodifiable(updatedSummaries),
+      lastSeq: delta.seq > existing.lastSeq ? delta.seq : existing.lastSeq,
     );
-    final profile = _resolveRemoteProfile(header);
-    final baseSnapshot = _mappedSnapshots[key] ??
-        _emptySnapshotFor(sessionId: sessionId, header: header, profile: profile);
-    _mappedSnapshots[key] = HubSessionMapper.applyDeltaOps(
-      baseSnapshot,
-      rawOps,
-      profile: profile,
-    ).state.copyWith(acpSessionId: isConnected() ? sessionId : null);
+
     _syncMirrorController(key);
     if (headerTitleChanged) {
       onHeaderUpdated?.call(nodeId, header);
     }
     onChanged();
+
+    // Forward running-entry detailTag signals strictly for currently-expanded
+    // cards (0 wire requests when collapsed).
+    for (final signal in applied.runningSignals) {
+      _detailManager.onRunningDetailSignal(sessionKey: key, signal: signal);
+    }
   }
 
   void handleApprovalRequested(HubEnvelope env) {
-    final req = HubRemoteApprovalRequest.fromJson(
-      env.payload,
-      fallbackNodeId: env.nodeId ?? '',
-    );
-    if (req.approvalId.isEmpty || req.nodeId.isEmpty || req.sessionId.isEmpty) {
+    late final PaginatedApprovalRequestedEvent event;
+    try {
+      event = PaginatedApprovalRequestedEvent.fromJson(env.payload);
+    } on FormatException catch (err) {
+      onLog?.call('Rejected invalid approval.requested payload: ${err.message}');
       return;
     }
-    final key = mirrorKey(req.nodeId, req.sessionId);
+
+    final eventNodeId = event.nodeId?.trim();
+    final nodeId = (eventNodeId != null && eventNodeId.isNotEmpty)
+        ? eventNodeId
+        : (env.nodeId ?? '').trim();
+    if (event.approvalId.isEmpty || nodeId.isEmpty || event.sessionId.isEmpty) {
+      return;
+    }
+    final key = mirrorKey(nodeId, event.sessionId);
     final existing =
         _remoteMirrors[key] ??
         RemoteSessionMirror(
-          nodeId: req.nodeId,
-          sessionId: req.sessionId,
-          header: findKnownSessionHeader(req.nodeId, req.sessionId),
+          nodeId: nodeId,
+          sessionId: event.sessionId,
+          header: findKnownSessionHeader(nodeId, event.sessionId),
           isSubscribed: true,
         );
+
+    final permPayload = event.permission;
+    final summaryPerm = permPayload == null
+        ? null
+        : HubRemotePendingPermission(
+            toolCallId: permPayload.toolCallId,
+            toolName: permPayload.toolName,
+            title: permPayload.title,
+            kind: permPayload.kind,
+            commandPreview: permPayload.commandPreview,
+            options: permPayload.options
+                .map(HubRemotePermissionOption.fromJson)
+                .toList(growable: false),
+          );
+    final summaryReq = HubRemoteApprovalRequest(
+      approvalId: event.approvalId,
+      nodeId: nodeId,
+      sessionId: event.sessionId,
+      kind: event.kind,
+      branchId: event.branchId,
+      receivedAt: DateTime.tryParse(event.receivedAt) ?? DateTime.now().toUtc(),
+      permission: summaryPerm,
+      question: event.question?.toJson(),
+    );
     final filtered = existing.pendingApprovals
-        .where((a) => a.approvalId != req.approvalId)
+        .where((a) => a.approvalId != event.approvalId)
         .toList();
-    filtered.add(req);
+    filtered.add(summaryReq);
     _remoteMirrors[key] = existing.copyWith(
       pendingApprovals: List<HubRemoteApprovalRequest>.unmodifiable(filtered),
     );
+    _pendingApprovalEvents
+        .putIfAbsent(
+          key,
+          () => <String, PaginatedApprovalRequestedEvent>{},
+        )[event.approvalId] = event;
+
     final profile = _resolveRemoteProfile(existing.header);
-    final baseSnapshot = _mappedSnapshots[key] ??
+    final baseSnapshot =
+        _mappedSnapshots[key] ??
         _emptySnapshotFor(
-          sessionId: req.sessionId,
+          sessionId: event.sessionId,
           header: existing.header,
           profile: profile,
         );
-    _mappedSnapshots[key] = HubSessionMapper.applyApprovalRequested(
+    _mappedSnapshots[key] = HubCatalogMapper.applyPaginatedApproval(
       baseSnapshot,
-      env.payload,
-    ).state;
+      event,
+    );
     _syncMirrorController(key);
     onChanged();
   }
@@ -1267,14 +1324,25 @@ final class RelayMirrorStore {
         _remoteMirrors[entry.key] = entry.value.copyWith(
           pendingApprovals: after,
         );
+        final eventsMap = _pendingApprovalEvents[entry.key];
+        eventsMap?.remove(approvalId);
+
         final mapped = _mappedSnapshots[entry.key];
         if (mapped != null) {
           var nextMapped = HubSessionMapper.applyApprovalResolved(mapped).state;
-          for (final remaining in after) {
-            nextMapped = HubSessionMapper.applyApprovalRequested(
-              nextMapped,
-              remaining.toJson(),
-            ).state;
+          final prevOverlay = nextMapped.remoteCatalog;
+          if (prevOverlay != null) {
+            nextMapped = nextMapped.copyWith(
+              remoteCatalog: prevOverlay.withoutApprovalDetail(approvalId),
+            );
+          }
+          if (eventsMap != null) {
+            for (final remaining in eventsMap.values) {
+              nextMapped = HubCatalogMapper.applyPaginatedApproval(
+                nextMapped,
+                remaining,
+              );
+            }
           }
           _mappedSnapshots[entry.key] = nextMapped;
         }
@@ -1303,7 +1371,12 @@ final class RelayMirrorStore {
       agentIdOverride: effectiveAgentId,
     );
     controller.applyRemoteState(
-      _buildRemoteSessionSnapshot(mirror: mirror, profile: profile),
+      buildSyncedMirrorSnapshot(
+        mirror: mirror,
+        profile: profile,
+        mapped: mapped,
+        isConnected: isConnected(),
+      ),
       profile: profile,
     );
   }
@@ -1312,121 +1385,24 @@ final class RelayMirrorStore {
     HubRemoteSession? header, {
     String? nodeId,
     String? agentIdOverride,
-  }) {
-    final agentId = (agentIdOverride != null && agentIdOverride.isNotEmpty)
-        ? agentIdOverride
-        : (header?.agentId ?? '');
-    if (agentId.isNotEmpty) {
-      for (final p in agentRegistry.profiles) {
-        if (p.id == agentId) return p;
-      }
-      final effectiveNodeId = nodeId ?? header?.nodeId ?? '';
-      final remoteAgent = effectiveNodeId.isNotEmpty
-          ? findKnownRemoteAgent?.call(effectiveNodeId, agentId)
-          : null;
-      if (remoteAgent != null) {
-        final remoteKind = AgentProviderKind.fromWire(
-          remoteAgent.providerKind.isNotEmpty
-              ? remoteAgent.providerKind
-              : remoteAgent.id,
-        );
-        return AgentProfile(
-          id: remoteAgent.id,
-          name: remoteAgent.name.isNotEmpty ? remoteAgent.name : remoteAgent.id,
-          command: '',
-          isBuiltIn: remoteKind != AgentProviderKind.custom,
-          providerKind: remoteKind,
-        );
-      }
-      final kind = AgentProviderKind.fromWire(agentId);
-      if (kind != AgentProviderKind.custom) {
-        for (final p in agentRegistry.profiles) {
-          if (p.providerKind == kind) return p;
-        }
-      }
-      return AgentProfile(
-        id: agentId,
-        name: agentId,
-        command: '',
-        isBuiltIn: false,
-        providerKind: kind,
-      );
-    }
-    if (agentRegistry.profiles.isNotEmpty) {
-      return agentRegistry.profiles.first;
-    }
-    return AgentPresets.agy();
-  }
+  }) => resolveRemoteMirrorProfile(
+    agentRegistry: agentRegistry,
+    findKnownRemoteAgent: findKnownRemoteAgent,
+    header: header,
+    nodeId: nodeId,
+    agentIdOverride: agentIdOverride,
+  );
 
   SessionSnapshot _emptySnapshotFor({
     required String sessionId,
     required HubRemoteSession? header,
     required AgentProfile profile,
-  }) => SessionSnapshot(
-    id: sessionId,
-    agentProfileId: profile.id,
-    workspacePath: header?.workspacePath ?? '',
-    title: header?.title,
-    acpSessionId: isConnected() ? sessionId : null,
-    entriesLoaded: true,
-    participatingAgentIds: <String>[profile.id],
-    updatedAt: header?.updatedAt,
+  }) => buildEmptyMirrorSnapshot(
+    sessionId: sessionId,
+    header: header,
+    profile: profile,
+    isConnected: isConnected(),
   );
-
-  SessionSnapshot _buildRemoteSessionSnapshot({
-    required RemoteSessionMirror mirror,
-    required AgentProfile profile,
-  }) {
-    final key = mirrorKey(mirror.nodeId, mirror.sessionId);
-    final mapped = _mappedSnapshots[key];
-    if (mapped != null) {
-      final header = mirror.header;
-      final agentChanged = mapped.agentProfileId != profile.id;
-      return mapped.copyWith(
-        agentProfileId: profile.id,
-        workspacePath: header?.workspacePath ?? mapped.workspacePath,
-        title: (header?.title != null && header!.title.isNotEmpty)
-            ? header.title
-            : mapped.title,
-        acpSessionId: isConnected() ? mirror.sessionId : null,
-        clearModels: agentChanged,
-        clearModes: agentChanged,
-        configOptions: agentChanged ? const <ConfigOption>[] : null,
-        clearActiveTierLabel: agentChanged,
-        updatedAt: header?.updatedAt ?? mapped.updatedAt,
-      );
-    }
-    return _emptySnapshotFor(
-      sessionId: mirror.sessionId,
-      header: mirror.header,
-      profile: profile,
-    );
-  }
-
-  static List<ConfigOption> _toNativeConfigOptions(
-    List<HubRemoteConfigOption> remoteOpts,
-  ) => remoteOpts
-      .map(
-        (opt) => ConfigOption(
-          id: opt.id,
-          name: opt.name,
-          category: opt.category,
-          description: opt.description,
-          type: 'select',
-          currentValue: opt.currentValue,
-          options: opt.options
-              .map(
-                (c) => ConfigOptionChoice(
-                  value: c.value,
-                  name: c.name,
-                  description: c.description,
-                  group: c.group,
-                ),
-              )
-              .toList(growable: false),
-        ),
-      )
-      .toList(growable: false);
 
   /// Applies an unsolicited or correlated `session.branch.disposed` event to
   /// mark matching [BranchHandle] records as [BranchHandleStatus.disposed].
@@ -1463,6 +1439,9 @@ final class RelayMirrorStore {
   }
 
   void dispose() {
+    _detailManager.clearAll();
+    _proseReassemblers.clear();
+    _pendingApprovalEvents.clear();
     for (final c in _mirrorControllers.values) {
       c.dispose();
     }

@@ -1,0 +1,969 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:acp/acp.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/infra/hub_protocol.dart';
+import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/log_buffer.dart';
+import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/relay/relay_file_stream_uploader.dart';
+import 'package:polyglot/services/relay/relay_host_catalog_bridge.dart';
+import 'package:polyglot/services/relay/relay_host_handler.dart';
+import 'package:polyglot/services/relay/relay_mirror_store.dart';
+import 'package:polyglot/services/workspace_service.dart';
+import 'package:polyglot/session/agent_state_event.dart';
+import 'package:polyglot/session/polyglot_db.dart';
+import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/transcript_models.dart';
+
+import '../helpers/test_fakes.dart';
+
+// Minimal valid 1x1 PNG bytes.
+final Uint8List _kPng1x1 = Uint8List.fromList(const <int>[
+  0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+  0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+  0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+  0x42, 0x60, 0x82,
+]);
+
+int _wireBytes(HubEnvelope env) => utf8.encode(jsonEncode(env.toJson())).length;
+
+Map<String, Object?> _makeCatalogSnapshotPayload({
+  required String sessionId,
+  required String nodeId,
+  int seq = 1,
+  List<Map<String, Object?>> entries = const <Map<String, Object?>>[],
+  int? totalEntryCount,
+  bool hasMoreBefore = false,
+  Map<String, Object?>? nextBeforeCursor,
+  List<String> pendingApprovalIds = const <String>[],
+  List<Map<String, Object?>> touchedFiles = const <Map<String, Object?>>[],
+}) => <String, Object?>{
+  'sessionId': sessionId,
+  'seq': seq,
+  'totalEntryCount': totalEntryCount ?? entries.length,
+  'hasMoreBefore': hasMoreBefore,
+  'nextBeforeCursor': nextBeforeCursor,
+  'pendingApprovalIds': pendingApprovalIds,
+  'touchedFiles': touchedFiles,
+  'header': <String, Object?>{
+    'id': sessionId,
+    'nodeId': nodeId,
+    'title': 'Demo Remote Session',
+    'workspacePath': '/workspace/acme/demo-app',
+    'agentId': 'agy',
+    'status': 'running',
+  },
+  'entries': entries,
+};
+
+Map<String, Object?> _runningToolCatalogJson({
+  required String id,
+  required int seq,
+  required String detailTag,
+  String status = 'in_progress',
+  String title = 'Run test suite',
+}) => <String, Object?>{
+  'type': 'tool_call',
+  'id': id,
+  'seq': seq,
+  'timestamp': '2026-12-30T10:00:00Z',
+  'toolCallId': 'call-$id',
+  'title': title,
+  'kind': 'execute',
+  'status': status,
+  'durationMs': null,
+  'changedFiles': const <Object?>[],
+  'details': const <Map<String, Object?>>[
+    <String, Object?>{
+      'kind': 'tool_output',
+      'byteSize': 256,
+      'count': 1,
+    },
+  ],
+  'detailTag': detailTag,
+};
+
+void main() {
+  group('Desktop Host ADR 0007 catalog invariants', () {
+    late Directory tmpDir;
+    late PolyglotDatabase db;
+    late SettingsService settings;
+    late WorkspaceService workspace;
+    late AgentRegistry registry;
+    late AgentStateEventBus eventBus;
+    late SessionManager sessionManager;
+    late List<HubEnvelope> sent;
+    late DateTime now;
+    late RelayHostCatalogBridge bridge;
+    late RelayHostHandler handler;
+
+    setUp(() async {
+      tmpDir = Directory.systemTemp.createTempSync('relay_host_beh_');
+      db = PolyglotDatabase.inMemory();
+      settings = SettingsService(
+        store: JsonStore(filePath: p.join(tmpDir.path, 'settings.json')),
+      );
+      await settings.load();
+      workspace = WorkspaceService(settingsService: settings);
+      const runner = NoopProcessRunner(executablePrefix: '/fake/bin/');
+      final logBuffer = LogBuffer();
+      registry = AgentRegistry(
+        processRunner: runner,
+        settingsService: settings,
+        database: db,
+        logBuffer: logBuffer,
+      );
+      eventBus = AgentStateEventBus();
+      sessionManager = SessionManager(
+        processRunner: runner,
+        eventBus: eventBus,
+        logBuffer: logBuffer,
+        agentRegistry: registry,
+        database: db,
+      );
+      sent = <HubEnvelope>[];
+      now = DateTime.utc(2026, 12, 30, 12, 0, 0);
+      bridge = RelayHostCatalogBridge(
+        getSessionManager: () => sessionManager,
+        getLocalIdentity: () => LocalNodeIdentity(
+          localEngineNodeId: 'desktop-ffi',
+          pairedDeviceId: 'node-host-1',
+        ),
+        serializeSessionHeader: (c) => <String, Object?>{
+          'id': c.state.id,
+          'nodeId': 'node-host-1',
+          'title': c.state.title ?? 'Demo Session',
+          'workspacePath': c.state.workspacePath,
+          'agentId': c.state.agentProfileId,
+          'status': c.state.status.name,
+        },
+        sendEnvelope: sent.add,
+        clock: () => now,
+      );
+      handler = RelayHostHandler(
+        settingsService: settings,
+        workspaceService: workspace,
+        agentRegistry: registry,
+        getSessionManager: () => sessionManager,
+        appVersion: '0.1.0-test',
+        isConnected: () => true,
+        isRegisteredAsNode: () => true,
+        getLocalNodeId: () => 'node-host-1',
+        getLocalDeviceName: () => 'Demo Host',
+        sendEnvelope: sent.add,
+      );
+    });
+
+    tearDown(() {
+      bridge.dispose();
+      handler.dispose();
+      sessionManager.dispose();
+      eventBus.dispose();
+      db.close();
+      if (tmpDir.existsSync()) {
+        tmpDir.deleteSync(recursive: true);
+      }
+    });
+
+    test(
+      'emits snapshot before deltas, increments wire seq strictly +1, suppresses throttled/filtered updates with 0 seq consumed, and surfaces upstream drop/reorder as visible seq gap',
+      () {
+        final ctrl = sessionManager.createSession(
+          profile: registry.profiles.first,
+          workspacePath: tmpDir.path,
+          initialTitle: 'Host Seq Invariants',
+        );
+        final sid = ctrl.state.id;
+
+        // 1. Emit baseline snapshot at engineSeq=1.
+        bridge.emitSnapshotFromRaw(
+          rawSnapshot: <String, Object?>{
+            'header': <String, Object?>{
+              'id': sid,
+              'nodeId': 'node-host-1',
+              'title': 'Host Seq Invariants',
+              'workspacePath': tmpDir.path,
+              'agentId': 'agy',
+              'status': 'running',
+            },
+            'seq': 1,
+            'entries': const <Object?>[],
+            'pendingApprovals': const <Object?>[],
+          },
+          correlationId: 'sub-init',
+        );
+        expect(sent, hasLength(1));
+        expect(sent[0].type, HubMessageType.sessionSnapshot);
+        final baseSeq = sent[0].payload['seq']! as int;
+        expect(baseSeq, 1);
+        expect(_wireBytes(sent[0]), lessThanOrEqualTo(kMaxWirePageBytes));
+
+        // 2. Append a running tool_call (engineSeq=2) -> wire seq = 2.
+        bridge.emitDeltaFromRaw(
+          rawDelta: <String, Object?>{
+            'sessionId': sid,
+            'seq': 2,
+            'ops': <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'entry_append',
+                'entry': <String, Object?>{
+                  'type': 'tool_call',
+                  'id': 'tc-run',
+                  'timestamp': now.toIso8601String(),
+                  'toolCallId': 'call-run',
+                  'title': 'cargo test',
+                  'kind': 'execute',
+                  'status': 'in_progress',
+                  'rawOutput': 'line 1\n',
+                },
+              },
+            ],
+          },
+        );
+        expect(sent, hasLength(2));
+        expect(sent[1].type, HubMessageType.sessionDelta);
+        expect(sent[1].payload['seq'], 2);
+
+        // 3. Suppressed running update within 250ms throttle window (engineSeq=3)
+        // AND filtered legacy affinities_replace (engineSeq=4) -> 0 wire frames emitted, 0 seq consumed!
+        now = now.add(const Duration(milliseconds: 50));
+        bridge.emitDeltaFromRaw(
+          rawDelta: <String, Object?>{
+            'sessionId': sid,
+            'seq': 3,
+            'ops': <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'tool_call_patch',
+                'entryId': 'tc-run',
+                'toolCallId': 'call-run',
+                'status': 'in_progress',
+                'terminalOutputDelta': 'line 2\n',
+              },
+            ],
+          },
+        );
+        bridge.emitDeltaFromRaw(
+          rawDelta: <String, Object?>{
+            'sessionId': sid,
+            'seq': 4,
+            'ops': const <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'affinities_replace',
+                'affinities': <String, Object?>{},
+              },
+            ],
+          },
+        );
+        expect(sent, hasLength(2), reason: 'suppressed updates must emit 0 frames');
+
+        // 4. Next real prose delta (engineSeq=5, contiguous after 4) -> wire seq MUST be strictly 3 (+1 after 2)!
+        bridge.emitDeltaFromRaw(
+          rawDelta: <String, Object?>{
+            'sessionId': sid,
+            'seq': 5,
+            'ops': <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'entry_append',
+                'entry': <String, Object?>{
+                  'type': 'assistant_message',
+                  'id': 'a-1',
+                  'timestamp': now.toIso8601String(),
+                  'text': 'Running checks...',
+                  'isStreaming': true,
+                },
+              },
+            ],
+          },
+        );
+        expect(sent, hasLength(3));
+        expect(sent[2].type, HubMessageType.sessionDelta);
+        expect(sent[2].payload['seq'], 3);
+
+        // 5. Upstream engine seq DROP (jumps 5 -> 7, dropping 6) -> MUST manifest as
+        // a receiver-visible wire seq gap (wire seq > prev + 1, NEVER renumbered to 4)!
+        bridge.emitDeltaFromRaw(
+          rawDelta: <String, Object?>{
+            'sessionId': sid,
+            'seq': 7,
+            'ops': const <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'text_append',
+                'entryId': 'a-1',
+                'field': 'text',
+                'delta': ' after drop',
+                'isStreaming': true,
+              },
+            ],
+          },
+        );
+        expect(sent, hasLength(4));
+        final afterDropSeq = sent[3].payload['seq']! as int;
+        expect(
+          afterDropSeq,
+          greaterThan(4),
+          reason: 'upstream seq drop must appear as a visible wire seq gap',
+        );
+
+        // 6. Upstream out-of-order engine seq (6 arrives after 7) -> ALSO produces visible gap!
+        bridge.emitDeltaFromRaw(
+          rawDelta: <String, Object?>{
+            'sessionId': sid,
+            'seq': 6,
+            'ops': const <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'text_append',
+                'entryId': 'a-1',
+                'field': 'text',
+                'delta': ' out of order',
+                'isStreaming': false,
+              },
+            ],
+          },
+        );
+        expect(sent, hasLength(5));
+        final afterReorderSeq = sent[4].payload['seq']! as int;
+        expect(
+          afterReorderSeq,
+          greaterThan(afterDropSeq + 1),
+          reason: 'upstream out-of-order seq must appear as a visible wire seq gap',
+        );
+
+        for (final env in sent) {
+          expect(_wireBytes(env), lessThanOrEqualTo(kMaxWirePageBytes));
+        }
+      },
+    );
+
+    test(
+      'keeps oversized diffs, oversized approvals, and entry_asset binary streams within ADR 0007 contracts',
+      () async {
+        final t0 = DateTime.utc(2026, 12, 30, 12, 10);
+        final hugeText = List<String>.generate(
+          4000,
+          (i) => 'line-$i: ${'x' * 80}',
+        ).join('\n');
+        final b64Png = base64Encode(_kPng1x1);
+        final entries = <TranscriptEntry>[
+          UserPromptEntry(id: 'u-0', timestamp: t0, text: 'patch and render'),
+          ToolCallEntry(
+            id: 'tc-diff-img',
+            timestamp: t0.add(const Duration(seconds: 1)),
+            toolCallId: 'call-diff-img',
+            title: 'apply_patch_and_preview',
+            kind: 'edit',
+            status: ToolCallStatus.completed,
+            content: <ToolCallContent>[
+              ToolCallDiffContent(
+                path: 'lib/huge_file.dart',
+                oldText: 'old\n',
+                newText: hugeText,
+              ),
+              ToolCallBlockContent(
+                ContentBlock.fromJson(<String, Object?>{
+                  'type': 'image',
+                  'data': b64Png,
+                  'mimeType': 'image/png',
+                }),
+              ),
+            ],
+          ),
+        ];
+        db.saveSession(
+          SessionSnapshot(
+            id: 'sess-oversized',
+            agentProfileId: 'agy',
+            workspacePath: tmpDir.path,
+            title: 'Oversized Session',
+            status: SessionStatus.idle,
+            entries: entries,
+            createdAt: t0,
+            updatedAt: t0.add(const Duration(seconds: 5)),
+          ),
+        );
+        sessionManager.restoreFromDatabase(lazyLoadEntries: true);
+
+        // 1. session.diffs.read stays <= 256 KiB even with huge file diffs.
+        await handler.handleSessionDiffsRead(
+          HubEnvelope(
+            id: 'diffs-1',
+            type: HubMessageType.sessionDiffsRead,
+            payload: const <String, Object?>{
+              'nodeId': 'node-host-1',
+              'sessionId': 'sess-oversized',
+              'includeContent': true,
+            },
+          ),
+        );
+        expect(sent, hasLength(1));
+        expect(sent.single.type, HubMessageType.sessionDiffsResult);
+        expect(_wireBytes(sent.single), lessThanOrEqualTo(kMaxWirePageBytes));
+        final diffsRes = SessionDiffsResult.fromJson(sent.single.payload);
+        expect(diffsRes.diffs, hasLength(1));
+        expect(diffsRes.diffs.single.path, 'lib/huge_file.dart');
+
+        // 2. Oversized approval.requested stays <= 256 KiB and sets hasMoreDetail=true.
+        sent.clear();
+        bridge.emitApprovalRequestedFromRaw(
+          rawApproval: <String, Object?>{
+            'approvalId': 'appr-huge-1',
+            'nodeId': 'node-host-1',
+            'sessionId': 'sess-oversized',
+            'kind': 'permission',
+            'receivedAt': t0.toIso8601String(),
+            'permission': <String, Object?>{
+              'toolCallId': 'call-huge-1',
+              'title': 'Edit lib/huge_file.dart',
+              'toolName': 'edit_file',
+              'kind': 'edit',
+              'options': const <Map<String, Object?>>[
+                <String, Object?>{
+                  'optionId': 'allow_once',
+                  'name': 'Allow once',
+                  'kind': 'allow_once',
+                },
+                <String, Object?>{
+                  'optionId': 'reject_once',
+                  'name': 'Reject',
+                  'kind': 'reject_once',
+                },
+              ],
+              'toolCall': <String, Object?>{
+                'toolCallId': 'call-huge-1',
+                'title': 'Edit lib/huge_file.dart',
+                'kind': 'edit',
+                'content': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'type': 'diff',
+                    'path': 'lib/huge_file.dart',
+                    'oldText': 'old\n',
+                    'newText': hugeText,
+                  },
+                ],
+              },
+            },
+          },
+        );
+        expect(sent, hasLength(1));
+        expect(sent.single.type, HubMessageType.approvalRequested);
+        expect(_wireBytes(sent.single), lessThanOrEqualTo(kMaxWirePageBytes));
+        final appr = PaginatedApprovalRequestedEvent.fromJson(
+          sent.single.payload,
+        );
+        expect(appr.permission, isNotNull);
+        expect(appr.permission!.hasMoreDetail, isTrue);
+        expect(appr.permission!.nextDetailCursor, isNotNull);
+
+        // 3. entry_asset pull streams raw PNG bytes from the cold SQLite entry.
+        sent.clear();
+        await handler.handleSessionEntryDetailGet(
+          HubEnvelope(
+            id: 'det-img',
+            type: HubMessageType.sessionEntryDetailGet,
+            payload: const <String, Object?>{
+              'nodeId': 'node-host-1',
+              'sessionId': 'sess-oversized',
+              'target': <String, Object?>{
+                'kind': 'entry',
+                'entryId': 'tc-diff-img',
+                'traceEntryId': null,
+              },
+              'kinds': <String>['image'],
+              'cursor': null,
+            },
+          ),
+        );
+        final detRes = SessionEntryDetailResult.fromJson(sent.single.payload);
+        final imgItem = detRes.items.whereType<ImageDetailItem>().single;
+
+        final uploaded = <Uint8List>[];
+        final pullErrors = <HubEnvelope>[];
+        await RelayFileStreamUploader.handlePull(
+          envelope: HubEnvelope(
+            type: HubMessageType.nodeFileStreamPull,
+            nodeId: 'node-host-1',
+            payload: <String, Object?>{
+              'nodeId': 'node-host-1',
+              'streamId': 'fs-asset-1',
+              'source': imgItem.source.toJson(),
+            },
+          ),
+          localNodeId: 'node-host-1',
+          allowedRoots: <String>[tmpDir.path],
+          resolveEntry: bridge.resolveRawEntryForAsset,
+          uploadStream: ({
+            required nodeId,
+            required streamId,
+            required body,
+            required contentType,
+            contentLength,
+            etag,
+          }) async {
+            expect(contentType, 'image/png');
+            final bb = BytesBuilder(copy: false);
+            await for (final chunk in body) {
+              bb.add(chunk);
+            }
+            uploaded.add(bb.takeBytes());
+          },
+          sendEnvelope: pullErrors.add,
+        );
+        expect(pullErrors, isEmpty);
+        expect(uploaded, hasLength(1));
+        expect(uploaded.single, equals(_kPng1x1));
+      },
+    );
+  });
+
+  group('RelayMirrorStore on-demand detail slot, timeout, disconnect, cancel & late-response isolation', () {
+    late AgentRegistry registry;
+
+    setUp(() {
+      registry = AgentRegistry(
+        processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
+        settingsService: SettingsService(
+          store: JsonStore(filePath: '/tmp/nonexistent_catalog_beh.json'),
+        ),
+      );
+    });
+
+    RelayMirrorStore createStore({
+      required bool Function() isConnected,
+      required Future<SessionEntryDetailResult> Function({
+        required String nodeId,
+        required String sessionId,
+        required DetailTarget target,
+        List<DetailKind>? kinds,
+        DetailPageCursor? cursor,
+        String? ifNoneMatchTag,
+        HubRelayCancellationToken? cancelToken,
+      })
+      onFetchEntryDetail,
+    }) => RelayMirrorStore(
+      agentRegistry: registry,
+      isConnected: isConnected,
+      findKnownSessionHeader: (_, _) => null,
+      onSendPrompt:
+          ({
+            required nodeId,
+            required sessionId,
+            required prompt,
+            dispatchMode = 'normal',
+            attachments = const [],
+            workflowModeName,
+            configOverrides,
+            restoreConfigAfterTurn,
+            forceInterrupt = false,
+          }) {},
+      onCancelTurn: ({required nodeId, required sessionId}) {},
+      onDecideApproval:
+          ({
+            required approvalId,
+            required outcome,
+            nodeId,
+            sessionId,
+          }) {},
+      onSetSessionConfig:
+          ({
+            required nodeId,
+            required sessionId,
+            required configId,
+            required value,
+          }) async {},
+      onRunShellCommand:
+          ({
+            required nodeId,
+            required sessionId,
+            required command,
+            required sharedWithAgent,
+            workspacePath,
+          }) async {},
+      onFetchEntryDetail: onFetchEntryDetail,
+      onResubscribe: (_, _, {required trigger}) {},
+      onChanged: () {},
+    );
+
+    test(
+      'releases detail slot on success, error, timeout, cancel/collapse, and disconnect; late response never overwrites another request; no auto-retry after timeout',
+      () async {
+        var connected = true;
+        final requests = <({
+          String entryId,
+          Completer<SessionEntryDetailResult> completer,
+          HubRelayCancellationToken? cancelToken,
+        })>[];
+
+        final store = createStore(
+          isConnected: () => connected,
+          onFetchEntryDetail: ({
+            required nodeId,
+            required sessionId,
+            required target,
+            kinds,
+            cursor,
+            ifNoneMatchTag,
+            cancelToken,
+          }) {
+            final entryId = target is EntryDetailTarget ? target.entryId : '';
+            final c = Completer<SessionEntryDetailResult>();
+            requests.add((
+              entryId: entryId,
+              completer: c,
+              cancelToken: cancelToken,
+            ));
+            return c.future;
+          },
+        );
+        addTearDown(store.dispose);
+
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-1',
+            payload: _makeCatalogSnapshotPayload(
+              sessionId: 'sess-slot',
+              nodeId: 'node-1',
+              entries: <Map<String, Object?>>[
+                _runningToolCatalogJson(
+                  id: 'tc-1',
+                  seq: 0,
+                  detailTag: 'tag-1',
+                ),
+                _runningToolCatalogJson(
+                  id: 'tc-2',
+                  seq: 1,
+                  detailTag: 'tag-2',
+                ),
+              ],
+            ),
+          ),
+        );
+        final ctrl = store.controllerFor('node-1', 'sess-slot');
+
+        // 0 requests while unexpanded.
+        expect(requests, isEmpty);
+
+        // 1. Timeout releases slot and does NOT auto-retry.
+        unawaited(ctrl.requestRemoteEntryDetail('tc-1'));
+        expect(requests, hasLength(1));
+        requests[0].completer.completeError(
+          const HubPageTimeoutException(
+            requestId: 'req-timeout-1',
+            sessionId: 'sess-slot',
+            deadline: kPerPageDeadline,
+            message: '15s deadline exceeded',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(requests, hasLength(1), reason: 'must never auto-retry on timeout');
+        final metaAfterTimeout = ctrl.state.remoteCatalog!.entryMeta('tc-1')!;
+        expect(metaAfterTimeout.isDetailLoading, isFalse);
+        expect(metaAfterTimeout.detailTimedOut, isTrue);
+        expect(metaAfterTimeout.detailError, isNotNull);
+
+        // 2. Manual retry re-uses freed slot and succeeds.
+        unawaited(ctrl.requestRemoteEntryDetail('tc-1', forceRetry: true));
+        expect(requests, hasLength(2));
+        requests[1].completer.complete(
+          SessionEntryDetailResult(
+            sessionId: 'sess-slot',
+            target: const EntryDetailTarget(entryId: 'tc-1'),
+            detailTag: 'tag-1',
+            notModified: false,
+            resetToStart: false,
+            items: const <DetailPageItem>[
+              ToolOutputDetailItem(
+                partIndex: 0,
+                partGeneration: 'g-1',
+                replaced: false,
+                origin: ToolOutputOrigin.rawOutput,
+                encoding: DetailTextEncoding.text,
+                data: 'RETRY_SUCCESS_BODY',
+                slice: TextByteSlice(
+                  offsetBytes: 0,
+                  lengthBytes: 18,
+                  totalBytes: 18,
+                  isComplete: true,
+                ),
+              ),
+            ],
+            hasMore: false,
+            nextCursor: null,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        final tc1 = ctrl.state.entries.whereType<ToolCallEntry>().firstWhere(
+          (e) => e.id == 'tc-1',
+        );
+        expect(tc1.rawOutput, 'RETRY_SUCCESS_BODY');
+
+        // 3. Error releases slot cleanly.
+        unawaited(ctrl.requestRemoteEntryDetail('tc-2'));
+        expect(requests, hasLength(3));
+        requests[2].completer.completeError(StateError('boom'));
+        await Future<void>.delayed(Duration.zero);
+        expect(ctrl.state.remoteCatalog!.entryMeta('tc-2')!.isDetailLoading, isFalse);
+        expect(ctrl.state.remoteCatalog!.entryMeta('tc-2')!.detailError, contains('boom'));
+
+        // 4. Cancel/collapse cancels the active cancelToken (releasing the
+        // connection-wide HubPageScheduler slot) + late response MUST NOT
+        // overwrite a later request!
+        unawaited(ctrl.requestRemoteEntryDetail('tc-2', forceRetry: true));
+        expect(requests, hasLength(4));
+        final staleCancelledCompleter = requests[3].completer;
+        final cancelledToken = requests[3].cancelToken;
+        expect(cancelledToken, isNotNull);
+        expect(cancelledToken!.isCancelled, isFalse);
+        ctrl.collapseRemoteEntryDetail('tc-2');
+        expect(cancelledToken.isCancelled, isTrue);
+        expect(ctrl.state.remoteCatalog!.entryMeta('tc-2')!.isDetailLoading, isFalse);
+
+        // Re-expand tc-2 -> new request #5.
+        unawaited(ctrl.requestRemoteEntryDetail('tc-2', forceRetry: true));
+        expect(requests, hasLength(5));
+        requests[4].completer.complete(
+          SessionEntryDetailResult(
+            sessionId: 'sess-slot',
+            target: const EntryDetailTarget(entryId: 'tc-2'),
+            detailTag: 'tag-2',
+            notModified: false,
+            resetToStart: false,
+            items: const <DetailPageItem>[
+              ToolOutputDetailItem(
+                partIndex: 0,
+                partGeneration: 'g-2',
+                replaced: false,
+                origin: ToolOutputOrigin.rawOutput,
+                encoding: DetailTextEncoding.text,
+                data: 'FRESH_RESULT_TC2',
+                slice: TextByteSlice(
+                  offsetBytes: 0,
+                  lengthBytes: 16,
+                  totalBytes: 16,
+                  isComplete: true,
+                ),
+              ),
+            ],
+            hasMore: false,
+            nextCursor: null,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Now the stale cancelled request #4 resolves LATE with poison data.
+        staleCancelledCompleter.complete(
+          SessionEntryDetailResult(
+            sessionId: 'sess-slot',
+            target: const EntryDetailTarget(entryId: 'tc-2'),
+            detailTag: 'tag-stale',
+            notModified: false,
+            resetToStart: false,
+            items: const <DetailPageItem>[
+              ToolOutputDetailItem(
+                partIndex: 0,
+                partGeneration: 'g-stale',
+                replaced: false,
+                origin: ToolOutputOrigin.rawOutput,
+                encoding: DetailTextEncoding.text,
+                data: 'STALE_POISON_DATA',
+                slice: TextByteSlice(
+                  offsetBytes: 0,
+                  lengthBytes: 17,
+                  totalBytes: 17,
+                  isComplete: true,
+                ),
+              ),
+            ],
+            hasMore: false,
+            nextCursor: null,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        final tc2 = ctrl.state.entries.whereType<ToolCallEntry>().firstWhere(
+          (e) => e.id == 'tc-2',
+        );
+        expect(tc2.rawOutput, 'FRESH_RESULT_TC2');
+
+        // 5. Disconnect clears active running pulls and never auto-resumes on reconnect.
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'node-1',
+            payload: const <String, Object?>{
+              'sessionId': 'sess-slot',
+              'seq': 2,
+              'ops': <Map<String, Object?>>[
+                <String, Object?>{
+                  'op': 'tool_call_patch',
+                  'entryId': 'tc-2',
+                  'toolCallId': 'call-tc-2',
+                  'detailTag': 'tag-2-v2',
+                },
+              ],
+            },
+          ),
+        );
+        expect(requests, hasLength(6));
+        connected = false;
+        store.beginReconnectResyncAll();
+        // Resolving request #6 after disconnect must not crash or corrupt state.
+        requests[5].completer.completeError(
+          const HubPageCancelledException('disconnected'),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Reconnect: subsequent detailTag delta does NOT auto-resume without user re-expanding.
+        connected = true;
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'node-1',
+            payload: const <String, Object?>{
+              'sessionId': 'sess-slot',
+              'seq': 3,
+              'ops': <Map<String, Object?>>[
+                <String, Object?>{
+                  'op': 'tool_call_patch',
+                  'entryId': 'tc-2',
+                  'toolCallId': 'call-tc-2',
+                  'detailTag': 'tag-2-v3',
+                },
+              ],
+            },
+          ),
+        );
+        expect(requests, hasLength(6), reason: 'reconnect must never auto-resume detail pulls');
+      },
+    );
+
+    test(
+      'rejects legacy or malformed snapshot and delta payloads without fallback',
+      () {
+        final logs = <String>[];
+        final store = RelayMirrorStore(
+          agentRegistry: registry,
+          isConnected: () => true,
+          findKnownSessionHeader: (_, _) => null,
+          onSendPrompt:
+              ({
+                required nodeId,
+                required sessionId,
+                required prompt,
+                dispatchMode = 'normal',
+                attachments = const [],
+                workflowModeName,
+                configOverrides,
+                restoreConfigAfterTurn,
+                forceInterrupt = false,
+              }) {},
+          onCancelTurn: ({required nodeId, required sessionId}) {},
+          onDecideApproval:
+              ({
+                required approvalId,
+                required outcome,
+                nodeId,
+                sessionId,
+              }) {},
+          onSetSessionConfig:
+              ({
+                required nodeId,
+                required sessionId,
+                required configId,
+                required value,
+              }) async {},
+          onRunShellCommand:
+              ({
+                required nodeId,
+                required sessionId,
+                required command,
+                required sharedWithAgent,
+                workspacePath,
+              }) async {},
+          onResubscribe: (_, _, {required trigger}) {},
+          onChanged: () {},
+          onLog: logs.add,
+        );
+        addTearDown(store.dispose);
+
+        // Legacy snapshot missing required ADR 0007 pagination fields & carrying consolidatedDiffs.
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-1',
+            payload: const <String, Object?>{
+              'sessionId': 'sess-legacy',
+              'seq': 1,
+              'consolidatedDiffs': <Object?>[],
+              'header': <String, Object?>{
+                'id': 'sess-legacy',
+                'nodeId': 'node-1',
+                'title': 'Legacy',
+                'agentId': 'agy',
+                'status': 'idle',
+              },
+              'entries': <Object?>[],
+            },
+          ),
+        );
+        expect(store.mirrorFor('node-1', 'sess-legacy'), isNull);
+        expect(
+          logs.any((l) => l.contains('Rejected invalid session.snapshot')),
+          isTrue,
+        );
+
+        // Valid snapshot followed by legacy delta carrying forbidden `rawOutput`.
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-1',
+            payload: _makeCatalogSnapshotPayload(
+              sessionId: 'sess-strict',
+              nodeId: 'node-1',
+              entries: <Map<String, Object?>>[
+                _runningToolCatalogJson(
+                  id: 'tc-1',
+                  seq: 0,
+                  detailTag: 'tag-1',
+                ),
+              ],
+            ),
+          ),
+        );
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'node-1',
+            payload: const <String, Object?>{
+              'sessionId': 'sess-strict',
+              'seq': 2,
+              'ops': <Map<String, Object?>>[
+                <String, Object?>{
+                  'op': 'tool_call_patch',
+                  'entryId': 'tc-1',
+                  'toolCallId': 'call-tc-1',
+                  'detailTag': 'tag-2',
+                  'rawOutput': 'forbidden legacy field',
+                },
+              ],
+            },
+          ),
+        );
+        expect(store.mirrorFor('node-1', 'sess-strict')!.lastSeq, 1);
+        expect(
+          logs.any((l) => l.contains('Rejected invalid session.delta')),
+          isTrue,
+        );
+      },
+    );
+  });
+}

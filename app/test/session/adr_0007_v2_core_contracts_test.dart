@@ -1119,6 +1119,10 @@ void main() {
             nodeId: 'node-remote-1',
             payload: <String, Object?>{
               'seq': 1,
+              'totalEntryCount': 0,
+              'hasMoreBefore': false,
+              'nextBeforeCursor': null,
+              'pendingApprovalIds': const <String>[],
               'header': <String, Object?>{
                 'id': 'sess-remote-switch',
                 'nodeId': 'node-remote-1',

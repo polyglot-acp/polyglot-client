@@ -1093,10 +1093,14 @@ INNER JOIN (
   /// Reads a bounded reverse-chronological page of `transcript_entries` for
   /// [sessionId] using the `PRIMARY KEY (session_id, seq)` index without
   /// loading the entire session history into memory.
+  ///
+  /// When [inclusive] is `true`, [beforeSeq] itself is included (`seq <= ?`),
+  /// which is required when resuming a sliced prose entry (`textEndByte != null`).
   TranscriptEntryPage loadSessionEntriesPage(
     String sessionId, {
     int limit = 50,
     int? beforeSeq,
+    bool inclusive = false,
   }) {
     if (_closed) {
       return const TranscriptEntryPage(
@@ -1119,7 +1123,7 @@ INNER JOIN (
     final rows = beforeSeq != null
         ? _db.select(
             'SELECT * FROM transcript_entries '
-            'WHERE session_id = ? AND seq < ? '
+            'WHERE session_id = ? AND seq ${inclusive ? '<=' : '<'} ? '
             'ORDER BY seq DESC LIMIT ?;',
             [sessionId, beforeSeq, fetchLimit],
           )
@@ -1156,6 +1160,46 @@ INNER JOIN (
       hasMoreBefore: hasMoreBefore,
       oldestSeq: seqs.isNotEmpty ? seqs.first : null,
     );
+  }
+
+  /// Loads a single persisted transcript entry by `(sessionId, entryId)`
+  /// without hydrating the full session into memory (`ADR 0007 §4.5`).
+  ({TranscriptEntry entry, int seq})? loadSessionEntryById(
+    String sessionId,
+    String entryId,
+  ) {
+    if (_closed || sessionId.isEmpty || entryId.isEmpty) return null;
+    final rows = _db.select(
+      'SELECT * FROM transcript_entries '
+      'WHERE session_id = ? AND id = ? '
+      'LIMIT 1;',
+      [sessionId, entryId],
+    );
+    if (rows.isEmpty) return null;
+    final parsed = _deserializeEntry(rows.first);
+    if (parsed == null) return null;
+    return (entry: parsed, seq: (rows.first['seq'] as int?) ?? 0);
+  }
+
+  /// Loads only `tool_call` rows for [sessionId] (bounded to that single
+  /// session) so `session.diffs.read` can assemble consolidated diffs without
+  /// hydrating prose or image entries into memory.
+  List<ToolCallEntry> loadSessionToolCallEntries(String sessionId) {
+    if (_closed || sessionId.isEmpty) return const <ToolCallEntry>[];
+    final rows = _db.select(
+      'SELECT * FROM transcript_entries '
+      "WHERE session_id = ? AND kind = 'tool_call' "
+      'ORDER BY seq ASC;',
+      [sessionId],
+    );
+    final out = <ToolCallEntry>[];
+    for (final row in rows) {
+      final parsed = _deserializeEntry(row);
+      if (parsed is ToolCallEntry) {
+        out.add(parsed);
+      }
+    }
+    return List<ToolCallEntry>.unmodifiable(out);
   }
 
   /// Restores all saved sessions in cold state (`isColdRestored: true`, 0% CPU).

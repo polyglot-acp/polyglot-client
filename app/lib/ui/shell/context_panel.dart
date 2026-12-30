@@ -32,6 +32,7 @@ import '../features/log/log_tab.dart';
 import '../features/plan/plan_tab.dart';
 import '../features/preview/preview_plugin.dart';
 import '../features/review/review_tab.dart';
+import '../features/transcript/widgets/remote_catalog_detail_widgets.dart';
 import '../features/usage/usage_widgets.dart';
 
 /// Views hosted inside the collapsible right Context Panel.
@@ -215,6 +216,10 @@ final class _ContextPanelState extends State<ContextPanel> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(session.refreshTouchedFileStatuses());
+      if (widget.activeTab == ContextPanelTab.review &&
+          session.isRemoteMirror) {
+        unawaited(session.loadRemoteSessionDiffs());
+      }
     });
   }
 
@@ -625,11 +630,13 @@ final class _ContextPanelState extends State<ContextPanel> {
         ? ContextPanelTab.plan
         : widget.activeTab;
 
+    final hasRemoteReviewCandidates =
+        (widget.activeSession?.isRemoteMirror ?? false) && changes.isNotEmpty;
     final String? reviewBadge = diffs.isNotEmpty
         ? '${diffs.length}'
         : (widget.previewRequest != null
               ? (widget.previewRequest!.lineRangeLabel ?? '1')
-              : null);
+              : (hasRemoteReviewCandidates ? '${changes.length}' : null));
 
     final l10n = context.l10n;
     final (activeLabel, activeBadge) = switch (effectiveTab) {
@@ -698,7 +705,9 @@ final class _ContextPanelState extends State<ContextPanel> {
 
               final quickJumps = <Widget>[
                 if (effectiveTab != ContextPanelTab.review &&
-                    (diffs.isNotEmpty || widget.previewRequest != null))
+                    (diffs.isNotEmpty ||
+                        widget.previewRequest != null ||
+                        hasRemoteReviewCandidates))
                   _QuickJumpButton(
                     key: const ValueKey<String>('qj-review'),
                     tooltip: diffs.isNotEmpty
@@ -1026,22 +1035,36 @@ final class _ContextPanelState extends State<ContextPanel> {
                 offstage: effectiveTab != ContextPanelTab.review,
                 child: ExcludeFocus(
                   excluding: effectiveTab != ContextPanelTab.review,
-                  child: ReviewTab(
-                    diffs: diffs,
-                    workspacePath: state?.workspacePath,
-                    previewRequest: widget.previewRequest,
-                    previewRequestRevision: widget.previewRequestRevision,
-                    focusedToolCallId: effectiveFocusedToolCallId,
-                    focusRevision: widget.reviewFocusRevision,
-                    externalRefreshToken: externalRefreshToken,
-                    onOpenFileLink: widget.onOpenFileLink,
-                    onOpenImageLightbox: widget.onOpenImageLightbox,
-                    settings: widget.settings,
-                    remoteFileReader: widget.remoteFileReader,
-                    remoteFileWriter: widget.remoteFileWriter,
-                    remoteNodeId: widget.remoteNodeId,
-                    remoteNodeName: widget.remoteNodeName,
-                  ),
+                  child: (diffs.isEmpty &&
+                          widget.previewRequest == null &&
+                          state?.remoteCatalog != null &&
+                          (state!.remoteCatalog!.diffsLoading ||
+                              state.remoteCatalog!.diffsError != null))
+                      ? RemoteReviewDiffsStatusBanner(
+                          isLoading: state.remoteCatalog!.diffsLoading,
+                          error: state.remoteCatalog!.diffsError,
+                          onRetry: widget.activeSession != null
+                              ? () => unawaited(
+                                  widget.activeSession!.loadRemoteSessionDiffs(),
+                                )
+                              : null,
+                        )
+                      : ReviewTab(
+                          diffs: diffs,
+                          workspacePath: state?.workspacePath,
+                          previewRequest: widget.previewRequest,
+                          previewRequestRevision: widget.previewRequestRevision,
+                          focusedToolCallId: effectiveFocusedToolCallId,
+                          focusRevision: widget.reviewFocusRevision,
+                          externalRefreshToken: externalRefreshToken,
+                          onOpenFileLink: widget.onOpenFileLink,
+                          onOpenImageLightbox: widget.onOpenImageLightbox,
+                          settings: widget.settings,
+                          remoteFileReader: widget.remoteFileReader,
+                          remoteFileWriter: widget.remoteFileWriter,
+                          remoteNodeId: widget.remoteNodeId,
+                          remoteNodeName: widget.remoteNodeName,
+                        ),
                 ),
               ),
             ],

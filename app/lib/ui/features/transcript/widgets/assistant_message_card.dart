@@ -18,6 +18,7 @@ import '../../settings/settings_primitives.dart';
 import '../branch_entries_view.dart';
 import '../turn_stats_footer.dart';
 import 'merged_branch_group_card.dart';
+import 'remote_catalog_detail_widgets.dart';
 import 'transcript_entry_primitives.dart';
 
 /// Renders an assistant turn response including optional multi-model header,
@@ -46,6 +47,8 @@ final class AssistantMessageCard extends StatelessWidget {
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.remoteFileLoader,
+    this.onTraceExpandedChanged,
+    this.remoteCatalogForTrace,
   });
 
   final SessionSnapshot state;
@@ -75,6 +78,10 @@ final class AssistantMessageCard extends StatelessWidget {
   final void Function(List<LightboxImageItem> items, {int initialIndex})?
   onOpenImageLightbox;
   final RemoteAssetPreviewLoader? remoteFileLoader;
+  final void Function(String traceEntryId, bool expanded)?
+  onTraceExpandedChanged;
+  final RemoteCatalogEntryBinding? Function(String traceEntryId)?
+  remoteCatalogForTrace;
 
   @override
   Widget build(BuildContext context) {
@@ -240,12 +247,19 @@ final class AssistantMessageCard extends StatelessWidget {
             ),
             onOpenDiffInReview: onOpenDiffInReview,
             remoteFileLoader: remoteFileLoader,
+            onThoughtExpandedChanged: onTraceExpandedChanged,
+            onToolExpandedChanged: onTraceExpandedChanged,
+            remoteCatalogForTrace: remoteCatalogForTrace,
           )
         : null;
+
+    final isTextIncomplete =
+        state.remoteCatalog?.entryMeta(message.id)?.isTextIncomplete ?? false;
 
     final body =
         (provenanceChip == null &&
             landedTraceWidget == null &&
+            !isTextIncomplete &&
             goalOutcome == null &&
             footer == null)
         ? md
@@ -262,6 +276,10 @@ final class AssistantMessageCard extends StatelessWidget {
                 if (hasMarkdownBody) const SizedBox(height: 4),
               ],
               if (hasMarkdownBody) md,
+              if (isTextIncomplete) ...[
+                const SizedBox(height: 6),
+                RemoteCatalogIncompleteBanner(entryKey: message.id),
+              ],
               if (goalOutcome != null) ...[
                 const SizedBox(height: 10),
                 SelectionContainer.disabled(

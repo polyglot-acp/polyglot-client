@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'hub_catalog_types.dart';
 import 'hub_protocol_types.dart';
 
 /// Connection lifecycle state of `HubClientTransport` and desktop
@@ -9,25 +10,6 @@ enum HubRelayConnectionState {
   connecting,
   connected,
   error,
-}
-
-/// Paginated reverse-chronological slice of remote session transcript entries
-/// returned by `session.entries.page`.
-@immutable
-final class RemoteSessionEntriesPage {
-  const RemoteSessionEntriesPage({
-    required this.entries,
-    required this.rawEntries,
-    required this.hasMoreBefore,
-    this.oldestSeq,
-    this.totalEntryCount,
-  });
-
-  final List<HubRemoteTranscriptEntry> entries;
-  final List<Map<String, Object?>> rawEntries;
-  final bool hasMoreBefore;
-  final int? oldestSeq;
-  final int? totalEntryCount;
 }
 
 /// Live client-side mirror of a subscribed session running on a remote peer Node.
@@ -43,10 +25,11 @@ final class RemoteSessionMirror {
     this.lastSeq = 0,
     this.isSubscribed = false,
     this.hasMoreBefore = false,
-    this.oldestSeq,
+    this.nextBeforeCursor,
     this.totalEntryCount,
     this.loadingMoreBefore = false,
     this.loadMoreError,
+    this.subscribeError,
   });
 
   final String nodeId;
@@ -58,10 +41,11 @@ final class RemoteSessionMirror {
   final int lastSeq;
   final bool isSubscribed;
   final bool hasMoreBefore;
-  final int? oldestSeq;
+  final CatalogPageCursor? nextBeforeCursor;
   final int? totalEntryCount;
   final bool loadingMoreBefore;
   final String? loadMoreError;
+  final String? subscribeError;
 
   String get status => header?.status ?? 'idle';
 
@@ -73,12 +57,14 @@ final class RemoteSessionMirror {
     int? lastSeq,
     bool? isSubscribed,
     bool? hasMoreBefore,
-    int? oldestSeq,
-    bool clearOldestSeq = false,
+    CatalogPageCursor? nextBeforeCursor,
+    bool clearNextBeforeCursor = false,
     int? totalEntryCount,
     bool? loadingMoreBefore,
     String? loadMoreError,
     bool clearLoadMoreError = false,
+    String? subscribeError,
+    bool clearSubscribeError = false,
   }) => RemoteSessionMirror(
     nodeId: nodeId,
     sessionId: sessionId,
@@ -89,11 +75,16 @@ final class RemoteSessionMirror {
     lastSeq: lastSeq ?? this.lastSeq,
     isSubscribed: isSubscribed ?? this.isSubscribed,
     hasMoreBefore: hasMoreBefore ?? this.hasMoreBefore,
-    oldestSeq: clearOldestSeq ? null : (oldestSeq ?? this.oldestSeq),
+    nextBeforeCursor: clearNextBeforeCursor
+        ? null
+        : (nextBeforeCursor ?? this.nextBeforeCursor),
     totalEntryCount: totalEntryCount ?? this.totalEntryCount,
     loadingMoreBefore: loadingMoreBefore ?? this.loadingMoreBefore,
     loadMoreError: clearLoadMoreError
         ? null
         : (loadMoreError ?? this.loadMoreError),
+    subscribeError: clearSubscribeError
+        ? null
+        : (subscribeError ?? this.subscribeError),
   );
 }

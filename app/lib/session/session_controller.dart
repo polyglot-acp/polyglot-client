@@ -9,6 +9,7 @@ import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
 import '../infra/app_paths.dart';
+import '../infra/hub_protocol.dart' show HubRemoteFileBytesResult;
 import '../infra/polyglot_browser_mcp_server.dart';
 import '../infra/polyglot_cu_mcp_server.dart';
 import '../infra/polyglot_local_api_server.dart';
@@ -655,6 +656,67 @@ final class SessionController extends ChangeNotifier {
       );
       notifyListeners();
     }
+  }
+
+  /// Requests on-demand detail parts for an expanded remote catalog card
+  /// (`ToolCallRow`, `PolyglotThoughtRow`, `LocalShellCard`, or `landedTrace`
+  /// item) via `session.entry.detail.get` (`ADR 0007 §4.5`).
+  Future<void> requestRemoteEntryDetail(
+    String entryId, {
+    String? traceEntryId,
+    bool forceRetry = false,
+  }) async {
+    final remote = _remoteDelegate;
+    if (_disposed || remote == null) return;
+    await remote.onRequestEntryDetail?.call(
+      entryId,
+      traceEntryId: traceEntryId,
+      forceRetry: forceRetry,
+    );
+  }
+
+  /// Collapses an expanded remote catalog card, immediately stopping any
+  /// running-entry detail pull without discarding cached detail bodies.
+  void collapseRemoteEntryDetail(String entryId, {String? traceEntryId}) {
+    final remote = _remoteDelegate;
+    if (_disposed || remote == null) return;
+    remote.onCollapseEntryDetail?.call(entryId, traceEntryId: traceEntryId);
+  }
+
+  /// Loads the next detail page for an oversized pending remote approval
+  /// (`ADR 0007 §4.7`).
+  Future<void> loadMoreRemoteApprovalDetail(String approvalId) async {
+    final remote = _remoteDelegate;
+    if (_disposed || remote == null) return;
+    await remote.onLoadMoreApprovalDetail?.call(approvalId);
+  }
+
+  /// Fetches consolidated diffs on demand for a remote mirrored session via
+  /// `session.diffs.read` when the Review panel is opened (`ADR 0007 §3.2`).
+  Future<void> loadRemoteSessionDiffs({bool includeContent = true}) async {
+    final remote = _remoteDelegate;
+    if (_disposed || remote == null) return;
+    await remote.onLoadSessionDiffs?.call(includeContent: includeContent);
+  }
+
+  /// Streams raw image bytes for an expanded remote `ImageAssetRef` via the
+  /// HTTP binary channel (`GET /v1/nodes/{nodeId}/files/raw`).
+  Future<HubRemoteFileBytesResult?> fetchRemoteEntryAssetBytes({
+    required String entryId,
+    required String assetId,
+    String? traceEntryId,
+    int? maxWidth,
+  }) async {
+    final remote = _remoteDelegate;
+    if (_disposed || remote == null || remote.onFetchEntryAssetBytes == null) {
+      return null;
+    }
+    return remote.onFetchEntryAssetBytes!(
+      entryId: entryId,
+      assetId: assetId,
+      traceEntryId: traceEntryId,
+      maxWidth: maxWidth,
+    );
   }
 
   // ── Internal state & persistence primitives ───────────────────────────────
