@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
+import 'package:flutter/foundation.dart' show Listenable;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
@@ -20,6 +21,38 @@ import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
 import 'helpers/test_fakes.dart';
+
+/// Waits for [predicate] by subscribing to [listenable] notifications without
+/// polling or fixed delays, failing with a descriptive [TimeoutException] if
+/// the outer [timeout] expires.
+Future<void> _waitForListenable(
+  Listenable listenable,
+  bool Function() predicate, {
+  required String description,
+  Duration timeout = const Duration(seconds: 15),
+}) async {
+  if (predicate()) return;
+  final completer = Completer<void>();
+  void onNotify() {
+    if (!completer.isCompleted && predicate()) {
+      completer.complete();
+    }
+  }
+
+  listenable.addListener(onNotify);
+  try {
+    if (predicate()) return;
+    await completer.future.timeout(
+      timeout,
+      onTimeout: () => throw TimeoutException(
+        'Timed out after ${timeout.inSeconds}s waiting for $description',
+        timeout,
+      ),
+    );
+  } finally {
+    listenable.removeListener(onNotify);
+  }
+}
 
 void main() {
   final nativeBindings = AcpdFfiBindings.tryOpen();
@@ -265,10 +298,12 @@ void main() {
 
         // Provider switch mid-thread inside Rust.
         await restored.switchProvider(targetProfile: profileB);
-        await waitUntilCondition(
+        await _waitForListenable(
+          restored,
           () =>
               restored.state.agentProfileId == profileB.id &&
               restored.state.entries.whereType<ProviderHandoffEntry>().isNotEmpty,
+          description: 'provider switch to ${profileB.id} with ProviderHandoffEntry',
         );
         expect(restored.state.agentProfileId, profileB.id);
         expect(
@@ -280,6 +315,7 @@ void main() {
         final workspaceService = WorkspaceService(settingsService: settings);
         addTearDown(workspaceService.dispose);
         final relayedOut = <HubEnvelope>[];
+        final forwardedSnapshot = Completer<void>();
         final hostHandler = RelayHostHandler(
           settingsService: settings,
           workspaceService: workspaceService,
@@ -291,7 +327,13 @@ void main() {
           isRegisteredAsNode: () => true,
           getLocalNodeId: () => 'paired-node-99',
           getLocalDeviceName: () => 'Test Host',
-          sendEnvelope: relayedOut.add,
+          sendEnvelope: (envelope) {
+            relayedOut.add(envelope);
+            if (envelope.type == HubMessageType.sessionSnapshot &&
+                !forwardedSnapshot.isCompleted) {
+              forwardedSnapshot.complete();
+            }
+          },
         );
         addTearDown(hostHandler.dispose);
 
@@ -302,8 +344,11 @@ void main() {
             payload: <String, Object?>{'sessionId': sessionId},
           ),
         );
-        await waitUntilCondition(
-          () => relayedOut.any((e) => e.type == HubMessageType.sessionSnapshot),
+        await forwardedSnapshot.future.timeout(
+          const Duration(seconds: 15),
+          onTimeout: () => throw TimeoutException(
+            'Timed out after 15s waiting for RelayHostHandler sessionSnapshot',
+          ),
         );
         final forwardedSnaps = relayedOut
             .where((e) => e.type == HubMessageType.sessionSnapshot)
@@ -325,7 +370,8 @@ void main() {
 
         // Wait until Agent B finishes turn and zero-diff deltas flow to both
         // local restored controller and remote relayedOut!
-        await waitUntilCondition(
+        await _waitForListenable(
+          restored,
           () =>
               restored.state.status == SessionStatus.idle &&
               restored.state.entries.whereType<AssistantMessageEntry>().any(
@@ -333,7 +379,7 @@ void main() {
                     e.text.contains('[AgentB|new|opt=allow_always]') &&
                     e.text.contains('Remote prompt via zero-diff Rust relay'),
               ),
-          timeout: const Duration(seconds: 15),
+          description: 'AgentB remote turn completion and idle status',
         );
 
         final agentBAnswers = restored.state.entries
@@ -430,13 +476,25 @@ void main() {
         final turn1 = session.sendPrompt('Turn 1');
         await firstPerm.future.timeout(const Duration(seconds: 15));
 
-        // Enqueue 2 prompts while Turn 1 is waiting on approval.
+        // Enqueue 2 prompts sequentially while Turn 1 is waiting on approval so
+        // async FFI envelope dispatch cannot reorder alpha and beta before
+        // Rust appends them to the FIFO queue.
         session.enqueuePrompt('Queued alpha');
+        await _waitForListenable(
+          session,
+          () =>
+              session.state.queuedPrompts.length == 1 &&
+              session.state.queuedPrompts.first.text == 'Queued alpha',
+          description: 'QueueReplace containing Queued alpha',
+        );
         session.enqueuePrompt('Queued beta');
-
-        // Wait until Rust emits QueueReplace with both items.
-        await waitUntilCondition(
-          () => session.state.queuedPrompts.length == 2,
+        await _waitForListenable(
+          session,
+          () =>
+              session.state.queuedPrompts.length == 2 &&
+              session.state.queuedPrompts.first.text == 'Queued alpha' &&
+              session.state.queuedPrompts.last.text == 'Queued beta',
+          description: 'QueueReplace containing Queued alpha followed by Queued beta',
         );
         expect(session.state.queuedPrompts.length, 2);
         final firstQueuedId = session.state.queuedPrompts.first.id;
@@ -444,10 +502,14 @@ void main() {
         // Update first item text and pause queue (strict FIFO order preserved).
         session.updateQueuedPrompt(firstQueuedId, text: 'Queued alpha edited');
         session.pauseQueue();
-        await waitUntilCondition(
+        await _waitForListenable(
+          session,
           () =>
               session.state.isQueuePaused &&
-              session.state.queuedPrompts.first.text == 'Queued alpha edited',
+              session.state.queuedPrompts.length == 2 &&
+              session.state.queuedPrompts.first.text == 'Queued alpha edited' &&
+              session.state.queuedPrompts.last.text == 'Queued beta',
+          description: 'queue pause and edit of first queued prompt',
         );
 
         expect(session.state.isQueuePaused, isTrue);
@@ -459,19 +521,24 @@ void main() {
         await turn1.timeout(const Duration(seconds: 15));
 
         // Because queue is paused, neither queued prompt drained yet!
-        await waitUntilCondition(() => session.state.status == SessionStatus.idle);
+        await _waitForListenable(
+          session,
+          () => session.state.status == SessionStatus.idle,
+          description: 'session to reach idle after Turn 1 while queue is paused',
+        );
         expect(session.state.queuedPrompts.length, 2);
 
         // Resume queue -> Rust drains 'Queued alpha edited' then 'Queued beta' in strict FIFO order!
         await session.resumeQueue();
-        await waitUntilCondition(
+        await _waitForListenable(
+          session,
           () =>
               session.state.queuedPrompts.isEmpty &&
               session.state.status == SessionStatus.idle &&
               session.state.entries
                   .whereType<AssistantMessageEntry>()
                   .any((e) => e.text.contains('Queued beta')),
-          timeout: const Duration(seconds: 15),
+          description: 'paused queue to drain Queued alpha edited and Queued beta',
         );
 
         expect(session.state.queuedPrompts, isEmpty);
