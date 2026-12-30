@@ -12,8 +12,9 @@ const int kHubProtocolVersion = 1;
 /// Distinguishes explicit user-initiated `session.subscribe` requests from
 /// automatic reconnect, resume, node-online, or resync resubscribes.
 ///
-/// Hub treats missing or unknown wire values as [auto], so only explicit
-/// [manual] subscriptions reset a node's oversize circuit breaker.
+/// Hub requires this field on `session.subscribe` (rejecting missing or unknown
+/// values with `invalid_payload`), and only explicit [manual] subscriptions
+/// reset a node's oversize circuit breaker.
 enum HubSubscribeTrigger {
   manual('manual'),
   auto('auto');
