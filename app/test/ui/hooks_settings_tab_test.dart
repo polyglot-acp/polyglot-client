@@ -37,113 +37,180 @@ void main() {
   testWidgets(
     'HooksSettingsTab renders built-in toggle, workspace SHA-256 trust flow, and user CRUD',
     (WidgetTester tester) async {
-      final tmpDir = Directory.systemTemp.createTempSync('polyglot_hooks_ui_');
-      final wsDir = Directory(p.join(tmpDir.path, 'repo'))..createSync();
-      addTearDown(() {
-        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
-      });
+      VoidCallback? onFakeAsyncMicrotask;
+      await runZoned(
+        () async {
+          final tmpDir = Directory.systemTemp.createTempSync(
+            'polyglot_hooks_ui_',
+          );
+          final wsDir = Directory(p.join(tmpDir.path, 'repo'))..createSync();
+          addTearDown(() {
+            if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+          });
 
-      final wsHooks = File(p.join(wsDir.path, '.polyglot', 'hooks.json'));
-      wsHooks.parent.createSync(recursive: true);
-      wsHooks.writeAsStringSync(
-        jsonEncode(<String, Object?>{
-          'schemaVersion': 1,
-          'hooks': <Object?>[
-            <String, Object?>{
-              'id': 'ws-cmd-hook',
-              'name': 'Workspace Command Check',
-              'type': 'command',
-              'events': <String>['before_prompt'],
-              'command': 'echo',
-              'args': <String>['{}'],
-            },
-          ],
-        }),
-      );
+          final wsHooks = File(p.join(wsDir.path, '.polyglot', 'hooks.json'));
+          wsHooks.parent.createSync(recursive: true);
+          wsHooks.writeAsStringSync(
+            jsonEncode(<String, Object?>{
+              'schemaVersion': 1,
+              'hooks': <Object?>[
+                <String, Object?>{
+                  'id': 'ws-cmd-hook',
+                  'name': 'Workspace Command Check',
+                  'type': 'command',
+                  'events': <String>['before_prompt'],
+                  'command': 'echo',
+                  'args': <String>['{}'],
+                },
+              ],
+            }),
+          );
 
-      final settingsService = SettingsService(
-        store: JsonStore(filePath: p.join(tmpDir.path, 'settings.json')),
-      );
-      final pipeline = SessionHookPipeline();
-      final hooksService = HooksConfigService(
-        userConfigFilePath: p.join(tmpDir.path, 'hooks.json'),
-        trustStoreFilePath: p.join(tmpDir.path, 'hook_trust.json'),
-        pipeline: pipeline,
-      );
-      addTearDown(hooksService.dispose);
+          final settingsService = SettingsService(
+            store: JsonStore(filePath: p.join(tmpDir.path, 'settings.json')),
+          );
+          final pipeline = SessionHookPipeline();
+          final hooksService = HooksConfigService(
+            userConfigFilePath: p.join(tmpDir.path, 'hooks.json'),
+            trustStoreFilePath: p.join(tmpDir.path, 'hook_trust.json'),
+            pipeline: pipeline,
+          );
+          addTearDown(hooksService.dispose);
 
-      await tester.runAsync(() async {
-        await hooksService.load(workspacePath: wsDir.path);
-        await hooksService.upsertUserRule(
-          const HookRuleConfig(
-            id: 'user-webhook-1',
-            name: 'Audit Webhook',
-            type: HookRuleType.http,
-            events: <HookEventKind>[HookEventKind.afterTurn],
-            url: 'https://hooks.example.com/audit',
-          ),
-        );
-      });
+          await tester.runAsync(() async {
+            await hooksService.load(workspacePath: wsDir.path);
+            await hooksService.upsertUserRule(
+              const HookRuleConfig(
+                id: 'user-webhook-1',
+                name: 'Audit Webhook',
+                type: HookRuleType.http,
+                events: <HookEventKind>[HookEventKind.afterTurn],
+                url: 'https://hooks.example.com/audit',
+              ),
+            );
+          });
 
-      var hooksChangedCount = 0;
-      final hooksChanged = Completer<void>();
-      final openedPath = Completer<String>();
+          var hooksChangedCount = 0;
+          final hooksChanged = Completer<void>();
+          final openedPath = Completer<String>();
 
-      tester.view.physicalSize = const Size(1200, 1400);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
+          tester.view.physicalSize = const Size(1200, 1400);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
 
-      await tester.pumpWidget(
-        wrapTab(
-          HooksSettingsTab(
-            settingsService: settingsService,
-            hooksConfigService: hooksService,
-            onHooksChanged: () {
-              hooksChangedCount++;
-              if (!hooksChanged.isCompleted) hooksChanged.complete();
-            },
-            onOpenFilePath: (path) {
-              if (!openedPath.isCompleted) openedPath.complete(path);
-            },
-          ),
+          await tester.pumpWidget(
+            wrapTab(
+              HooksSettingsTab(
+                settingsService: settingsService,
+                hooksConfigService: hooksService,
+                onHooksChanged: () {
+                  hooksChangedCount++;
+                  if (!hooksChanged.isCompleted) hooksChanged.complete();
+                },
+                onOpenFilePath: (path) {
+                  if (!openedPath.isCompleted) openedPath.complete(path);
+                },
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Verify built-in section, workspace untrusted card, and user rule render.
+          expect(find.text('Recent session digest'), findsOneWidget);
+          expect(find.text('Workspace Command Check'), findsOneWidget);
+          expect(find.text('Audit Webhook'), findsOneWidget);
+          expect(find.text('Trust workspace hooks'), findsOneWidget);
+
+          Future<void> waitForCompletion(
+            Future<Object?> future,
+            bool Function() isDone, {
+            required String description,
+            Duration timeout = const Duration(seconds: 15),
+          }) async {
+            final stopwatch = Stopwatch()..start();
+            while (!isDone()) {
+              final remaining = timeout - stopwatch.elapsed;
+              if (remaining <= Duration.zero) {
+                throw TimeoutException(
+                  'Timed out after ${timeout.inSeconds}s waiting for $description',
+                  timeout,
+                );
+              }
+              if (tester.binding.microtaskCount > 0) {
+                await tester.pump();
+                continue;
+              }
+              final timedOut = await tester.runAsync<bool>(() async {
+                final wake = Completer<void>();
+                void trigger() {
+                  if (!wake.isCompleted) wake.complete();
+                }
+
+                onFakeAsyncMicrotask = trigger;
+                try {
+                  if (isDone() || tester.binding.microtaskCount > 0) {
+                    return false;
+                  }
+                  await Future.any<void>(<Future<void>>[
+                    future.then<void>((_) {}),
+                    wake.future,
+                  ]).timeout(remaining);
+                  return false;
+                } on TimeoutException {
+                  return true;
+                } finally {
+                  if (identical(onFakeAsyncMicrotask, trigger)) {
+                    onFakeAsyncMicrotask = null;
+                  }
+                }
+              });
+              if (timedOut ?? false) {
+                throw TimeoutException(
+                  'Timed out after ${timeout.inSeconds}s waiting for $description',
+                  timeout,
+                );
+              }
+              await tester.pump();
+            }
+          }
+
+          // Approve workspace trust via UI button.
+          await tester.ensureVisible(find.text('Trust workspace hooks'));
+          await tester.tap(find.text('Trust workspace hooks'));
+          await waitForCompletion(
+            hooksChanged.future,
+            () => hooksChanged.isCompleted,
+            description: 'onHooksChanged after tapping Trust workspace hooks',
+          );
+          await tester.pumpAndSettle();
+
+          expect(hooksChanged.isCompleted, isTrue);
+          expect(hooksService.workspaceSnapshot!.isTrusted, isTrue);
+          expect(find.text('Revoke trust'), findsOneWidget);
+          expect(hooksChangedCount, greaterThanOrEqualTo(1));
+
+          // Open hooks.json button on the user section delegates to onOpenFilePath.
+          final openButtons = find.text('Open hooks.json');
+          expect(openButtons, findsNWidgets(2));
+          await tester.ensureVisible(openButtons.last);
+          await tester.tap(openButtons.last);
+          await waitForCompletion(
+            openedPath.future,
+            () => openedPath.isCompleted,
+            description: 'onOpenFilePath after tapping Open hooks.json',
+          );
+          await tester.pumpAndSettle();
+          expect(openedPath.isCompleted, isTrue);
+          expect(await openedPath.future, endsWith('hooks.json'));
+        },
+        zoneSpecification: ZoneSpecification(
+          scheduleMicrotask: (self, parent, zone, fn) {
+            parent.scheduleMicrotask(zone, fn);
+            onFakeAsyncMicrotask?.call();
+          },
         ),
       );
-      await tester.pumpAndSettle();
-
-      // Verify built-in section, workspace untrusted card, and user rule render.
-      expect(find.text('Recent session digest'), findsOneWidget);
-      expect(find.text('Workspace Command Check'), findsOneWidget);
-      expect(find.text('Audit Webhook'), findsOneWidget);
-      expect(find.text('Trust workspace hooks'), findsOneWidget);
-
-      Future<void> pumpUntil(bool Function() condition) async {
-        for (var i = 0; i < 200 && !condition(); i++) {
-          await tester.runAsync(() => Future<void>(() {}));
-          await tester.pump();
-        }
-      }
-
-      // Approve workspace trust via UI button.
-      await tester.ensureVisible(find.text('Trust workspace hooks'));
-      await tester.tap(find.text('Trust workspace hooks'));
-      await pumpUntil(() => hooksChanged.isCompleted);
-      await tester.pumpAndSettle();
-
-      expect(hooksChanged.isCompleted, isTrue);
-      expect(hooksService.workspaceSnapshot!.isTrusted, isTrue);
-      expect(find.text('Revoke trust'), findsOneWidget);
-      expect(hooksChangedCount, greaterThanOrEqualTo(1));
-
-      // Open hooks.json button on the user section delegates to onOpenFilePath.
-      final openButtons = find.text('Open hooks.json');
-      expect(openButtons, findsNWidgets(2));
-      await tester.ensureVisible(openButtons.last);
-      await tester.tap(openButtons.last);
-      await pumpUntil(() => openedPath.isCompleted);
-      await tester.pumpAndSettle();
-      expect(openedPath.isCompleted, isTrue);
-      expect(await openedPath.future, endsWith('hooks.json'));
     },
   );
 }
