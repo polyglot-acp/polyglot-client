@@ -29,10 +29,13 @@ import '../helpers/fake_acpd_engine_bridge.dart';
 import '../helpers/test_fakes.dart';
 
 /// Shared single-invariant assertion for sustained-fault quietness:
-/// while a fault persists, reconnect rate, wire traffic, and memory must stay
-/// bounded instead of growing without limit.
+/// while a fault persists (and is proven to have fired at least
+/// [minFaultTriggers] times), reconnect rate, wire traffic, and memory must
+/// stay bounded instead of growing without limit.
 void _expectQuietUnderSustainedFault({
   required String faultName,
+  required int faultTriggerCount,
+  required int minFaultTriggers,
   required int secondHalfReconnects,
   required int maxSecondHalfReconnects,
   required int totalWireBytes,
@@ -40,6 +43,13 @@ void _expectQuietUnderSustainedFault({
   required int rssDeltaBytes,
   required int maxRssDeltaBytes,
 }) {
+  expect(
+    faultTriggerCount,
+    greaterThanOrEqualTo(minFaultTriggers),
+    reason:
+        '[$faultName] fault did not fire enough times to prove quietness '
+        '(faultTriggerCount=$faultTriggerCount < $minFaultTriggers)',
+  );
   expect(
     secondHalfReconnects,
     lessThanOrEqualTo(maxSecondHalfReconnects),
@@ -89,6 +99,9 @@ final class _FaultInjectingWsProxy {
 
   final List<DateTime> nodeWsDialTimes = <DateTime>[];
   int totalWireBytes = 0;
+  int faultTriggerCount = 0;
+  int snapshotFramesObserved = 0;
+  bool _closed = false;
   final List<WebSocket> _openSockets = <WebSocket>[];
 
   String get baseUrl => 'http://127.0.0.1:${_server.port}';
@@ -182,6 +195,18 @@ final class _FaultInjectingWsProxy {
       return;
     }
 
+    if (_closed ||
+        downstream.readyState != WebSocket.open ||
+        upstream.readyState != WebSocket.open) {
+      try {
+        await downstream.close();
+      } catch (_) {}
+      try {
+        await upstream.close();
+      } catch (_) {}
+      return;
+    }
+
     final currentMode = mode;
     var faultTriggered = false;
 
@@ -189,6 +214,7 @@ final class _FaultInjectingWsProxy {
       if (faultTriggered) return;
       if (currentMode == _ProxyFaultMode.rejectWith1009) {
         faultTriggered = true;
+        faultTriggerCount += 1;
         onBeforeInjectClose?.call();
         unawaited(
           downstream.close(WebSocketStatus.messageTooBig, 'injected 1009'),
@@ -196,6 +222,7 @@ final class _FaultInjectingWsProxy {
         unawaited(upstream?.close(WebSocketStatus.normalClosure, 'proxy drop'));
       } else if (currentMode == _ProxyFaultMode.abruptDisconnect) {
         faultTriggered = true;
+        faultTriggerCount += 1;
         onBeforeInjectClose?.call();
         // Close without 1009 (simulates proxy masking 1009 into abnormal/1006 drop).
         unawaited(downstream.close());
@@ -207,16 +234,25 @@ final class _FaultInjectingWsProxy {
       (data) {
         if (data is String) {
           totalWireBytes += utf8.encode(data).length;
+          if (data.contains('"session.snapshot"')) {
+            snapshotFramesObserved += 1;
+          }
         } else if (data is List<int>) {
           totalWireBytes += data.length;
         }
         if (currentMode == _ProxyFaultMode.slowStall) {
           // Persist slowness/stall: swallow client frames so replies & heartbeat
           // acks never arrive, forcing watchdog timeout while fault persists.
+          if (!faultTriggered) {
+            faultTriggered = true;
+            faultTriggerCount += 1;
+          }
           return;
         }
         if (upstream != null && upstream.readyState == WebSocket.open) {
-          upstream.add(data);
+          try {
+            upstream.add(data);
+          } catch (_) {}
         }
         if (currentMode == _ProxyFaultMode.rejectWith1009 ||
             currentMode == _ProxyFaultMode.abruptDisconnect) {
@@ -242,13 +278,17 @@ final class _FaultInjectingWsProxy {
           // Only forward initial presence so the connection opens, then stall.
           if (data is String && data.contains('"node.presence"')) {
             if (downstream.readyState == WebSocket.open) {
-              downstream.add(data);
+              try {
+                downstream.add(data);
+              } catch (_) {}
             }
           }
           return;
         }
         if (downstream.readyState == WebSocket.open) {
-          downstream.add(data);
+          try {
+            downstream.add(data);
+          } catch (_) {}
         }
       },
       onDone: () {
@@ -270,12 +310,14 @@ final class _FaultInjectingWsProxy {
   }
 
   Future<void> close() async {
-    for (final ws in _openSockets) {
+    _closed = true;
+    final snapshot = List<WebSocket>.of(_openSockets);
+    _openSockets.clear();
+    for (final ws in snapshot) {
       try {
         await ws.close();
       } catch (_) {}
     }
-    _openSockets.clear();
     await _server.close(force: true);
   }
 }
@@ -364,9 +406,17 @@ final class _InProcess16MiBHub {
     }
   }
 
+  void _safeSend(WebSocket ws, String data) {
+    if (ws.readyState != WebSocket.open) return;
+    try {
+      ws.add(data);
+    } catch (_) {}
+  }
+
   Future<void> _handlePeer(String peerId, WebSocket ws) async {
     _peerSockets[peerId] = ws;
-    ws.add(
+    _safeSend(
+      ws,
       jsonEncode(<String, Object?>{
         'version': 1,
         'id': 'pres_${++_seq}',
@@ -376,101 +426,112 @@ final class _InProcess16MiBHub {
       }),
     );
 
-    await for (final raw in ws) {
-      if (raw is! String) continue;
-      final byteLen = utf8.encode(raw).length;
-      if (byteLen > maxMessageBytes) {
-        await ws.close(
-          WebSocketStatus.messageTooBig,
-          'read limited at ${maxMessageBytes + 1} bytes',
-        );
-        return;
-      }
-      final decoded = (jsonDecode(raw) as Map<Object?, Object?>)
-          .cast<String, Object?>();
-      final type = (decoded['type'] as String?) ?? '';
-      final payload =
-          (decoded['payload'] as Map<Object?, Object?>?)
-              ?.cast<String, Object?>() ??
-          const <String, Object?>{};
-      final id = (decoded['id'] as String?) ?? '';
-
-      if (type == 'node.register') {
-        final nodeId = (payload['nodeId'] as String?) ?? peerId;
-        _nodeToPeer[nodeId] = peerId;
-        // Mirror polyglot-server handleNodeRegister auto-resubscribe for active subs.
-        for (final entry in _subsByNodeSession.entries) {
-          if (entry.value.isEmpty) continue;
-          final parts = entry.key.split('\u0000');
-          if (parts.length == 2 && parts[0] == nodeId) {
-            ws.add(
-              jsonEncode(<String, Object?>{
-                'version': 1,
-                'id': 'autosub_${++_seq}',
-                'type': 'session.subscribe',
-                'nodeId': nodeId,
-                'timestamp': DateTime.now().toUtc().toIso8601String(),
-                'payload': <String, Object?>{
-                  'nodeId': nodeId,
-                  'sessionId': parts[1],
-                },
-              }),
+    try {
+      await for (final raw in ws) {
+        if (raw is! String) continue;
+        final byteLen = utf8.encode(raw).length;
+        if (byteLen > maxMessageBytes) {
+          try {
+            await ws.close(
+              WebSocketStatus.messageTooBig,
+              'read limited at ${maxMessageBytes + 1} bytes',
             );
+          } catch (_) {}
+          return;
+        }
+        final decoded = (jsonDecode(raw) as Map<Object?, Object?>)
+            .cast<String, Object?>();
+        final type = (decoded['type'] as String?) ?? '';
+        final payload =
+            (decoded['payload'] as Map<Object?, Object?>?)
+                ?.cast<String, Object?>() ??
+            const <String, Object?>{};
+        final id = (decoded['id'] as String?) ?? '';
+
+        if (type == 'node.register') {
+          final nodeId = (payload['nodeId'] as String?) ?? peerId;
+          _nodeToPeer[nodeId] = peerId;
+          // Mirror polyglot-server handleNodeRegister auto-resubscribe for active subs.
+          for (final entry in _subsByNodeSession.entries) {
+            if (entry.value.isEmpty) continue;
+            final parts = entry.key.split('\u0000');
+            if (parts.length == 2 && parts[0] == nodeId) {
+              _safeSend(
+                ws,
+                jsonEncode(<String, Object?>{
+                  'version': 1,
+                  'id': 'autosub_${++_seq}',
+                  'type': 'session.subscribe',
+                  'nodeId': nodeId,
+                  'timestamp': DateTime.now().toUtc().toIso8601String(),
+                  'payload': <String, Object?>{
+                    'nodeId': nodeId,
+                    'sessionId': parts[1],
+                  },
+                }),
+              );
+            }
           }
-        }
-      } else if (type == 'session.subscribe') {
-        final nodeId =
-            (payload['nodeId'] as String?) ??
-            (decoded['nodeId'] as String?) ??
-            '';
-        final sessionId = (payload['sessionId'] as String?) ?? '';
-        final key = '$nodeId\u0000$sessionId';
-        _subsByNodeSession.putIfAbsent(key, () => <String>{}).add(peerId);
-        ws.add(
-          jsonEncode(<String, Object?>{
-            'version': 1,
-            'id': 'ack_${++_seq}',
-            'correlationId': id,
-            'type': 'ack',
-            'timestamp': DateTime.now().toUtc().toIso8601String(),
-            'payload': const <String, Object?>{'ok': true},
-          }),
-        );
-        final targetPeer = _nodeToPeer[nodeId];
-        final targetWs = targetPeer != null ? _peerSockets[targetPeer] : null;
-        if (targetWs != null && targetWs.readyState == WebSocket.open) {
-          targetWs.add(raw);
-        }
-      } else if (type == 'node.heartbeat') {
-        ws.add(
-          jsonEncode(<String, Object?>{
-            'version': 1,
-            'id': 'hb_${++_seq}',
-            'correlationId': id,
-            'type': 'ack',
-            'timestamp': DateTime.now().toUtc().toIso8601String(),
-            'payload': const <String, Object?>{'ok': true},
-          }),
-        );
-      } else if (type == 'session.snapshot') {
-        final nodeId = (decoded['nodeId'] as String?) ?? '';
-        final header = (payload['header'] as Map<Object?, Object?>?)
-            ?.cast<String, Object?>();
-        final sessionId =
-            (header?['id'] as String?) ?? (payload['sessionId'] as String?) ?? '';
-        final subs = _subsByNodeSession['$nodeId\u0000$sessionId'];
-        if (subs != null) {
-          for (final subPeer in subs) {
-            final subWs = _peerSockets[subPeer];
-            if (subWs != null && subWs.readyState == WebSocket.open) {
-              subWs.add(raw);
+        } else if (type == 'session.subscribe') {
+          final nodeId =
+              (payload['nodeId'] as String?) ??
+              (decoded['nodeId'] as String?) ??
+              '';
+          final sessionId = (payload['sessionId'] as String?) ?? '';
+          final key = '$nodeId\u0000$sessionId';
+          _subsByNodeSession.putIfAbsent(key, () => <String>{}).add(peerId);
+          _safeSend(
+            ws,
+            jsonEncode(<String, Object?>{
+              'version': 1,
+              'id': 'ack_${++_seq}',
+              'correlationId': id,
+              'type': 'ack',
+              'timestamp': DateTime.now().toUtc().toIso8601String(),
+              'payload': const <String, Object?>{'ok': true},
+            }),
+          );
+          final targetPeer = _nodeToPeer[nodeId];
+          final targetWs = targetPeer != null ? _peerSockets[targetPeer] : null;
+          if (targetWs != null) {
+            _safeSend(targetWs, raw);
+          }
+        } else if (type == 'node.heartbeat') {
+          _safeSend(
+            ws,
+            jsonEncode(<String, Object?>{
+              'version': 1,
+              'id': 'hb_${++_seq}',
+              'correlationId': id,
+              'type': 'ack',
+              'timestamp': DateTime.now().toUtc().toIso8601String(),
+              'payload': const <String, Object?>{'ok': true},
+            }),
+          );
+        } else if (type == 'session.snapshot') {
+          final nodeId = (decoded['nodeId'] as String?) ?? '';
+          final header = (payload['header'] as Map<Object?, Object?>?)
+              ?.cast<String, Object?>();
+          final sessionId =
+              (header?['id'] as String?) ??
+              (payload['sessionId'] as String?) ??
+              '';
+          final subs = _subsByNodeSession['$nodeId\u0000$sessionId'];
+          if (subs != null) {
+            for (final subPeer in List<String>.of(subs)) {
+              final subWs = _peerSockets[subPeer];
+              if (subWs != null) {
+                _safeSend(subWs, raw);
+              }
             }
           }
         }
       }
-    }
-    if (_peerSockets[peerId] == ws) {
-      _peerSockets.remove(peerId);
+    } catch (_) {
+    } finally {
+      if (_peerSockets[peerId] == ws) {
+        _peerSockets.remove(peerId);
+      }
     }
   }
 
@@ -482,12 +543,13 @@ final class _InProcess16MiBHub {
   }
 
   Future<void> close() async {
-    for (final ws in _peerSockets.values) {
+    final sockets = List<WebSocket>.of(_peerSockets.values);
+    _peerSockets.clear();
+    for (final ws in sockets) {
       try {
         await ws.close();
       } catch (_) {}
     }
-    _peerSockets.clear();
     await _server.close(force: true);
   }
 }
@@ -754,6 +816,8 @@ void main() {
 
           _expectQuietUnderSustainedFault(
             faultName: 'oversized_19MiB_snapshot',
+            faultTriggerCount: proxy.snapshotFramesObserved,
+            minFaultTriggers: 1,
             secondHalfReconnects: secondHalfReconnects,
             maxSecondHalfReconnects: 1,
             totalWireBytes: proxy.totalWireBytes,
@@ -898,6 +962,8 @@ void main() {
 
             _expectQuietUnderSustainedFault(
               faultName: spec.name,
+              faultTriggerCount: proxy.faultTriggerCount,
+              minFaultTriggers: 3,
               secondHalfReconnects: secondHalfReconnects,
               maxSecondHalfReconnects: 2,
               totalWireBytes: proxy.totalWireBytes,
