@@ -1829,5 +1829,67 @@ void main() {
         (nodeId: 'node-desktop-1', sessionId: 'sess-auto'),
       ]);
     });
+
+    test('forwards correlated and unsolicited auto_resubscribe_paused errors via onAutoResubscribePaused', () async {
+      final pausedEvents = <({String nodeId, String sessionId})>[];
+      final secondPaused = Completer<void>();
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-subscribe-paused',
+      );
+      hub.onEnvelope = (socket, env) {
+        if (env.type == HubMessageType.sessionSubscribe) {
+          // 1. Correlated auto_resubscribe_paused (omitting sessionId in payload).
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: HubMessageType.error,
+              correlationId: env.id,
+              nodeId: env.nodeId,
+              payload: const <String, Object?>{
+                'code': 'auto_resubscribe_paused',
+                'message': 'auto-resubscribe paused for node',
+              },
+            ),
+          );
+          // 2. Unsolicited per-node auto_resubscribe_paused (no correlationId).
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: HubMessageType.error,
+              nodeId: env.nodeId,
+              payload: const <String, Object?>{
+                'code': 'auto_resubscribe_paused',
+                'message': 'auto-resubscribe paused on reconnect',
+              },
+            ),
+          );
+        }
+      };
+
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        onAutoResubscribePaused: (nodeId, sessionId) {
+          pausedEvents.add((nodeId: nodeId, sessionId: sessionId));
+          if (pausedEvents.length == 2 && !secondPaused.isCompleted) {
+            secondPaused.complete();
+          }
+        },
+      );
+      addTearDown(transport.dispose);
+
+      await transport.connect();
+      transport.subscribeRemoteSession(
+        'node-desktop-1',
+        'sess-paused',
+        trigger: HubSubscribeTrigger.auto,
+      );
+
+      await secondPaused.future.timeout(const Duration(seconds: 2));
+      expect(pausedEvents, <({String nodeId, String sessionId})>[
+        (nodeId: 'node-desktop-1', sessionId: 'sess-paused'),
+        (nodeId: 'node-desktop-1', sessionId: ''),
+      ]);
+    });
   });
 }
