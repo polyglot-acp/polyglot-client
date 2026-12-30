@@ -292,6 +292,9 @@ final class EntryDetailReassembler {
   bool _missingCursorFault = false;
   String? _faultMessage;
   Set<int>? _fullReloadSeenParts;
+  String? _roundStartDetailTag;
+  bool _roundTagDrifted = false;
+  bool _hasCrossPageTagMismatch = false;
 
   String? get detailTag => _detailTag;
 
@@ -301,10 +304,15 @@ final class EntryDetailReassembler {
 
   String? get faultMessage => _faultMessage;
 
-  /// `true` when more pages remain, a cursor fault occurred, or any part fails
+  bool get hasCrossPageTagMismatch => _hasCrossPageTagMismatch;
+
+  /// `true` when more pages remain, a cursor fault occurred, a multi-part
+  /// paginated round saw `detailTag` drift across pages, or any part fails
   /// contiguous `[0, total)` coverage.
   bool get isIncomplete {
-    if (_missingCursorFault || _hasMore) return true;
+    if (_missingCursorFault || _hasCrossPageTagMismatch || _hasMore) {
+      return true;
+    }
     for (final p in _parts.values) {
       if (!p.isComplete) return true;
     }
@@ -357,6 +365,9 @@ final class EntryDetailReassembler {
     _missingCursorFault = false;
     _faultMessage = null;
     _fullReloadSeenParts = null;
+    _roundStartDetailTag = null;
+    _roundTagDrifted = false;
+    _hasCrossPageTagMismatch = false;
   }
 
   /// Applies one `session.entry.detail.result` page.
@@ -365,9 +376,18 @@ final class EntryDetailReassembler {
   /// vanished trailing parts are pruned once the full reload finishes without
   /// blanking already-displayed content mid-reload.
   void applyPage(SessionEntryDetailResult page, {bool fromStart = false}) {
-    _detailTag = page.detailTag;
     if (page.notModified) {
+      _detailTag = page.detailTag;
       return;
+    }
+    final startingNewRound = fromStart || page.resetToStart || !_hasMore;
+    if (startingNewRound) {
+      _roundStartDetailTag = page.detailTag;
+      _roundTagDrifted = false;
+      _hasCrossPageTagMismatch = false;
+    } else if (_roundStartDetailTag != null &&
+        page.detailTag != _roundStartDetailTag) {
+      _roundTagDrifted = true;
     }
     if (page.resetToStart) {
       _parts.clear();
@@ -384,15 +404,28 @@ final class EntryDetailReassembler {
     _hasMore = page.hasMore;
     _nextCursor = page.nextCursor;
     if (page.hasMore && page.nextCursor == null) {
+      _detailTag = page.detailTag;
       _missingCursorFault = true;
       _faultMessage = 'Detail page reported hasMore=true with null nextCursor.';
     } else {
       _missingCursorFault = false;
       _faultMessage = null;
-      if (!page.hasMore && _fullReloadSeenParts != null) {
-        final seen = _fullReloadSeenParts!;
-        _parts.removeWhere((idx, _) => !seen.contains(idx));
-        _fullReloadSeenParts = null;
+      if (!page.hasMore) {
+        if (_fullReloadSeenParts != null) {
+          final seen = _fullReloadSeenParts!;
+          _parts.removeWhere((idx, _) => !seen.contains(idx));
+          _fullReloadSeenParts = null;
+        }
+        if (_roundTagDrifted && _parts.length > 1) {
+          _hasCrossPageTagMismatch = true;
+          _faultMessage =
+              'Detail tag changed mid-pagination across multiple parts.';
+          _detailTag = _roundStartDetailTag;
+        } else {
+          _detailTag = page.detailTag;
+        }
+      } else if (startingNewRound) {
+        _detailTag = page.detailTag;
       }
     }
   }
@@ -406,6 +439,9 @@ final class EntryDetailReassembler {
     _parts.clear();
     _missingCursorFault = false;
     _faultMessage = null;
+    _roundStartDetailTag = null;
+    _roundTagDrifted = false;
+    _hasCrossPageTagMismatch = false;
     for (final item in items) {
       _applyItem(item);
     }
@@ -576,6 +612,7 @@ final class RunningDetailPullController {
   String? _latestObservedTag;
   Object? _lastError;
   int _epoch = 0;
+  int _mismatchReloadRemaining = 0;
 
   bool get isExpanded => _expanded;
 
@@ -592,6 +629,7 @@ final class RunningDetailPullController {
     _expanded = true;
     _lastError = null;
     if (!_inFlight) {
+      _mismatchReloadRemaining = 1;
       unawaited(_startPull());
     } else {
       _pendingFollowUp = true;
@@ -603,6 +641,7 @@ final class RunningDetailPullController {
     final wasInFlight = _inFlight;
     _expanded = false;
     _pendingFollowUp = false;
+    _mismatchReloadRemaining = 0;
     _epoch++;
     _inFlight = false;
     if (wasInFlight) {
@@ -626,12 +665,15 @@ final class RunningDetailPullController {
     if (nextDetailTag.isEmpty || nextDetailTag == _latestObservedTag) return;
     _latestObservedTag = nextDetailTag;
     if (!_expanded) return;
-    if (reassembler.detailTag == nextDetailTag && !reassembler.hasMore) return;
+    if (reassembler.detailTag == nextDetailTag && !reassembler.isIncomplete) {
+      return;
+    }
     if (_inFlight) {
       _pendingFollowUp = true;
       return;
     }
     _lastError = null;
+    _mismatchReloadRemaining = 1;
     unawaited(_startPull());
   }
 
@@ -642,6 +684,7 @@ final class RunningDetailPullController {
     }
     _lastError = null;
     if (!_inFlight) {
+      _mismatchReloadRemaining = 1;
       unawaited(_startPull());
     }
   }
@@ -677,7 +720,9 @@ final class RunningDetailPullController {
       // If no newer catalog delta arrived while this RPC was in flight, the
       // host response's detailTag is authoritative (it may already be ahead of
       // the last delta we saw). Syncing prevents an infinite spin loop.
-      if (!_pendingFollowUp && reassembler.detailTag != null) {
+      if (!_pendingFollowUp &&
+          !reassembler.hasCrossPageTagMismatch &&
+          reassembler.detailTag != null) {
         _latestObservedTag = reassembler.detailTag;
       }
       _lastError = null;
@@ -687,19 +732,33 @@ final class RunningDetailPullController {
       _pendingFollowUp = false;
     } finally {
       if (runEpoch == _epoch) {
-        _inFlight = false;
-        onUpdated?.call();
+        var shouldContinue = false;
         if (_expanded && _lastError == null) {
+          final needsMorePages =
+              reassembler.hasMore && reassembler.nextCursor != null;
+          final needsMismatchReload =
+              !needsMorePages &&
+              reassembler.hasCrossPageTagMismatch &&
+              _mismatchReloadRemaining > 0;
           final needsTagCatchUp =
+              !needsMorePages &&
+              !reassembler.hasCrossPageTagMismatch &&
               _pendingFollowUp &&
               (_latestObservedTag == null ||
                   reassembler.detailTag != _latestObservedTag);
-          final needsMorePages =
-              reassembler.hasMore && reassembler.nextCursor != null;
-          if (needsMorePages || needsTagCatchUp) {
+          if (needsMorePages || needsMismatchReload || needsTagCatchUp) {
+            if (needsMismatchReload) {
+              _mismatchReloadRemaining--;
+            }
             _pendingFollowUp = false;
-            unawaited(_startPull());
+            shouldContinue = true;
           }
+        }
+        _inFlight = false;
+        if (shouldContinue) {
+          unawaited(_startPull());
+        } else {
+          onUpdated?.call();
         }
       }
     }

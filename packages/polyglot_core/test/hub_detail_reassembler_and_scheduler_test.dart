@@ -653,6 +653,253 @@ void main() {
         expect(overflow.isIncomplete, isTrue);
       },
     );
+
+    test(
+      'multi-part paginated pull catches earlier-part growth mid-pagination while running and when finishing',
+      () async {
+        const shell = HubEnvelopeShell(
+          id: 'env-mid-1',
+          type: HubMessageType.sessionEntryDetailResult,
+          timestamp: '2026-12-30T10:00:00Z',
+          nodeId: 'node-1',
+          correlationId: 'corr-mid-1',
+        );
+
+        Future<void> runScenario({required bool finishOnGrowth}) async {
+          final projection = CatalogProjectionState(
+            bootId: finishOnGrowth ? 'midfin' : 'midrun',
+          );
+          final entryId = finishOnGrowth ? 'sh-mid-finish' : 'sh-mid-running';
+          final target = EntryDetailTarget(entryId: entryId);
+          final initialStdout = 'o' * 100000;
+          final initialStderr = 'e' * 600000;
+          final rawShell = <String, Object?>{
+            'type': 'local_shell',
+            'id': entryId,
+            'timestamp': '2026-12-30T10:00:00Z',
+            'command': 'build',
+            'workingDirectory': '/workspace/acme/demo-app',
+            'isRunning': true,
+            'stdout': initialStdout,
+            'stderr': initialStderr,
+          };
+
+          String projectTag() =>
+              (projection.projectEntry(
+                        sessionId: 'sess-1',
+                        rawEntry: rawShell,
+                        seq: 0,
+                      )
+                      as LocalShellCatalogEntry)
+                  .detailTag;
+
+          final reassembler = EntryDetailReassembler();
+          var fetchCount = 0;
+          var mutated = false;
+          var hasLoadedOnce = false;
+          var observedBlankAfterLoad = false;
+          final done = Completer<void>();
+
+          late final RunningDetailPullController controller;
+          controller = RunningDetailPullController(
+            target: target,
+            reassembler: reassembler,
+            fetcher: ({required target, cursor, ifNoneMatchTag}) {
+              fetchCount++;
+              if (fetchCount == 2 && !mutated) {
+                mutated = true;
+                rawShell['stdout'] = '${initialStdout}LATE';
+                if (finishOnGrowth) {
+                  rawShell['isRunning'] = false;
+                  rawShell['exitCode'] = 0;
+                }
+              }
+              final page = projection.buildEntryDetailPage(
+                sessionId: 'sess-1',
+                target: target,
+                source: EntryDetailSource(rawEntry: rawShell, entryId: entryId),
+                kindsFilter: null,
+                cursor: cursor,
+                ifNoneMatchTag: ifNoneMatchTag,
+                shell: shell,
+              );
+              return Future<SessionEntryDetailResult>.value(page);
+            },
+            onUpdated: () {
+              final stdoutPart = reassembler.parts
+                  .where((p) => p.kind == DetailKind.shellStdout)
+                  .firstOrNull;
+              if (stdoutPart != null && (stdoutPart.text ?? '').isNotEmpty) {
+                hasLoadedOnce = true;
+              } else if (hasLoadedOnce) {
+                observedBlankAfterLoad = true;
+              }
+              if (!controller.isLoading &&
+                  !reassembler.hasMore &&
+                  !done.isCompleted) {
+                done.complete();
+              }
+            },
+          );
+
+          final initialTag = projectTag();
+          controller.expand(currentDetailTag: initialTag);
+          await done.future;
+
+          final finalHostTag = projectTag();
+          expect(reassembler.isIncomplete, isFalse);
+          expect(reassembler.detailTag, finalHostTag);
+          expect(
+            reassembler.parts
+                .firstWhere((p) => p.kind == DetailKind.shellStdout)
+                .text,
+            '${initialStdout}LATE',
+          );
+          expect(
+            reassembler.parts
+                .firstWhere((p) => p.kind == DetailKind.shellStderr)
+                .text,
+            initialStderr,
+          );
+          expect(
+            observedBlankAfterLoad,
+            isFalse,
+            reason: 'automatic catch-up reload must not blank displayed body',
+          );
+        }
+
+        await runScenario(finishOnGrowth: false);
+        await runScenario(finishOnGrowth: true);
+      },
+    );
+
+    test(
+      'multi-part continuous growth caps automatic reload to one extra round, preserves body as incomplete, and recovers on next tag after growth stops',
+      () async {
+        const shell = HubEnvelopeShell(
+          id: 'env-mid-2',
+          type: HubMessageType.sessionEntryDetailResult,
+          timestamp: '2026-12-30T10:00:00Z',
+          nodeId: 'node-1',
+          correlationId: 'corr-mid-2',
+        );
+        final projection = CatalogProjectionState(bootId: 'midcap');
+        const target = EntryDetailTarget(entryId: 'sh-mid-grow');
+        final baseStdout = 'o' * 100000;
+        final baseStderr = 'e' * 600000;
+        final rawShell = <String, Object?>{
+          'type': 'local_shell',
+          'id': 'sh-mid-grow',
+          'timestamp': '2026-12-30T10:00:00Z',
+          'command': 'stream',
+          'workingDirectory': '/workspace/acme/demo-app',
+          'isRunning': true,
+          'stdout': baseStdout,
+          'stderr': baseStderr,
+        };
+
+        String projectTag() =>
+            (projection.projectEntry(
+                      sessionId: 'sess-1',
+                      rawEntry: rawShell,
+                      seq: 0,
+                    )
+                    as LocalShellCatalogEntry)
+                .detailTag;
+
+        final reassembler = EntryDetailReassembler();
+        var keepGrowing = true;
+        var fetchCalls = 0;
+        var firstRoundPages = 0;
+        var sawFirstRoundEnd = false;
+        Completer<void>? idleWaiter;
+
+        late final RunningDetailPullController controller;
+        controller = RunningDetailPullController(
+          target: target,
+          reassembler: reassembler,
+          fetcher: ({required target, cursor, ifNoneMatchTag}) {
+            fetchCalls++;
+            final page = projection.buildEntryDetailPage(
+              sessionId: 'sess-1',
+              target: target,
+              source: EntryDetailSource(
+                rawEntry: rawShell,
+                entryId: 'sh-mid-grow',
+              ),
+              kindsFilter: null,
+              cursor: cursor,
+              ifNoneMatchTag: ifNoneMatchTag,
+              shell: shell,
+            );
+            if (!sawFirstRoundEnd) {
+              firstRoundPages++;
+              if (!page.hasMore) {
+                sawFirstRoundEnd = true;
+              }
+            }
+            if (keepGrowing) {
+              rawShell['stdout'] = '${rawShell['stdout']! as String}x';
+            }
+            return Future<SessionEntryDetailResult>.value(page);
+          },
+          onUpdated: () {
+            final waiter = idleWaiter;
+            if (!controller.isLoading &&
+                !reassembler.hasMore &&
+                waiter != null &&
+                !waiter.isCompleted) {
+              waiter.complete();
+            }
+          },
+        );
+
+        final tag0 = projectTag();
+        idleWaiter = Completer<void>();
+        controller.expand(currentDetailTag: tag0);
+        await idleWaiter.future;
+
+        // Initial paginated round + at most one extra catch-up round.
+        expect(firstRoundPages, greaterThanOrEqualTo(3));
+        expect(fetchCalls, firstRoundPages * 2);
+        expect(reassembler.isIncomplete, isTrue);
+        expect(
+          reassembler.parts
+              .firstWhere((p) => p.kind == DetailKind.shellStdout)
+              .text,
+          isNotEmpty,
+        );
+        expect(
+          reassembler.parts
+              .firstWhere((p) => p.kind == DetailKind.shellStderr)
+              .text,
+          baseStderr,
+        );
+
+        // Once growth stops and a new detailTag arrives, content converges cleanly.
+        keepGrowing = false;
+        rawShell['stdout'] = '${rawShell['stdout']! as String}DONE';
+        final finalTag = projectTag();
+        idleWaiter = Completer<void>();
+        controller.onCatalogDetailTagChanged(finalTag);
+        await idleWaiter.future;
+
+        expect(reassembler.isIncomplete, isFalse);
+        expect(reassembler.detailTag, finalTag);
+        expect(
+          reassembler.parts
+              .firstWhere((p) => p.kind == DetailKind.shellStdout)
+              .text,
+          rawShell['stdout'],
+        );
+        expect(
+          reassembler.parts
+              .firstWhere((p) => p.kind == DetailKind.shellStderr)
+              .text,
+          baseStderr,
+        );
+      },
+    );
   });
 
   group('HubPageScheduler (connection-wide single-flight & 15s deadline)', () {
