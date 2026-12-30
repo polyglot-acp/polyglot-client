@@ -1764,5 +1764,70 @@ void main() {
       await hookResultSeen.future.timeout(const Duration(seconds: 2));
       expect(unhandled.single.type, HubMessageType.hostHookResult);
     });
+
+    test('subscribeRemoteSession serializes required trigger and correlates up_to_date acks without payload sessionId', () async {
+      final observedSubscribes = <Map<String, Object?>>[];
+      final upToDateCallbacks = <({String nodeId, String sessionId})>[];
+      final secondAckSeen = Completer<void>();
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-subscribe-trigger',
+      );
+      hub.onEnvelope = (socket, env) {
+        if (env.type == HubMessageType.sessionSubscribe) {
+          observedSubscribes.add(Map<String, Object?>.of(env.payload));
+          // Mirror polyglot-server protocol.NewAckEnvelope: correlationId +
+          // nodeId + detail="up_to_date", intentionally omitting sessionId.
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: HubMessageType.ack,
+              correlationId: env.id,
+              nodeId: env.nodeId,
+              payload: const <String, Object?>{
+                'ok': true,
+                'detail': 'up_to_date',
+              },
+            ),
+          );
+        }
+      };
+
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        onSubscribeUpToDate: (nodeId, sessionId) {
+          upToDateCallbacks.add((nodeId: nodeId, sessionId: sessionId));
+          if (upToDateCallbacks.length == 2 && !secondAckSeen.isCompleted) {
+            secondAckSeen.complete();
+          }
+        },
+      );
+      addTearDown(transport.dispose);
+
+      await transport.connect();
+      transport.subscribeRemoteSession(
+        'node-desktop-1',
+        'sess-manual',
+        trigger: HubSubscribeTrigger.manual,
+      );
+      transport.subscribeRemoteSession(
+        'node-desktop-1',
+        'sess-auto',
+        trigger: HubSubscribeTrigger.auto,
+        fromSeq: 12,
+      );
+
+      await secondAckSeen.future.timeout(const Duration(seconds: 2));
+      expect(observedSubscribes.length, 2);
+      expect(observedSubscribes[0]['trigger'], 'manual');
+      expect(observedSubscribes[0]['sessionId'], 'sess-manual');
+      expect(observedSubscribes[1]['trigger'], 'auto');
+      expect(observedSubscribes[1]['sessionId'], 'sess-auto');
+      expect(observedSubscribes[1]['fromSeq'], 12);
+      expect(upToDateCallbacks, <({String nodeId, String sessionId})>[
+        (nodeId: 'node-desktop-1', sessionId: 'sess-manual'),
+        (nodeId: 'node-desktop-1', sessionId: 'sess-auto'),
+      ]);
+    });
   });
 }

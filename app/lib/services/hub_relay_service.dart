@@ -423,10 +423,19 @@ final class HubRelayService extends ChangeNotifier
   // ---------------------------------------------------------------------------
 
   /// Subscribes to live snapshots, deltas, and approvals for a remote session.
-  void subscribeRemoteSession(String nodeId, String sessionId) {
+  void subscribeRemoteSession(
+    String nodeId,
+    String sessionId, {
+    required HubSubscribeTrigger trigger,
+  }) {
     _transport.requireConnection();
     final fromSeq = _mirrorStore.markSubscribed(nodeId, sessionId);
-    _transport.subscribeRemoteSession(nodeId, sessionId, fromSeq: fromSeq);
+    _transport.subscribeRemoteSession(
+      nodeId,
+      sessionId,
+      trigger: trigger,
+      fromSeq: fromSeq,
+    );
   }
 
   /// Unsubscribes from a remote session.
@@ -1324,7 +1333,11 @@ final class HubRelayService extends ChangeNotifier
         .toList(growable: false);
     for (final mirror in activeMirrors) {
       try {
-        subscribeRemoteSession(mirror.nodeId, mirror.sessionId);
+        subscribeRemoteSession(
+          mirror.nodeId,
+          mirror.sessionId,
+          trigger: HubSubscribeTrigger.auto,
+        );
       } catch (err) {
         _log(
           'Failed to resubscribe mirror ${mirror.nodeId}/${mirror.sessionId}: $err',

@@ -252,7 +252,11 @@ void main() {
         hostNodeId,
         sessionId,
       );
-      client.relayService.subscribeRemoteSession(hostNodeId, sessionId);
+      client.relayService.subscribeRemoteSession(
+        hostNodeId,
+        sessionId,
+        trigger: HubSubscribeTrigger.manual,
+      );
       await waitUntilCondition(
         () => mirrorCtrl.state.title == 'Lifecycle Backbone Session',
         reason: 'mirror hydrated initial snapshot',

@@ -158,6 +158,8 @@ final class HubClientTransport {
 
   final PromptIdempotencyTracker _promptIdempotency;
   final Map<String, String> _promptEnvelopeToCmid = <String, String>{};
+  final Map<String, ({String nodeId, String sessionId})>
+  _pendingSubscribeTargets = <String, ({String nodeId, String sessionId})>{};
   final LinkedHashMap<String, HubRemoteFileReadResult> _remoteFileCache =
       LinkedHashMap<String, HubRemoteFileReadResult>();
   final Map<String, Completer<Map<String, Object?>>> _dispatchWaiters =
@@ -492,6 +494,7 @@ final class HubClientTransport {
     await conn?.close();
 
     _promptEnvelopeToCmid.clear();
+    _pendingSubscribeTargets.clear();
     if (!preserveMirrors) {
       _nodes = const <HubNodeInfo>[];
       _promptIdempotency.clear();
@@ -779,10 +782,19 @@ final class HubClientTransport {
           _emitStateChanged();
         } else {
           _hasBusinessConfirmation = true;
+          final pendingSub = env.correlationId != null
+              ? _pendingSubscribeTargets.remove(env.correlationId)
+              : null;
           if (detail == 'up_to_date') {
             final ackNodeId =
-                (env.payload['nodeId'] as String?) ?? env.nodeId ?? '';
-            final ackSessionId = (env.payload['sessionId'] as String?) ?? '';
+                pendingSub?.nodeId ??
+                (env.payload['nodeId'] as String?) ??
+                env.nodeId ??
+                '';
+            final ackSessionId =
+                pendingSub?.sessionId ??
+                (env.payload['sessionId'] as String?) ??
+                '';
             onSubscribeUpToDate?.call(ackNodeId, ackSessionId);
           }
         }
@@ -809,6 +821,7 @@ final class HubClientTransport {
         final code = env.payload['code'] as String?;
         _log('Hub error${code != null ? ' [$code]' : ''}: $msg');
         if (env.correlationId != null) {
+          _pendingSubscribeTargets.remove(env.correlationId);
           final trackedCmid = _promptEnvelopeToCmid.remove(env.correlationId);
           if (trackedCmid != null && trackedCmid.isNotEmpty) {
             _promptIdempotency.acknowledge(trackedCmid);
@@ -1186,6 +1199,7 @@ final class HubClientTransport {
     _isRegisteredAsNode = false;
     _connection = null;
     _promptEnvelopeToCmid.clear();
+    _pendingSubscribeTargets.clear();
     final sub = _incomingSub;
     _incomingSub = null;
     if (sub != null) {
@@ -1304,6 +1318,7 @@ final class HubClientTransport {
     _stopHeartbeatTimers();
     _blocked1009Fingerprints.clear();
     _promptEnvelopeToCmid.clear();
+    _pendingSubscribeTargets.clear();
     _promptIdempotency.clear();
     _remoteFileCache.clear();
     unawaited(_incomingSub?.cancel());

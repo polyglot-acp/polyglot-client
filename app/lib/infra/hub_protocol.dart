@@ -37,6 +37,7 @@ export 'package:polyglot_core/polyglot_core.dart'
         HubRemoteSkillSummary,
         HubRemoteTranscriptEntry,
         HubRemoteWorktree,
+        HubSubscribeTrigger,
         HubWebSocketConnection,
         KnowledgeConflictCode,
         LocalNodeIdentity,

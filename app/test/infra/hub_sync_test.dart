@@ -170,7 +170,8 @@ void main() {
           required bool sharedWithAgent,
           String? workspacePath,
         }) async {},
-        onResubscribe: (nodeId, sessionId) {
+        onResubscribe: (nodeId, sessionId, {required trigger}) {
+          expect(trigger, HubSubscribeTrigger.auto);
           resubscribeCalls.add((nodeId, sessionId));
         },
         onChanged: () {},

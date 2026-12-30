@@ -97,7 +97,7 @@ final class RemoteSessionDelegate {
   final Future<void> Function(String command, {required bool sharedWithAgent})?
   onRunShellCommand;
   final Future<void> Function()? onLoadOlderEntries;
-  final VoidCallback? onReconnect;
+  final void Function({bool manualRetry})? onReconnect;
   final String? Function()? getLocalNodeId;
   final String? Function()? getLocalDeviceName;
   final Future<MainlineResetOutcome?> Function(

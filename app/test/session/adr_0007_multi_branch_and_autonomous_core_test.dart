@@ -945,7 +945,7 @@ void main() {
             required sharedWithAgent,
             workspacePath,
           }) async {},
-          onResubscribe: (_, _) {},
+          onResubscribe: (_, _, {required trigger}) {},
           onChanged: () {},
         );
         addTearDown(store.dispose);

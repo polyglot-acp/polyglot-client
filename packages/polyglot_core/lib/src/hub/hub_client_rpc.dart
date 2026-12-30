@@ -57,25 +57,38 @@ extension HubClientTransportRpc on HubClientTransport {
   // ---------------------------------------------------------------------------
 
   /// Subscribes to live snapshots, deltas, and approvals for a remote session.
+  ///
+  /// [trigger] is required with no default so callers must explicitly classify
+  /// user-initiated subscribes ([HubSubscribeTrigger.manual]) vs automatic
+  /// reconnect, resume, node-online, or resync resubscribes
+  /// ([HubSubscribeTrigger.auto]).
   void subscribeRemoteSession(
     String nodeId,
     String sessionId, {
+    required HubSubscribeTrigger trigger,
     int? fromSeq,
   }) {
     final conn = requireConnection();
-    _sendOutbound(
-      conn,
-      HubEnvelope(
-        type: HubMessageType.sessionSubscribe,
-        nodeId: nodeId,
-        payload: <String, Object?>{
-          'nodeId': nodeId,
-          'sessionId': sessionId,
-          'fromSeq': ?fromSeq,
-        },
-      ),
-      throwOnOversize: true,
+    final envelope = HubEnvelope(
+      type: HubMessageType.sessionSubscribe,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'trigger': trigger.wireValue,
+        'fromSeq': ?fromSeq,
+      },
     );
+    _pendingSubscribeTargets[envelope.id] = (
+      nodeId: nodeId,
+      sessionId: sessionId,
+    );
+    try {
+      _sendOutbound(conn, envelope, throwOnOversize: true);
+    } catch (_) {
+      _pendingSubscribeTargets.remove(envelope.id);
+      rethrow;
+    }
   }
 
   /// Unsubscribes from a remote session.

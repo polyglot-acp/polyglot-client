@@ -613,7 +613,11 @@ final class RemoteShellCoordinator extends ChangeNotifier {
         (prev.nodeId != nodeId || prev.sessionId != sessionId)) {
       _relay?.unsubscribeRemoteSession(prev.nodeId, prev.sessionId);
     }
-    _relay?.subscribeRemoteSession(nodeId, sessionId);
+    _relay?.subscribeRemoteSession(
+      nodeId,
+      sessionId,
+      trigger: HubSubscribeTrigger.manual,
+    );
     final mirrorHeader = _relay?.mirrorFor(nodeId, sessionId)?.header;
     _ensureSkillsLoaded(
       nodeId: nodeId,

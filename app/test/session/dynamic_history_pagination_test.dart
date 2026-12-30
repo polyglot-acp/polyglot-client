@@ -298,7 +298,7 @@ void main() {
               totalEntryCount: 4,
             );
           },
-          onResubscribe: (_, _) {},
+          onResubscribe: (_, _, {required trigger}) {},
           onChanged: () {},
         );
         addTearDown(store.dispose);
