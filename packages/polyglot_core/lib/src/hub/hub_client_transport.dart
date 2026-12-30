@@ -5,7 +5,9 @@ import 'dart:io';
 
 import 'package:meta/meta.dart';
 
+import 'hub_catalog_types.dart';
 import 'hub_mirror_models.dart';
+import 'hub_page_scheduler.dart';
 import 'hub_protocol_types.dart';
 import 'hub_relay_client.dart';
 import 'hub_sync.dart';
@@ -55,6 +57,7 @@ final class HubClientConnectionConfig {
 final class HubClientTransport {
   HubClientTransport({
     HubRelayClient? client,
+    HubPageScheduler? pageScheduler,
     this.configProvider,
     this.shouldReconnect,
     this.heartbeatInterval = const Duration(seconds: 25),
@@ -83,6 +86,7 @@ final class HubClientTransport {
     this.buildHeartbeatPayload,
     this.onLog,
   }) : _client = client ?? const HubRelayClient(),
+       pageScheduler = pageScheduler ?? HubPageScheduler(),
        _clock = clock ?? _defaultUtcClock,
        _promptIdempotency = PromptIdempotencyTracker(clock: clock);
 
@@ -100,6 +104,7 @@ final class HubClientTransport {
     seconds: 60,
   );
   static const int _maxBlocked1009Fingerprints = 64;
+  static const int _maxExpiredPageRequestIds = 128;
 
   /// Maximum age of an unacknowledged `prompt.send` still eligible for
   /// automatic idempotent replay after an unexpected WebSocket reconnect.
@@ -110,6 +115,12 @@ final class HubClientTransport {
   static const int maxUploadChunkRetries = 2;
 
   final HubRelayClient _client;
+
+  /// Connection-wide single-flight page scheduler (`maxConcurrent == 1`,
+  /// `15 s` per-page deadline, zero automatic retry) governing bulk page
+  /// requests (`session.subscribe`, `session.entries.page`,
+  /// `session.entry.detail.get`) across all sessions on this connection.
+  final HubPageScheduler pageScheduler;
   final DateTime Function() _clock;
   final HubClientConnectionConfig? Function()? configProvider;
   final bool Function()? shouldReconnect;
@@ -169,6 +180,8 @@ final class HubClientTransport {
   final Map<String, Completer<Map<String, Object?>>> _ackWaiters =
       <String, Completer<Map<String, Object?>>>{};
   final LinkedHashSet<String> _blocked1009Fingerprints =
+      LinkedHashSet<String>();
+  final LinkedHashSet<String> _expiredPageRequestIds =
       LinkedHashSet<String>();
 
   HubClientConnectionConfig? _activeConfig;
@@ -497,6 +510,8 @@ final class HubClientTransport {
 
     _promptEnvelopeToCmid.clear();
     _pendingSubscribeTargets.clear();
+    _expiredPageRequestIds.clear();
+    pageScheduler.onDisconnected(reason: 'Disconnected from Relay Hub.');
     if (!preserveMirrors) {
       _nodes = const <HubNodeInfo>[];
       _promptIdempotency.clear();
@@ -606,6 +621,15 @@ final class HubClientTransport {
     _blocked1009Fingerprints.add(fingerprint);
     while (_blocked1009Fingerprints.length > _maxBlocked1009Fingerprints) {
       _blocked1009Fingerprints.remove(_blocked1009Fingerprints.first);
+    }
+  }
+
+  void _recordExpiredPageRequestId(String requestId) {
+    if (requestId.isEmpty) return;
+    _expiredPageRequestIds.remove(requestId);
+    _expiredPageRequestIds.add(requestId);
+    while (_expiredPageRequestIds.length > _maxExpiredPageRequestIds) {
+      _expiredPageRequestIds.remove(_expiredPageRequestIds.first);
     }
   }
 
@@ -784,8 +808,13 @@ final class HubClientTransport {
           _emitStateChanged();
         } else {
           _hasBusinessConfirmation = true;
-          final pendingSub = env.correlationId != null
-              ? _pendingSubscribeTargets.remove(env.correlationId)
+          final corr = env.correlationId;
+          if (corr != null && _expiredPageRequestIds.contains(corr)) {
+            pageScheduler.completeByRequestId(corr, env);
+            return;
+          }
+          final pendingSub = corr != null
+              ? _pendingSubscribeTargets.remove(corr)
               : null;
           if (detail == 'up_to_date') {
             final ackNodeId =
@@ -798,6 +827,13 @@ final class HubClientTransport {
                 (env.payload['sessionId'] as String?) ??
                 '';
             onSubscribeUpToDate?.call(ackNodeId, ackSessionId);
+          }
+          if (corr != null && pageScheduler.stats.activeRequestId == corr) {
+            if (_lastNonHeartbeatOutbound?.envelopeId == corr) {
+              _lastNonHeartbeatOutbound = null;
+            }
+            pageScheduler.completeByRequestId(corr, env);
+            return;
           }
         }
         final ackCmid = env.payload['clientMessageId'];
@@ -840,15 +876,30 @@ final class HubClientTransport {
           }
         }
         if (env.correlationId != null) {
-          final trackedCmid = _promptEnvelopeToCmid.remove(env.correlationId);
+          final corr = env.correlationId!;
+          if (_expiredPageRequestIds.contains(corr)) {
+            pageScheduler.failByRequestId(
+              corr,
+              HubRelayException(msg, code: code),
+            );
+            return;
+          }
+          if (pageScheduler.stats.activeRequestId == corr) {
+            pageScheduler.failByRequestId(
+              corr,
+              HubRelayException(msg, code: code),
+            );
+            return;
+          }
+          final trackedCmid = _promptEnvelopeToCmid.remove(corr);
           if (trackedCmid != null && trackedCmid.isNotEmpty) {
             _promptIdempotency.acknowledge(trackedCmid);
           }
-          final dispatchWaiter = _dispatchWaiters.remove(env.correlationId);
+          final dispatchWaiter = _dispatchWaiters.remove(corr);
           if (dispatchWaiter != null && !dispatchWaiter.isCompleted) {
             dispatchWaiter.completeError(HubRelayException(msg, code: code));
           }
-          final ackWaiter = _ackWaiters.remove(env.correlationId);
+          final ackWaiter = _ackWaiters.remove(corr);
           if (ackWaiter != null && !ackWaiter.isCompleted) {
             ackWaiter.completeError(HubRelayException(msg, code: code));
           }
@@ -878,6 +929,38 @@ final class HubClientTransport {
           _lastNonHeartbeatOutbound = null;
         }
         _handleIncomingSendToSessionResult(env);
+      case HubMessageType.sessionEntriesPageResult:
+      case HubMessageType.sessionEntryDetailResult:
+        _hasBusinessConfirmation = true;
+        final corr = env.correlationId;
+        if (corr != null && corr.isNotEmpty) {
+          if (_lastNonHeartbeatOutbound?.envelopeId == corr) {
+            _lastNonHeartbeatOutbound = null;
+          }
+          pageScheduler.completeByRequestId(corr, env.payload);
+        }
+      case HubMessageType.sessionSnapshot:
+        _hasBusinessConfirmation = true;
+        final corr = env.correlationId;
+        if (corr != null && corr.isNotEmpty) {
+          if (_lastNonHeartbeatOutbound?.envelopeId == corr) {
+            _lastNonHeartbeatOutbound = null;
+          }
+          if (_expiredPageRequestIds.contains(corr)) {
+            pageScheduler.completeByRequestId(corr, env);
+            return;
+          }
+          if (pageScheduler.stats.activeRequestId == corr) {
+            _pendingSubscribeTargets.remove(corr);
+            try {
+              onUnhandledEnvelope?.call(env);
+            } finally {
+              pageScheduler.completeByRequestId(corr, env);
+            }
+            return;
+          }
+        }
+        onUnhandledEnvelope?.call(env);
       default:
         final corr = env.correlationId;
         final isRpcReplyType =
@@ -1218,6 +1301,8 @@ final class HubClientTransport {
     _connection = null;
     _promptEnvelopeToCmid.clear();
     _pendingSubscribeTargets.clear();
+    _expiredPageRequestIds.clear();
+    pageScheduler.onDisconnected(reason: 'Relay Hub WebSocket closed.');
     final sub = _incomingSub;
     _incomingSub = null;
     if (sub != null) {
@@ -1335,10 +1420,12 @@ final class HubClientTransport {
     _cancelReconnectTimer();
     _stopHeartbeatTimers();
     _blocked1009Fingerprints.clear();
+    _expiredPageRequestIds.clear();
     _promptEnvelopeToCmid.clear();
     _pendingSubscribeTargets.clear();
     _promptIdempotency.clear();
     _remoteFileCache.clear();
+    pageScheduler.dispose();
     unawaited(_incomingSub?.cancel());
     unawaited(_connection?.close());
     _failPendingDispatches('HubClientTransport disposed.');

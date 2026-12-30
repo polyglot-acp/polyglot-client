@@ -290,18 +290,30 @@ final class _FakeHubServer {
         sendTo(
           socket,
           HubEnvelope(
-            type: HubMessageType.ack,
+            type: HubMessageType.sessionEntriesPageResult,
             correlationId: env.id,
             payload: <String, Object?>{
+              'sessionId': env.payload['sessionId'] ?? 'sess-new',
               'entries': <Map<String, Object?>>[
                 <String, Object?>{
                   'id': 'e-1',
+                  'seq': 10,
                   'type': 'user_prompt',
+                  'timestamp': '2026-01-01T00:00:00Z',
                   'text': 'hello',
+                  'textSlice': <String, Object?>{
+                    'offsetBytes': 0,
+                    'lengthBytes': 5,
+                    'totalBytes': 5,
+                    'isComplete': true,
+                  },
                 },
               ],
               'hasMoreBefore': true,
-              'oldestSeq': 10,
+              'nextBeforeCursor': <String, Object?>{
+                'entrySeq': 10,
+                'textEndByte': null,
+              },
               'totalEntryCount': 42,
             },
           ),
@@ -531,7 +543,8 @@ void main() {
       );
       expect(page.entries.length, 1);
       expect(page.hasMoreBefore, isTrue);
-      expect(page.oldestSeq, 10);
+      expect(page.nextBeforeCursor?.entrySeq, 10);
+      expect(page.totalEntryCount, 42);
 
       // Remote skills raw listing.
       final skillsRaw = await transport.listRemoteSkillsRaw(

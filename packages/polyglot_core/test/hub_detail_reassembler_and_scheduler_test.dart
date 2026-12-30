@@ -1,0 +1,654 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:fake_async/fake_async.dart';
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group('TextSliceReassembler & EntryDetailReassembler', () {
+    test('enforces contiguous [0, total) coverage and marks gaps incomplete', () {
+      // 1. Missing leading prefix [5, 10) of 10 bytes -> incomplete.
+      final missingPrefix = TextSliceReassembler();
+      missingPrefix.addSlice(
+        'world',
+        const TextByteSlice(
+          offsetBytes: 5,
+          lengthBytes: 5,
+          totalBytes: 10,
+          isComplete: false,
+        ),
+      );
+      expect(missingPrefix.isComplete, isFalse);
+      expect(missingPrefix.isIncomplete, isTrue);
+
+      // 2. Interior gap [0, 3) + [6, 10) -> incomplete.
+      final interiorGap = TextSliceReassembler();
+      interiorGap.addSlice(
+        'abc',
+        const TextByteSlice(
+          offsetBytes: 0,
+          lengthBytes: 3,
+          totalBytes: 10,
+          isComplete: false,
+        ),
+      );
+      interiorGap.addSlice(
+        'ghij',
+        const TextByteSlice(
+          offsetBytes: 6,
+          lengthBytes: 4,
+          totalBytes: 10,
+          isComplete: false,
+        ),
+      );
+      expect(interiorGap.isComplete, isFalse);
+      expect(interiorGap.isIncomplete, isTrue);
+
+      // Filling the missing interior slice [3, 6) completes [0, 10).
+      interiorGap.addSlice(
+        'def',
+        const TextByteSlice(
+          offsetBytes: 3,
+          lengthBytes: 3,
+          totalBytes: 10,
+          isComplete: false,
+        ),
+      );
+      expect(interiorGap.isComplete, isTrue);
+      expect(interiorGap.isIncomplete, isFalse);
+      expect(interiorGap.buildText(), 'abcdefghij');
+    });
+
+    test(
+      'EntryDetailReassembler marks hasMore without nextCursor incomplete and handles replaced & resetToStart',
+      () {
+        final reassembler = EntryDetailReassembler();
+        const target = EntryDetailTarget(entryId: 'tc-1');
+
+        // Page claims hasMore=true but nextCursor=null -> explicitly incomplete!
+        reassembler.applyPage(
+          const SessionEntryDetailResult(
+            sessionId: 'sess-1',
+            target: target,
+            detailTag: 'tag-1',
+            notModified: false,
+            resetToStart: false,
+            items: <DetailPageItem>[
+              ToolOutputDetailItem(
+                partIndex: 0,
+                partGeneration: 'gen-1',
+                replaced: false,
+                origin: ToolOutputOrigin.rawOutput,
+                encoding: DetailTextEncoding.text,
+                data: 'abc',
+                slice: TextByteSlice(
+                  offsetBytes: 0,
+                  lengthBytes: 3,
+                  totalBytes: 6,
+                  isComplete: false,
+                ),
+              ),
+            ],
+            hasMore: true,
+            nextCursor: null,
+          ),
+        );
+        expect(reassembler.isIncomplete, isTrue);
+
+        // In-place replacement (`replaced: true`) clears prior partial slice.
+        reassembler.applyPage(
+          const SessionEntryDetailResult(
+            sessionId: 'sess-1',
+            target: target,
+            detailTag: 'tag-2',
+            notModified: false,
+            resetToStart: false,
+            items: <DetailPageItem>[
+              ToolOutputDetailItem(
+                partIndex: 0,
+                partGeneration: 'gen-2',
+                replaced: true,
+                origin: ToolOutputOrigin.rawOutput,
+                encoding: DetailTextEncoding.text,
+                data: 'replaced-ok',
+                slice: TextByteSlice(
+                  offsetBytes: 0,
+                  lengthBytes: 11,
+                  totalBytes: 11,
+                  isComplete: true,
+                ),
+              ),
+            ],
+            hasMore: false,
+            nextCursor: null,
+          ),
+        );
+        expect(reassembler.isIncomplete, isFalse);
+        expect(reassembler.parts.single.text, 'replaced-ok');
+
+        // resetToStart clears all parts cleanly.
+        reassembler.applyPage(
+          const SessionEntryDetailResult(
+            sessionId: 'sess-1',
+            target: target,
+            detailTag: 'tag-3',
+            notModified: false,
+            resetToStart: true,
+            items: <DetailPageItem>[
+              ThoughtDetailItem(
+                partIndex: 0,
+                partGeneration: 'gen-3',
+                replaced: false,
+                text: 'fresh-start',
+                slice: TextByteSlice(
+                  offsetBytes: 0,
+                  lengthBytes: 11,
+                  totalBytes: 11,
+                  isComplete: true,
+                ),
+              ),
+            ],
+            hasMore: false,
+            nextCursor: null,
+          ),
+        );
+        expect(reassembler.isIncomplete, isFalse);
+        expect(reassembler.parts.length, 1);
+        expect(reassembler.parts.single.kind, DetailKind.thought);
+        expect(reassembler.parts.single.text, 'fresh-start');
+      },
+    );
+  });
+
+  group('RunningDetailPullController', () {
+    test(
+      'emits 0 pulls when collapsed, coalesces bursts while in flight, stops on collapse/disconnect without auto-resume',
+      () async {
+        final reassembler = EntryDetailReassembler();
+        var fetchCalls = 0;
+        final pendingFetches = <Completer<SessionEntryDetailResult>>[];
+        const target = EntryDetailTarget(entryId: 'tc-run-1');
+
+        final controller = RunningDetailPullController(
+          target: target,
+          reassembler: reassembler,
+          fetcher: ({
+            required DetailTarget target,
+            required DetailPageCursor? cursor,
+            required String? ifNoneMatchTag,
+          }) {
+            fetchCalls++;
+            final c = Completer<SessionEntryDetailResult>();
+            pendingFetches.add(c);
+            return c.future;
+          },
+        );
+
+        // 1. Collapsed: detailTag updates produce 0 pulls.
+        controller.onCatalogDetailTagChanged('live:1');
+        controller.onCatalogDetailTagChanged('live:2');
+        await Future<void>.delayed(Duration.zero);
+        expect(fetchCalls, 0);
+
+        // 2. Expand triggers 1 pull; 5 tag updates during flight coalesce to 1 follow-up.
+        controller.expand(currentDetailTag: 'live:2');
+        await Future<void>.delayed(Duration.zero);
+        expect(fetchCalls, 1);
+
+        controller.onCatalogDetailTagChanged('live:3');
+        controller.onCatalogDetailTagChanged('live:4');
+        controller.onCatalogDetailTagChanged('live:5');
+        controller.onCatalogDetailTagChanged('live:6');
+        expect(fetchCalls, 1);
+
+        pendingFetches.removeAt(0).complete(
+          const SessionEntryDetailResult(
+            sessionId: 'sess-1',
+            target: target,
+            detailTag: 'live:2',
+            notModified: false,
+            resetToStart: false,
+            items: <DetailPageItem>[
+              ToolOutputDetailItem(
+                partIndex: 0,
+                partGeneration: 'g1',
+                replaced: false,
+                origin: ToolOutputOrigin.rawOutput,
+                encoding: DetailTextEncoding.text,
+                data: 'part-1',
+                slice: TextByteSlice(
+                  offsetBytes: 0,
+                  lengthBytes: 6,
+                  totalBytes: 6,
+                  isComplete: true,
+                ),
+              ),
+            ],
+            hasMore: false,
+            nextCursor: null,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        // Exactly 1 coalesced follow-up pull started for live:6!
+        expect(fetchCalls, 2);
+
+        // 3. Collapse while follow-up is in flight -> ignores late result and stops pulling.
+        controller.collapse();
+        pendingFetches.removeAt(0).complete(
+          const SessionEntryDetailResult(
+            sessionId: 'sess-1',
+            target: target,
+            detailTag: 'live:6',
+            notModified: false,
+            resetToStart: false,
+            items: <DetailPageItem>[],
+            hasMore: false,
+            nextCursor: null,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        controller.onCatalogDetailTagChanged('live:7');
+        await Future<void>.delayed(Duration.zero);
+        expect(fetchCalls, 2);
+
+        // 4. Re-expand, then disconnect -> stops and does NOT auto-resume on tag update.
+        controller.expand(currentDetailTag: 'live:7');
+        await Future<void>.delayed(Duration.zero);
+        expect(fetchCalls, 3);
+        controller.onDisconnected();
+        controller.onCatalogDetailTagChanged('live:8');
+        await Future<void>.delayed(Duration.zero);
+        expect(fetchCalls, 3);
+      },
+    );
+  });
+
+  group('HubPageScheduler (connection-wide single-flight & 15s deadline)', () {
+    test(
+      'enforces maxConcurrent == 1 across 5 sessions with priority ordering and 15s deadline with zero auto-retry',
+      () {
+        fakeAsync((async) {
+          final scheduler = HubPageScheduler();
+          expect(scheduler.defaultDeadline, const Duration(seconds: 15));
+
+          final dispatched = <String>[];
+          var maxObservedInFlight = 0;
+
+          Future<String> enqueue(
+            String reqId,
+            String sid,
+            HubPagePriority priority,
+          ) => scheduler.schedule<String>(
+            requestId: reqId,
+            sessionId: sid,
+            priority: priority,
+            onDispatch: (id) {
+              dispatched.add(id);
+              if (scheduler.stats.inFlightCount > maxObservedInFlight) {
+                maxObservedInFlight = scheduler.stats.inFlightCount;
+              }
+            },
+          );
+
+          // S1 starts immediately (slot occupied).
+          final f1 = enqueue('req-s1', 's1', HubPagePriority.backgroundResync);
+          // S2..S5 queue up with mixed priorities.
+          final f2 = enqueue('req-s2', 's2', HubPagePriority.backgroundResync);
+          final f3 = enqueue('req-s3', 's3', HubPagePriority.activeHistoryPage);
+          final f4 = enqueue('req-s4', 's4', HubPagePriority.activeEntryDetail);
+          final f5 = enqueue('req-s5', 's5', HubPagePriority.activeSnapshot);
+
+          expect(dispatched, equals(<String>['req-s1']));
+          expect(maxObservedInFlight, 1);
+
+          // Drop req-s1 response -> after 15s, req-s1 times out (no auto-retry)
+          // and highest-priority req-s5 starts immediately!
+          Object? err1;
+          unawaited(f1.catchError((Object e) {
+            err1 = e;
+            return '';
+          }));
+          async.elapse(const Duration(seconds: 14, milliseconds: 999));
+          expect(err1, isNull);
+          expect(dispatched, equals(<String>['req-s1']));
+
+          async.elapse(const Duration(milliseconds: 1));
+          expect(err1, isA<HubPageTimeoutException>());
+          expect(dispatched, equals(<String>['req-s1', 'req-s5']));
+
+          // Late response for timed-out req-s1 MUST be ignored and MUST NOT
+          // release req-s5's slot!
+          expect(scheduler.completeByRequestId('req-s1', 'late-s1'), isFalse);
+          expect(scheduler.stats.activeRequestId, 'req-s5');
+          expect(scheduler.stats.ignoredLateResponseCount, 1);
+
+          // Complete req-s5 -> req-s4 (activeEntryDetail) starts next.
+          expect(scheduler.completeByRequestId('req-s5', 'ok-s5'), isTrue);
+          expect(dispatched, equals(<String>['req-s1', 'req-s5', 'req-s4']));
+
+          // Fail req-s4 -> req-s3 (activeHistoryPage) starts next.
+          Object? err4;
+          unawaited(f4.catchError((Object e) {
+            err4 = e;
+            return '';
+          }));
+          expect(
+            scheduler.failByRequestId('req-s4', StateError('boom')),
+            isTrue,
+          );
+          async.flushMicrotasks();
+          expect(err4, isA<StateError>());
+          expect(
+            dispatched,
+            equals(<String>['req-s1', 'req-s5', 'req-s4', 'req-s3']),
+          );
+
+          // Cancel session s3 while in flight -> req-s2 starts next.
+          Object? err3;
+          unawaited(f3.catchError((Object e) {
+            err3 = e;
+            return '';
+          }));
+          expect(scheduler.cancelSession('s3'), 1);
+          async.flushMicrotasks();
+          expect(err3, isA<HubPageCancelledException>());
+          expect(
+            dispatched,
+            equals(<String>['req-s1', 'req-s5', 'req-s4', 'req-s3', 'req-s2']),
+          );
+
+          // Disconnect releases req-s2 cleanly.
+          Object? err2;
+          unawaited(f2.catchError((Object e) {
+            err2 = e;
+            return '';
+          }));
+          expect(scheduler.onDisconnected(), 1);
+          async.flushMicrotasks();
+          expect(err2, isA<HubPageCancelledException>());
+          expect(scheduler.hasInFlight, isFalse);
+          expect(scheduler.queuedCount, 0);
+          expect(maxObservedInFlight, 1);
+
+          // Verify f5 resolved with its exact value (never corrupted by late req-s1).
+          String? val5;
+          unawaited(f5.then((v) => val5 = v));
+          async.flushMicrotasks();
+          expect(val5, 'ok-s5');
+        });
+      },
+    );
+  });
+
+  group('HubClientTransport ADR 0007 RPC & Entry Asset Integration', () {
+    test(
+      'executes scheduled subscribe, detail get, diffs read, dropped-response recovery, and HTTP entry asset streaming',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final observedAssetQueries = <Map<String, String>>[];
+        final observedIfNoneMatch = <String?>[];
+        final receivedWsTypes = <String>[];
+        String? droppedSubscribeReqId;
+        WebSocket? serverWs;
+
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/v1/nodes') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode(const <String, Object?>{'nodes': <Object?>[]}));
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/v1/nodes/node-1/files/raw') {
+            observedAssetQueries.add(Map<String, String>.from(req.uri.queryParameters));
+            final inm = req.headers.value(HttpHeaders.ifNoneMatchHeader);
+            observedIfNoneMatch.add(inm);
+            if (inm == '"sha256:abc"') {
+              req.response
+                ..statusCode = HttpStatus.notModified
+                ..headers.set(HttpHeaders.etagHeader, '"sha256:abc"');
+              await req.response.close();
+              return;
+            }
+            final body = Uint8List.fromList(<int>[0x89, 0x50, 0x4E, 0x47]);
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType('image', 'png')
+              ..headers.set(HttpHeaders.etagHeader, '"sha256:abc"')
+              ..contentLength = body.length
+              ..add(body);
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/v1/ws') {
+            final ws = await WebSocketTransformer.upgrade(req);
+            serverWs = ws;
+            ws.listen((dynamic raw) {
+              if (raw is! String) return;
+              final env = HubEnvelope.fromJson(
+                (jsonDecode(raw) as Map).map((k, v) => MapEntry(k.toString(), v)),
+              );
+              receivedWsTypes.add(env.type);
+              if (env.type == HubMessageType.sessionSubscribe) {
+                final sid = env.payload['sessionId'] as String?;
+                if (sid == 'sess-drop') {
+                  // Intentionally drop first subscribe response to test deadline release!
+                  droppedSubscribeReqId = env.id;
+                  return;
+                }
+                ws.add(
+                  jsonEncode(
+                    HubEnvelope(
+                      type: HubMessageType.sessionSnapshot,
+                      correlationId: env.id,
+                      nodeId: 'node-1',
+                      payload: <String, Object?>{
+                        'header': <String, Object?>{
+                          'id': sid,
+                          'nodeId': 'node-1',
+                          'title': 'OK',
+                          'status': 'idle',
+                        },
+                        'seq': 1,
+                        'entries': const <Object?>[],
+                        'hasMoreBefore': false,
+                        'nextBeforeCursor': null,
+                        'totalEntryCount': 0,
+                        'configOptions': const <Object?>[],
+                        'pendingApprovalIds': const <Object?>[],
+                      },
+                    ).toJson(),
+                  ),
+                );
+              } else if (env.type == HubMessageType.sessionEntryDetailGet) {
+                ws.add(
+                  jsonEncode(
+                    HubEnvelope(
+                      type: HubMessageType.sessionEntryDetailResult,
+                      correlationId: env.id,
+                      nodeId: 'node-1',
+                      payload: <String, Object?>{
+                        'sessionId': env.payload['sessionId'],
+                        'target': env.payload['target'],
+                        'detailTag': 'sha256:det1',
+                        'notModified': false,
+                        'resetToStart': false,
+                        'items': <Map<String, Object?>>[
+                          <String, Object?>{
+                            'kind': 'thought',
+                            'partIndex': 0,
+                            'partGeneration': 'g0',
+                            'replaced': false,
+                            'text': 'deep thought',
+                            'slice': <String, Object?>{
+                              'offsetBytes': 0,
+                              'lengthBytes': 12,
+                              'totalBytes': 12,
+                              'isComplete': true,
+                            },
+                          },
+                        ],
+                        'hasMore': false,
+                        'nextCursor': null,
+                      },
+                    ).toJson(),
+                  ),
+                );
+              } else if (env.type == HubMessageType.sessionDiffsRead) {
+                ws.add(
+                  jsonEncode(
+                    HubEnvelope(
+                      type: HubMessageType.sessionDiffsResult,
+                      correlationId: env.id,
+                      nodeId: 'node-1',
+                      payload: <String, Object?>{
+                        'sessionId': env.payload['sessionId'],
+                        'sessionTitle': 'Demo',
+                        'workspacePath': '/repo',
+                        'diffCount': 1,
+                        'diffs': <Map<String, Object?>>[
+                          <String, Object?>{
+                            'id': 'diff-1',
+                            'toolCallId': 'call-edit-1',
+                            'path': 'lib/a.dart',
+                            'displayPath': 'lib/a.dart',
+                            'status': 'modified',
+                            'addedLines': 2,
+                            'removedLines': 1,
+                            'oldText': 'a\n',
+                            'newText': 'a\nb\n',
+                            'truncated': false,
+                          },
+                        ],
+                      },
+                    ).toJson(),
+                  ),
+                );
+              }
+            });
+            return;
+          }
+          req.response.statusCode = HttpStatus.notFound;
+          await req.response.close();
+        });
+
+        final snapshotsSeen = <String>[];
+        final transport = HubClientTransport(
+          autoReconnect: false,
+          pageScheduler: HubPageScheduler(
+            defaultDeadline: const Duration(milliseconds: 120),
+          ),
+          onUnhandledEnvelope: (env) {
+            if (env.type == HubMessageType.sessionSnapshot) {
+              snapshotsSeen.add(
+                ((env.payload['header'] as Map?)?['id'] as String?) ?? '',
+              );
+            }
+          },
+        );
+
+        try {
+          await transport.connect(
+            config: HubClientConnectionConfig(
+              serverUrl: 'http://127.0.0.1:${server.port}',
+              token: 'tok-test',
+            ),
+          );
+
+          // 1. Dropped subscribe response times out and unblocks sess-ok cleanly!
+          final fDrop = transport.subscribeRemoteSessionScheduled(
+            'node-1',
+            'sess-drop',
+            trigger: HubSubscribeTrigger.manual,
+          );
+          final fOk = transport.subscribeRemoteSessionScheduled(
+            'node-1',
+            'sess-ok',
+            trigger: HubSubscribeTrigger.manual,
+          );
+
+          await expectLater(fDrop, throwsA(isA<HubPageTimeoutException>()));
+          final okSnap = await fOk;
+          expect(okSnap.type, HubMessageType.sessionSnapshot);
+          expect(snapshotsSeen, equals(<String>['sess-ok']));
+
+          // Send a LATE snapshot for the timed-out sess-drop -> MUST be dropped!
+          serverWs!.add(
+            jsonEncode(
+              HubEnvelope(
+                type: HubMessageType.sessionSnapshot,
+                correlationId: droppedSubscribeReqId,
+                nodeId: 'node-1',
+                payload: <String, Object?>{
+                  'header': <String, Object?>{'id': 'sess-drop'},
+                  'seq': 1,
+                },
+              ).toJson(),
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          expect(snapshotsSeen, equals(<String>['sess-ok']));
+          expect(transport.pageScheduler.stats.ignoredLateResponseCount, 1);
+
+          // 2. Fetch entry detail via scheduled single-flight RPC.
+          final detail = await transport.fetchRemoteSessionEntryDetail(
+            nodeId: 'node-1',
+            sessionId: 'sess-ok',
+            target: const EntryDetailTarget(entryId: 'th-1'),
+          );
+          expect(detail.items.single, isA<ThoughtDetailItem>());
+          expect((detail.items.single as ThoughtDetailItem).text, 'deep thought');
+
+          // 3. Fetch session diffs via session.diffs.read -> session.diffs.result.
+          final diffs = await transport.fetchRemoteSessionDiffs(
+            nodeId: 'node-1',
+            sessionId: 'sess-ok',
+            includeContent: true,
+          );
+          expect(diffs.diffCount, 1);
+          expect(diffs.diffs.single.path, 'lib/a.dart');
+
+          // 4. Fetch entry asset bytes over HTTP with exact mutually-exclusive query params + 304.
+          final assetRes = await transport.fetchRemoteEntryAssetBytes(
+            nodeId: 'node-1',
+            sessionId: 'sess-ok',
+            entryId: 'tc-img-1',
+            assetId: 'img-0',
+            traceEntryId: 'tr-1',
+            maxWidth: 1024,
+          );
+          expect(assetRes.bytes, equals(<int>[0x89, 0x50, 0x4E, 0x47]));
+          expect(assetRes.etag, '"sha256:abc"');
+          expect(
+            observedAssetQueries.first,
+            equals(<String, String>{
+              'sessionId': 'sess-ok',
+              'entryId': 'tc-img-1',
+              'assetId': 'img-0',
+              'traceEntryId': 'tr-1',
+              'maxWidth': '1024',
+            }),
+          );
+          expect(observedAssetQueries.first.containsKey('path'), isFalse);
+
+          final notModRes = await transport.fetchRemoteEntryAssetBytes(
+            nodeId: 'node-1',
+            sessionId: 'sess-ok',
+            entryId: 'tc-img-1',
+            assetId: 'img-0',
+            ifNoneMatch: '"sha256:abc"',
+          );
+          expect(notModRes.notModified, isTrue);
+          expect(observedIfNoneMatch.last, '"sha256:abc"');
+        } finally {
+          transport.dispose();
+          await server.close(force: true);
+        }
+      },
+    );
+  });
+}

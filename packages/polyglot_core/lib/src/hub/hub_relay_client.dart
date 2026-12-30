@@ -361,6 +361,71 @@ final class HubRelayClient {
     int? maxBytes,
     Duration? timeout,
     HubRelayCancellationToken? cancelToken,
+  }) => _fetchRemoteRawStream(
+    baseUri: baseUri,
+    token: token,
+    nodeId: nodeId,
+    label: path,
+    query: <String, String>{
+      'path': path,
+      if (workspacePath != null && workspacePath.trim().isNotEmpty)
+        'workspacePath': workspacePath.trim(),
+      if (maxWidth != null && maxWidth > 0) 'maxWidth': '$maxWidth',
+    },
+    ifNoneMatch: ifNoneMatch,
+    maxBytes: maxBytes,
+    timeout: timeout,
+    cancelToken: cancelToken,
+  );
+
+  /// Downloads raw binary bytes for a catalog entry image asset from a remote
+  /// node via `GET /v1/nodes/{nodeId}/files/raw` (`ADR 0007 §4.5, §4.8`).
+  ///
+  /// Uses exact mutually-exclusive entry-asset query parameters (`sessionId`,
+  /// `entryId`, `assetId`, optional `traceEntryId`, optional `maxWidth`) plus
+  /// `If-None-Match` conditional caching.
+  Future<HubRemoteFileBytesResult> fetchRemoteEntryAssetBytes({
+    required Uri baseUri,
+    required String token,
+    required String nodeId,
+    required String sessionId,
+    required String entryId,
+    required String assetId,
+    String? traceEntryId,
+    int? maxWidth,
+    String? ifNoneMatch,
+    int? maxBytes,
+    Duration? timeout,
+    HubRelayCancellationToken? cancelToken,
+  }) => _fetchRemoteRawStream(
+    baseUri: baseUri,
+    token: token,
+    nodeId: nodeId,
+    label: '$sessionId/$entryId/$assetId',
+    query: <String, String>{
+      'sessionId': sessionId,
+      'entryId': entryId,
+      'assetId': assetId,
+      if (traceEntryId != null && traceEntryId.trim().isNotEmpty)
+        'traceEntryId': traceEntryId.trim(),
+      if (maxWidth != null && maxWidth > 0) 'maxWidth': '$maxWidth',
+    },
+    ifNoneMatch: ifNoneMatch,
+    maxBytes: maxBytes,
+    timeout: timeout,
+    cancelToken: cancelToken,
+  );
+
+  Future<HubRemoteFileBytesResult> _fetchRemoteRawStream({
+    required Uri baseUri,
+    required String token,
+    required String nodeId,
+    required String label,
+    required Map<String, String> query,
+    String? ifNoneMatch,
+    int? maxBytes,
+    Duration? timeout,
+    HubRelayCancellationToken? cancelToken,
   }) async {
     if (cancelToken?.isCancelled == true) {
       throw const HubRelayCancelledException('File stream download cancelled');
@@ -373,12 +438,6 @@ final class HubRelayClient {
     final basePath = baseUri.path.endsWith('/')
         ? baseUri.path.substring(0, baseUri.path.length - 1)
         : baseUri.path;
-    final query = <String, String>{
-      'path': path,
-      if (workspacePath != null && workspacePath.trim().isNotEmpty)
-        'workspacePath': workspacePath.trim(),
-      if (maxWidth != null && maxWidth > 0) 'maxWidth': '$maxWidth',
-    };
     final uri = baseUri.replace(
       path: '$basePath/v1/nodes/${Uri.encodeComponent(nodeId)}/files/raw',
       queryParameters: query,
@@ -450,7 +509,7 @@ final class HubRelayClient {
       }
       final rawBytes = builder.takeBytes();
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        String message = 'HTTP ${resp.statusCode} downloading $path';
+        String message = 'HTTP ${resp.statusCode} downloading $label';
         String? code;
         try {
           final decoded = _asJsonMap(jsonDecode(utf8.decode(rawBytes)));
@@ -488,7 +547,7 @@ final class HubRelayClient {
         );
       }
       throw HubRelayException(
-        'Streaming remote file $path timed out.',
+        'Streaming remote file $label timed out.',
         statusCode: 504,
         code: 'stream_timeout',
       );

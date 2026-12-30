@@ -90,6 +90,11 @@ abstract final class HubMessageType {
   static const String sessionSubscribe = 'session.subscribe';
   static const String sessionUnsubscribe = 'session.unsubscribe';
   static const String sessionEntriesPage = 'session.entries.page';
+  static const String sessionEntriesPageResult = 'session.entries.page.result';
+  static const String sessionEntryDetailGet = 'session.entry.detail.get';
+  static const String sessionEntryDetailResult = 'session.entry.detail.result';
+  static const String sessionDiffsRead = 'session.diffs.read';
+  static const String sessionDiffsResult = 'session.diffs.result';
   static const String sessionSnapshot = 'session.snapshot';
   static const String sessionDelta = 'session.delta';
 
