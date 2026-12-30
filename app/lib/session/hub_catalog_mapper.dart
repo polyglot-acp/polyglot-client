@@ -328,9 +328,15 @@ abstract final class HubCatalogMapper {
           prevMeta != null &&
           curMeta != null &&
           prevMeta.isDetailLoaded &&
-          prevMeta.detailTag != null &&
-          prevMeta.detailTag == curMeta.detailTag) {
+          prevMeta.detailTag != null) {
         native = _carryCachedDetailBody(native, prevEntry);
+        if (prevMeta.detailTag != curMeta.detailTag) {
+          nextMeta[catEntry.id] = curMeta.copyWith(
+            isDetailLoaded: false,
+            isDetailIncomplete: true,
+            isDetailLoading: false,
+          );
+        }
       }
       nativeEntries.add(native);
     }
@@ -523,9 +529,14 @@ abstract final class HubCatalogMapper {
               final nextEntryMeta = nextMeta[cat.id];
               if (prevMeta != null &&
                   prevMeta.isDetailLoaded &&
-                  prevMeta.detailTag != null &&
-                  prevMeta.detailTag == nextEntryMeta?.detailTag) {
+                  prevMeta.detailTag != null) {
                 native = _carryCachedDetailBody(native, entries[idx]);
+                if (nextEntryMeta != null &&
+                    prevMeta.detailTag != nextEntryMeta.detailTag) {
+                  nextMeta[cat.id] = nextEntryMeta.copyWith(
+                    isDetailLoaded: false,
+                  );
+                }
               }
               entries[idx] = native;
             } else {

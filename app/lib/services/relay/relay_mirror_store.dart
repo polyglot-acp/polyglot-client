@@ -992,15 +992,22 @@ final class RelayMirrorStore {
       key,
       () => <String, TextSliceReassembler>{},
     );
-    _mappedSnapshots[key] = HubCatalogMapper.applyCatalogSnapshot(
+    final nextMapped = HubCatalogMapper.applyCatalogSnapshot(
       baseSnapshot,
       snap,
       profile: profile,
       proseReassemblers: reassemblers,
       isConnected: isConnected(),
     );
+    _mappedSnapshots[key] = nextMapped;
     _syncMirrorController(key);
     onChanged();
+    _detailManager.onSnapshotSynced(
+      sessionKey: key,
+      nodeId: nodeId,
+      sessionId: sessionId,
+      snapshot: nextMapped,
+    );
   }
 
   /// Fetches the next older catalog page for `(nodeId, sessionId)` via the

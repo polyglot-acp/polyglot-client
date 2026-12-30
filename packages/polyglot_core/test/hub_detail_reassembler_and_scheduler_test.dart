@@ -328,6 +328,331 @@ void main() {
         expect(reasm.buildText(), 'abc');
       },
     );
+
+    test(
+      'multi-part running detail catches up earlier-part growth without blanking while preserving single-part tail resume',
+      () async {
+        const shell = HubEnvelopeShell(
+          id: 'env-1',
+          type: HubMessageType.sessionEntryDetailResult,
+          timestamp: '2026-12-30T10:00:00Z',
+          nodeId: 'node-1',
+          correlationId: 'corr-1',
+        );
+        final projection = CatalogProjectionState(bootId: 'testboot');
+        const target = EntryDetailTarget(entryId: 'sh-multi');
+        final rawShell = <String, Object?>{
+          'type': 'local_shell',
+          'id': 'sh-multi',
+          'timestamp': '2026-12-30T10:00:00Z',
+          'command': 'make check',
+          'workingDirectory': '/workspace/acme/demo-app',
+          'isRunning': true,
+          'stdout': 'out1 ',
+          'stderr': 'warn ',
+        };
+
+        String projectTag(Map<String, Object?> raw) {
+          final cat = projection.projectEntry(
+            sessionId: 'sess-1',
+            rawEntry: raw,
+            seq: 0,
+          );
+          return (cat as LocalShellCatalogEntry).detailTag;
+        }
+
+        final reassembler = EntryDetailReassembler();
+        var observedBlankAfterLoad = false;
+        var hasLoadedOnce = false;
+        Completer<void>? idleWaiter;
+
+        late final RunningDetailPullController controller;
+        controller = RunningDetailPullController(
+          target: target,
+          reassembler: reassembler,
+          fetcher: ({required target, cursor, ifNoneMatchTag}) {
+            final page = projection.buildEntryDetailPage(
+              sessionId: 'sess-1',
+              target: target,
+              source: EntryDetailSource(rawEntry: rawShell, entryId: 'sh-multi'),
+              kindsFilter: null,
+              cursor: cursor,
+              ifNoneMatchTag: ifNoneMatchTag,
+              shell: shell,
+            );
+            return Future<SessionEntryDetailResult>.value(page);
+          },
+          onUpdated: () {
+            final stdoutPart = reassembler.parts
+                .where((p) => p.kind == DetailKind.shellStdout)
+                .firstOrNull;
+            if (hasLoadedOnce && (stdoutPart == null || (stdoutPart.text ?? '').isEmpty)) {
+              observedBlankAfterLoad = true;
+            }
+            if (!controller.isLoading &&
+                !reassembler.hasMore &&
+                idleWaiter != null &&
+                !idleWaiter!.isCompleted) {
+              idleWaiter!.complete();
+            }
+          },
+        );
+
+        Future<void> waitIdle(void Function() trigger) {
+          idleWaiter = Completer<void>();
+          trigger();
+          return idleWaiter!.future;
+        }
+
+        final tag1 = projectTag(rawShell);
+        await waitIdle(() => controller.expand(currentDetailTag: tag1));
+        hasLoadedOnce = true;
+        expect(reassembler.isIncomplete, isFalse);
+        expect(
+          reassembler.parts
+              .firstWhere((p) => p.kind == DetailKind.shellStdout)
+              .text,
+          'out1 ',
+        );
+        expect(
+          reassembler.parts
+              .firstWhere((p) => p.kind == DetailKind.shellStderr)
+              .text,
+          'warn ',
+        );
+
+        // Earlier part (stdout) grows while stderr stays unchanged.
+        rawShell['stdout'] = 'out1 out2 ';
+        final tag2 = projectTag(rawShell);
+        await waitIdle(() => controller.onCatalogDetailTagChanged(tag2));
+        expect(reassembler.isIncomplete, isFalse);
+        expect(reassembler.detailTag, tag2);
+        expect(
+          reassembler.parts
+              .firstWhere((p) => p.kind == DetailKind.shellStdout)
+              .text,
+          'out1 out2 ',
+        );
+        expect(
+          reassembler.parts
+              .firstWhere((p) => p.kind == DetailKind.shellStderr)
+              .text,
+          'warn ',
+        );
+
+        // Earlier part grows again and command completes.
+        rawShell['stdout'] = 'out1 out2 FINAL';
+        rawShell['isRunning'] = false;
+        rawShell['exitCode'] = 0;
+        final tag3 = projectTag(rawShell);
+        await waitIdle(() => controller.onCatalogDetailTagChanged(tag3));
+        expect(reassembler.isIncomplete, isFalse);
+        expect(reassembler.detailTag, tag3);
+        expect(
+          reassembler.parts
+              .firstWhere((p) => p.kind == DetailKind.shellStdout)
+              .text,
+          'out1 out2 FINAL',
+        );
+        expect(
+          reassembler.parts
+              .firstWhere((p) => p.kind == DetailKind.shellStderr)
+              .text,
+          'warn ',
+        );
+        expect(
+          observedBlankAfterLoad,
+          isFalse,
+          reason: 'reloading from start must not blank already-displayed body',
+        );
+
+        // Control: single-part running entry preserves tail-resume bandwidth savings.
+        const singleTarget = EntryDetailTarget(entryId: 'sh-single');
+        final rawSingle = <String, Object?>{
+          'type': 'local_shell',
+          'id': 'sh-single',
+          'timestamp': '2026-12-30T10:00:00Z',
+          'command': 'echo hi',
+          'workingDirectory': '/workspace/acme/demo-app',
+          'isRunning': true,
+          'stdout': 'out1 ',
+          'stderr': '',
+        };
+        final singleReasm = EntryDetailReassembler();
+        final singleCursors = <DetailPageCursor?>[];
+        final singleSlices = <TextByteSlice>[];
+        Completer<void>? singleIdle;
+        late final RunningDetailPullController singleCtrl;
+        singleCtrl = RunningDetailPullController(
+          target: singleTarget,
+          reassembler: singleReasm,
+          fetcher: ({required target, cursor, ifNoneMatchTag}) {
+            singleCursors.add(cursor);
+            final page = projection.buildEntryDetailPage(
+              sessionId: 'sess-1',
+              target: target,
+              source: EntryDetailSource(
+                rawEntry: rawSingle,
+                entryId: 'sh-single',
+              ),
+              kindsFilter: null,
+              cursor: cursor,
+              ifNoneMatchTag: ifNoneMatchTag,
+              shell: shell,
+            );
+            for (final item in page.items) {
+              if (item is ShellStdoutDetailItem) {
+                singleSlices.add(item.slice);
+              }
+            }
+            return Future<SessionEntryDetailResult>.value(page);
+          },
+          onUpdated: () {
+            final waiter = singleIdle;
+            if (!singleCtrl.isLoading &&
+                !singleReasm.hasMore &&
+                waiter != null &&
+                !waiter.isCompleted) {
+              waiter.complete();
+            }
+          },
+        );
+
+        final sTag1 = projectTag(rawSingle);
+        singleIdle = Completer<void>();
+        singleCtrl.expand(currentDetailTag: sTag1);
+        await singleIdle.future;
+
+        rawSingle['stdout'] = 'out1 out2 ';
+        final sTag2 = projectTag(rawSingle);
+        singleIdle = Completer<void>();
+        singleCtrl.onCatalogDetailTagChanged(sTag2);
+        await singleIdle.future;
+
+        expect(singleCursors, hasLength(2));
+        expect(singleCursors[0], isNull);
+        expect(singleCursors[1], isNotNull);
+        expect(singleCursors[1]!.partIndex, 0);
+        expect(singleCursors[1]!.byteOffset, 5);
+        expect(singleSlices.last.offsetBytes, 5);
+        expect(singleSlices.last.lengthBytes, 5);
+        expect(singleReasm.isIncomplete, isFalse);
+        expect(singleReasm.parts.single.text, 'out1 out2 ');
+      },
+    );
+
+    test(
+      'accepts monotonic totalBytes growth mid-pagination while still rejecting shrink, overflow, and gaps',
+      () async {
+        const shell = HubEnvelopeShell(
+          id: 'env-2',
+          type: HubMessageType.sessionEntryDetailResult,
+          timestamp: '2026-12-30T10:00:00Z',
+          nodeId: 'node-1',
+          correlationId: 'corr-2',
+        );
+        final projection = CatalogProjectionState(bootId: 'testboot2');
+        const target = EntryDetailTarget(entryId: 'tc-big');
+        final initialOutput = 'a' * 600000;
+        final rawTool = <String, Object?>{
+          'type': 'tool_call',
+          'id': 'tc-big',
+          'timestamp': '2026-12-30T10:00:00Z',
+          'toolCallId': 'call-big',
+          'title': 'Dump logs',
+          'kind': 'execute',
+          'status': 'in_progress',
+          'rawOutput': initialOutput,
+        };
+
+        final initialTag =
+            (projection.projectEntry(
+                  sessionId: 'sess-1',
+                  rawEntry: rawTool,
+                  seq: 0,
+                )
+                as ToolCallCatalogEntry)
+                .detailTag;
+
+        final reassembler = EntryDetailReassembler();
+        var pageCalls = 0;
+        final done = Completer<void>();
+        late final RunningDetailPullController controller;
+        controller = RunningDetailPullController(
+          target: target,
+          reassembler: reassembler,
+          fetcher: ({required target, cursor, ifNoneMatchTag}) {
+            pageCalls++;
+            if (pageCalls == 2) {
+              // Append 4 bytes between page 1 and page 2 while still running.
+              rawTool['rawOutput'] = '${initialOutput}MORE';
+            }
+            final page = projection.buildEntryDetailPage(
+              sessionId: 'sess-1',
+              target: target,
+              source: EntryDetailSource(rawEntry: rawTool, entryId: 'tc-big'),
+              kindsFilter: null,
+              cursor: cursor,
+              ifNoneMatchTag: ifNoneMatchTag,
+              shell: shell,
+            );
+            return Future<SessionEntryDetailResult>.value(page);
+          },
+          onUpdated: () {
+            if (!controller.isLoading &&
+                !reassembler.hasMore &&
+                !done.isCompleted) {
+              done.complete();
+            }
+          },
+        );
+
+        controller.expand(currentDetailTag: initialTag);
+        await done.future;
+
+        expect(pageCalls, greaterThanOrEqualTo(3));
+        expect(reassembler.isIncomplete, isFalse);
+        expect(reassembler.parts.single.isComplete, isTrue);
+        expect(reassembler.parts.single.text, '${initialOutput}MORE');
+
+        // Shrinking totalBytes within the same generation must still fail integrity.
+        final shrink = TextSliceReassembler();
+        shrink.addSlice(
+          'abcde',
+          const TextByteSlice(
+            offsetBytes: 0,
+            lengthBytes: 5,
+            totalBytes: 10,
+            isComplete: false,
+          ),
+        );
+        shrink.addSlice(
+          'fgh',
+          const TextByteSlice(
+            offsetBytes: 5,
+            lengthBytes: 3,
+            totalBytes: 8,
+            isComplete: true,
+          ),
+        );
+        expect(shrink.hasIntegrityError, isTrue);
+        expect(shrink.isIncomplete, isTrue);
+
+        // Out-of-bounds slice must still fail integrity.
+        final overflow = TextSliceReassembler();
+        overflow.addSlice(
+          'abcdef',
+          const TextByteSlice(
+            offsetBytes: 4,
+            lengthBytes: 6,
+            totalBytes: 8,
+            isComplete: true,
+          ),
+        );
+        expect(overflow.hasIntegrityError, isTrue);
+        expect(overflow.isIncomplete, isTrue);
+      },
+    );
   });
 
   group('HubPageScheduler (connection-wide single-flight & 15s deadline)', () {

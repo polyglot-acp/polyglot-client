@@ -80,6 +80,8 @@ final class RelayMirrorDetailManager {
   _activeDetailCancelTokens =
       <String, Map<String, HubRelayCancellationToken>>{};
   final Map<String, Set<String>> _expandedBySession = <String, Set<String>>{};
+  final Map<String, Set<String>> _disconnectedExpandedBySession =
+      <String, Set<String>>{};
   final BoundedMap<String, HubRemoteFileBytesResult> _assetCache =
       BoundedMap<String, HubRemoteFileBytesResult>(
         maxEntries: maxCachedAssetEntries,
@@ -105,6 +107,7 @@ final class RelayMirrorDetailManager {
     if (fetcher == null || !isConnected()) return;
 
     final eKey = _entryKey(entryId, traceEntryId: traceEntryId);
+    _disconnectedExpandedBySession[sessionKey]?.remove(eKey);
     final expanded = _expandedBySession.putIfAbsent(
       sessionKey,
       () => <String>{},
@@ -221,25 +224,108 @@ final class RelayMirrorDetailManager {
   }) {
     final eKey = _entryKey(entryId, traceEntryId: traceEntryId);
     _expandedBySession[sessionKey]?.remove(eKey);
+    _disconnectedExpandedBySession[sessionKey]?.remove(eKey);
     _pullControllersBySession[sessionKey]?[eKey]?.collapse();
     _activeDetailCancelTokens[sessionKey]?.remove(eKey)?.cancel();
   }
 
   /// Receives running-entry `detailTag` signals from catalog deltas.
   ///
-  /// Strictly no-ops when the card is collapsed (0 wire requests).
+  /// Strictly no-ops when the card is collapsed (0 wire requests). For cards
+  /// that were expanded before a disconnect, preserves zero auto-pulls on
+  /// reconnect while flagging the retained body incomplete so UI shows Retry.
   void onRunningDetailSignal({
     required String sessionKey,
     required CatalogRunningDetailSignal signal,
   }) {
     final expanded = _expandedBySession[sessionKey];
-    if (expanded == null || !expanded.contains(signal.entryId)) {
+    if (expanded != null && expanded.contains(signal.entryId)) {
+      final controller =
+          _pullControllersBySession[sessionKey]?[signal.entryId];
+      if (controller == null) return;
+      if (controller.isExpanded) {
+        controller.onCatalogDetailTagChanged(signal.detailTag);
+      } else {
+        controller.expand(currentDetailTag: signal.detailTag);
+      }
       return;
     }
-    final controller =
-        _pullControllersBySession[sessionKey]?[signal.entryId];
-    if (controller == null || !controller.isExpanded) return;
-    controller.onCatalogDetailTagChanged(signal.detailTag);
+    final disconnected = _disconnectedExpandedBySession[sessionKey];
+    if (disconnected != null && disconnected.contains(signal.entryId)) {
+      final reassembler = _reassemblersBySession[sessionKey]?[signal.entryId];
+      if (reassembler != null && reassembler.detailTag == signal.detailTag) {
+        return;
+      }
+      final snap = getSnapshot(sessionKey);
+      final overlay = snap?.remoteCatalog;
+      final meta = overlay?.entryMeta(signal.entryId);
+      if (snap == null || overlay == null || meta == null) return;
+      if (!meta.isDetailIncomplete || meta.isDetailLoaded) {
+        setSnapshot(
+          sessionKey,
+          snap.copyWith(
+            remoteCatalog: overlay.withEntryMeta(
+              signal.entryId,
+              meta.copyWith(
+                isDetailLoaded: false,
+                isDetailIncomplete: true,
+                isDetailLoading: false,
+              ),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  /// Refreshes currently-expanded entries once after an in-session snapshot
+  /// resync when their `detailTag` changed while still connected.
+  ///
+  /// Strictly no-ops after a disconnect because [stopAllOnDisconnect] clears
+  /// [_expandedBySession], preserving zero automatic pulls on reconnect.
+  void onSnapshotSynced({
+    required String sessionKey,
+    required String nodeId,
+    required String sessionId,
+    required SessionSnapshot snapshot,
+  }) {
+    if (!isConnected()) return;
+    final expanded = _expandedBySession[sessionKey];
+    if (expanded == null || expanded.isEmpty) return;
+    final overlay = snapshot.remoteCatalog;
+    if (overlay == null) return;
+    final controllers = _pullControllersBySession[sessionKey];
+    final reassemblers = _reassemblersBySession[sessionKey];
+    for (final eKey in expanded.toList(growable: false)) {
+      final meta = overlay.entryMetaById[eKey];
+      final nextTag = meta?.detailTag;
+      if (nextTag == null || nextTag.isEmpty) continue;
+      final reassembler = reassemblers?[eKey];
+      if (reassembler != null && reassembler.detailTag == nextTag) continue;
+      final controller = controllers?[eKey];
+      if (controller != null) {
+        if (controller.isExpanded) {
+          controller.onCatalogDetailTagChanged(nextTag);
+        } else {
+          controller.expand(currentDetailTag: nextTag);
+        }
+      } else {
+        final slash = eKey.indexOf('/');
+        final entryId = slash > 0 ? eKey.substring(0, slash) : eKey;
+        final traceEntryId = slash > 0 && slash + 1 < eKey.length
+            ? eKey.substring(slash + 1)
+            : null;
+        unawaited(
+          requestEntryDetail(
+            sessionKey: sessionKey,
+            nodeId: nodeId,
+            sessionId: sessionId,
+            entryId: entryId,
+            traceEntryId: traceEntryId,
+          ),
+        );
+      }
+    }
   }
 
   /// Loads the next detail page for an oversized pending remote approval
@@ -424,6 +510,7 @@ final class RelayMirrorDetailManager {
       }
     }
     _expandedBySession.remove(sessionKey);
+    _disconnectedExpandedBySession.remove(sessionKey);
     _reassemblersBySession.remove(sessionKey);
   }
 
@@ -443,11 +530,19 @@ final class RelayMirrorDetailManager {
       }
     }
     _activeDetailCancelTokens.clear();
+    for (final entry in _expandedBySession.entries) {
+      if (entry.value.isNotEmpty) {
+        _disconnectedExpandedBySession
+            .putIfAbsent(entry.key, () => <String>{})
+            .addAll(entry.value);
+      }
+    }
     _expandedBySession.clear();
   }
 
   void clearAll() {
     stopAllOnDisconnect();
+    _disconnectedExpandedBySession.clear();
     _reassemblersBySession.clear();
     _assetCache.clear();
     _assetInFlight.clear();

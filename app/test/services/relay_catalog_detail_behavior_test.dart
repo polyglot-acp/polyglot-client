@@ -847,6 +847,260 @@ void main() {
     );
 
     test(
+      'expanded card never goes silently blank or silently stale across connected resync or disconnect reconnect',
+      () async {
+        var connected = true;
+        final requests = <({
+          String entryId,
+          DetailPageCursor? cursor,
+          String? ifNoneMatchTag,
+          Completer<SessionEntryDetailResult> completer,
+        })>[];
+
+        final store = createStore(
+          isConnected: () => connected,
+          onFetchEntryDetail: ({
+            required nodeId,
+            required sessionId,
+            required target,
+            kinds,
+            cursor,
+            ifNoneMatchTag,
+            cancelToken,
+          }) {
+            final entryId = target is EntryDetailTarget ? target.entryId : '';
+            final c = Completer<SessionEntryDetailResult>();
+            requests.add((
+              entryId: entryId,
+              cursor: cursor,
+              ifNoneMatchTag: ifNoneMatchTag,
+              completer: c,
+            ));
+            return c.future;
+          },
+        );
+        addTearDown(store.dispose);
+
+        SessionEntryDetailResult detailPage(String tag, String body) =>
+            SessionEntryDetailResult(
+              sessionId: 'sess-resync',
+              target: const EntryDetailTarget(entryId: 'tc-1'),
+              detailTag: tag,
+              notModified: false,
+              resetToStart: false,
+              items: <DetailPageItem>[
+                ToolOutputDetailItem(
+                  partIndex: 0,
+                  partGeneration: 'gen-$tag',
+                  replaced: false,
+                  origin: ToolOutputOrigin.rawOutput,
+                  encoding: DetailTextEncoding.text,
+                  data: body,
+                  slice: TextByteSlice(
+                    offsetBytes: 0,
+                    lengthBytes: body.length,
+                    totalBytes: body.length,
+                    isComplete: true,
+                  ),
+                ),
+              ],
+              hasMore: false,
+              nextCursor: null,
+            );
+
+        // Initial snapshot and user expands tc-1 -> loads BODY_V1.
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-1',
+            payload: _makeCatalogSnapshotPayload(
+              sessionId: 'sess-resync',
+              nodeId: 'node-1',
+              seq: 1,
+              entries: <Map<String, Object?>>[
+                _runningToolCatalogJson(
+                  id: 'tc-1',
+                  seq: 0,
+                  detailTag: 'tag-v1',
+                ),
+              ],
+            ),
+          ),
+        );
+        final ctrl = store.controllerFor('node-1', 'sess-resync');
+        final loadedV1 = Completer<void>();
+        void watchV1() {
+          final meta = ctrl.state.remoteCatalog?.entryMeta('tc-1');
+          if (meta != null &&
+              !meta.isDetailLoading &&
+              meta.isDetailLoaded &&
+              !loadedV1.isCompleted) {
+            loadedV1.complete();
+          }
+        }
+        ctrl.addListener(watchV1);
+        unawaited(ctrl.requestRemoteEntryDetail('tc-1'));
+        expect(requests, hasLength(1));
+        requests[0].completer.complete(detailPage('tag-v1', 'BODY_V1'));
+        await loadedV1.future;
+        ctrl.removeListener(watchV1);
+        expect(
+          ctrl.state.entries.whereType<ToolCallEntry>().single.rawOutput,
+          'BODY_V1',
+        );
+
+        // 1. Connected resync snapshot advances detailTag to tag-v2 (completed):
+        // keeps prior body while refreshing once for the still-expanded card.
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-1',
+            payload: _makeCatalogSnapshotPayload(
+              sessionId: 'sess-resync',
+              nodeId: 'node-1',
+              seq: 5,
+              entries: <Map<String, Object?>>[
+                _runningToolCatalogJson(
+                  id: 'tc-1',
+                  seq: 0,
+                  detailTag: 'tag-v2',
+                  status: 'completed',
+                ),
+              ],
+            ),
+          ),
+        );
+        expect(
+          ctrl.state.entries.whereType<ToolCallEntry>().single.rawOutput,
+          'BODY_V1',
+          reason: 'resync snapshot must not blank expanded card body',
+        );
+        expect(
+          requests,
+          hasLength(2),
+          reason: 'connected resync should refresh a still-expanded card once',
+        );
+        final loadedV2 = Completer<void>();
+        void watchV2() {
+          final meta = ctrl.state.remoteCatalog?.entryMeta('tc-1');
+          final entry = ctrl.state.entries.whereType<ToolCallEntry>().single;
+          if (meta != null &&
+              !meta.isDetailLoading &&
+              entry.rawOutput == 'BODY_V2' &&
+              !loadedV2.isCompleted) {
+            loadedV2.complete();
+          }
+        }
+        ctrl.addListener(watchV2);
+        requests[1].completer.complete(detailPage('tag-v2', 'BODY_V2'));
+        await loadedV2.future;
+        ctrl.removeListener(watchV2);
+        expect(ctrl.state.remoteCatalog!.entryMeta('tc-1')!.isDetailIncomplete, isFalse);
+
+        // 2. Disconnect, reconnect, and receive a snapshot with newer tag-v3:
+        // must emit 0 automatic detail pulls, preserve BODY_V2, and surface
+        // isDetailIncomplete=true so the expanded card shows Retry.
+        connected = false;
+        store.beginReconnectResyncAll();
+        connected = true;
+        store.handleSessionSnapshot(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: 'node-1',
+            payload: _makeCatalogSnapshotPayload(
+              sessionId: 'sess-resync',
+              nodeId: 'node-1',
+              seq: 8,
+              entries: <Map<String, Object?>>[
+                _runningToolCatalogJson(
+                  id: 'tc-1',
+                  seq: 0,
+                  detailTag: 'tag-v3',
+                  status: 'completed',
+                ),
+              ],
+            ),
+          ),
+        );
+        expect(
+          requests,
+          hasLength(2),
+          reason: 'reconnect must never auto-resume detail pulls',
+        );
+        expect(
+          ctrl.state.entries.whereType<ToolCallEntry>().single.rawOutput,
+          'BODY_V2',
+          reason: 'reconnect snapshot must keep prior body instead of going blank',
+        );
+        final staleMeta = ctrl.state.remoteCatalog!.entryMeta('tc-1')!;
+        expect(
+          staleMeta.isDetailIncomplete,
+          isTrue,
+          reason: 'stale expanded card must surface existing incomplete/Retry notice',
+        );
+        expect(staleMeta.isDetailLoaded, isFalse);
+
+        // Manual Retry fetches tag-v3 and clears the incomplete notice.
+        final loadedV3 = Completer<void>();
+        void watchV3() {
+          final meta = ctrl.state.remoteCatalog?.entryMeta('tc-1');
+          final entry = ctrl.state.entries.whereType<ToolCallEntry>().single;
+          if (meta != null &&
+              !meta.isDetailLoading &&
+              entry.rawOutput == 'BODY_V3' &&
+              !loadedV3.isCompleted) {
+            loadedV3.complete();
+          }
+        }
+        ctrl.addListener(watchV3);
+        unawaited(ctrl.requestRemoteEntryDetail('tc-1', forceRetry: true));
+        expect(requests, hasLength(3));
+        requests[2].completer.complete(detailPage('tag-v3', 'BODY_V3'));
+        await loadedV3.future;
+        ctrl.removeListener(watchV3);
+        expect(ctrl.state.remoteCatalog!.entryMeta('tc-1')!.isDetailIncomplete, isFalse);
+        expect(ctrl.state.remoteCatalog!.entryMeta('tc-1')!.isDetailLoaded, isTrue);
+
+        // 3. Disconnect, reconnect with up-to-date snapshot, then delta advances
+        // detailTag to tag-v4: 0 auto pulls, keeps BODY_V3, surfaces incomplete/Retry.
+        connected = false;
+        store.beginReconnectResyncAll();
+        connected = true;
+        store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: 'node-1',
+            payload: const <String, Object?>{
+              'sessionId': 'sess-resync',
+              'seq': 9,
+              'ops': <Map<String, Object?>>[
+                <String, Object?>{
+                  'op': 'tool_call_patch',
+                  'entryId': 'tc-1',
+                  'toolCallId': 'call-tc-1',
+                  'detailTag': 'tag-v4',
+                },
+              ],
+            },
+          ),
+        );
+        expect(
+          requests,
+          hasLength(3),
+          reason: 'reconnect delta must never auto-resume detail pulls',
+        );
+        expect(
+          ctrl.state.entries.whereType<ToolCallEntry>().single.rawOutput,
+          'BODY_V3',
+        );
+        expect(
+          ctrl.state.remoteCatalog!.entryMeta('tc-1')!.isDetailIncomplete,
+          isTrue,
+        );
+      },
+    );
+
+    test(
       'rejects legacy or malformed snapshot and delta payloads without fallback',
       () {
         final logs = <String>[];

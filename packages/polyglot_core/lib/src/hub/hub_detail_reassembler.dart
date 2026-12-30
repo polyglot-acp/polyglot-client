@@ -40,24 +40,23 @@ final class TextSliceReassembler {
       _integrityReason =
           'Slice length mismatch: declared ${slice.lengthBytes}B, got ${bytes.length}B.';
     }
-    if (slice.offsetBytes + bytes.length > slice.totalBytes) {
+    if (slice.offsetBytes < 0 ||
+        slice.offsetBytes + bytes.length > slice.totalBytes) {
       _hasIntegrityError = true;
       _integrityReason =
           'Slice exceeds totalBytes (${slice.offsetBytes} + ${bytes.length} > ${slice.totalBytes}).';
     }
     if (_expectedTotalBytes == null) {
       _expectedTotalBytes = slice.totalBytes;
-    } else if (_expectedTotalBytes != slice.totalBytes) {
-      if (slice.totalBytes > _expectedTotalBytes! &&
-          slice.offsetBytes >= _expectedTotalBytes!) {
-        // Streaming running entry prefix growth: allow totalBytes to grow
-        // monotonically when the new slice extends beyond the previous end.
-        _expectedTotalBytes = slice.totalBytes;
-      } else if (slice.totalBytes != _expectedTotalBytes) {
-        _hasIntegrityError = true;
-        _integrityReason =
-            'Conflicting totalBytes: had $_expectedTotalBytes, got ${slice.totalBytes}.';
-      }
+    } else if (slice.totalBytes > _expectedTotalBytes!) {
+      // Streaming running entry prefix growth (including mid-pagination growth
+      // and multi-part reloads from start within the same generation): allow
+      // totalBytes to grow monotonically.
+      _expectedTotalBytes = slice.totalBytes;
+    } else if (slice.totalBytes < _expectedTotalBytes!) {
+      _hasIntegrityError = true;
+      _integrityReason =
+          'Conflicting totalBytes: had $_expectedTotalBytes, got ${slice.totalBytes}.';
     }
     _chunksByOffset[slice.offsetBytes] = bytes;
   }
@@ -292,6 +291,7 @@ final class EntryDetailReassembler {
   DetailPageCursor? _nextCursor;
   bool _missingCursorFault = false;
   String? _faultMessage;
+  Set<int>? _fullReloadSeenParts;
 
   String? get detailTag => _detailTag;
 
@@ -313,32 +313,32 @@ final class EntryDetailReassembler {
 
   /// Tail cursor suitable for resuming incremental pulls of a running entry
   /// when its `detailTag` changes (`ADR 0007 §4.6`).
+  ///
+  /// Only valid when the entry has a single sliceable part at index 0; with
+  /// multiple parts, earlier parts may have grown and cannot be observed by
+  /// resuming from the tail of the last part, so callers must reload from start
+  /// (`null` cursor).
   DetailPageCursor? get resumeCursor {
     if (_nextCursor != null) return _nextCursor;
-    if (_parts.isEmpty) return null;
-    final maxIdx = _parts.keys.reduce((a, b) => a > b ? a : b);
-    final last = _parts[maxIdx]!;
-    if (last.kind == DetailKind.image) {
-      return DetailPageCursor(
-        partIndex: maxIdx,
-        partGeneration: last.partGeneration,
-        byteOffset: 0,
-      );
+    if (_parts.length != 1) return null;
+    final only = _parts[0];
+    if (only == null || only.kind == DetailKind.image) {
+      return null;
     }
-    if (last.kind == DetailKind.diff) {
+    if (only.kind == DetailKind.diff) {
       final offset =
-          last.diffOldReassembler.contiguousPrefixBytes +
-          last.diffNewReassembler.contiguousPrefixBytes;
+          only.diffOldReassembler.contiguousPrefixBytes +
+          only.diffNewReassembler.contiguousPrefixBytes;
       return DetailPageCursor(
-        partIndex: maxIdx,
-        partGeneration: last.partGeneration,
+        partIndex: 0,
+        partGeneration: only.partGeneration,
         byteOffset: offset,
       );
     }
     return DetailPageCursor(
-      partIndex: maxIdx,
-      partGeneration: last.partGeneration,
-      byteOffset: last.textReassembler.contiguousPrefixBytes,
+      partIndex: 0,
+      partGeneration: only.partGeneration,
+      byteOffset: only.textReassembler.contiguousPrefixBytes,
     );
   }
 
@@ -356,10 +356,15 @@ final class EntryDetailReassembler {
     _nextCursor = null;
     _missingCursorFault = false;
     _faultMessage = null;
+    _fullReloadSeenParts = null;
   }
 
   /// Applies one `session.entry.detail.result` page.
-  void applyPage(SessionEntryDetailResult page) {
+  ///
+  /// Pass [fromStart] when this page was requested with a `null` cursor so any
+  /// vanished trailing parts are pruned once the full reload finishes without
+  /// blanking already-displayed content mid-reload.
+  void applyPage(SessionEntryDetailResult page, {bool fromStart = false}) {
     _detailTag = page.detailTag;
     if (page.notModified) {
       return;
@@ -368,8 +373,12 @@ final class EntryDetailReassembler {
       _parts.clear();
       _missingCursorFault = false;
       _faultMessage = null;
+      _fullReloadSeenParts = null;
+    } else if (fromStart) {
+      _fullReloadSeenParts = <int>{};
     }
     for (final item in page.items) {
+      _fullReloadSeenParts?.add(item.partIndex);
       _applyItem(item);
     }
     _hasMore = page.hasMore;
@@ -380,6 +389,11 @@ final class EntryDetailReassembler {
     } else {
       _missingCursorFault = false;
       _faultMessage = null;
+      if (!page.hasMore && _fullReloadSeenParts != null) {
+        final seen = _fullReloadSeenParts!;
+        _parts.removeWhere((idx, _) => !seen.contains(idx));
+        _fullReloadSeenParts = null;
+      }
     }
   }
 
@@ -644,7 +658,7 @@ final class RunningDetailPullController {
           reassembler.detailTag != null && !reassembler.isIncomplete;
       final cursor = reassembler.hasMore
           ? reassembler.nextCursor
-          : (reassembler.detailTag != null &&
+          : (hasCachedComplete &&
                     _latestObservedTag != null &&
                     reassembler.detailTag != _latestObservedTag
                 ? reassembler.resumeCursor
@@ -659,7 +673,7 @@ final class RunningDetailPullController {
       );
       if (runEpoch != _epoch || !_expanded) return;
 
-      reassembler.applyPage(result);
+      reassembler.applyPage(result, fromStart: cursor == null);
       // If no newer catalog delta arrived while this RPC was in flight, the
       // host response's detailTag is authoritative (it may already be ahead of
       // the last delta we saw). Syncing prevents an infinite spin loop.
