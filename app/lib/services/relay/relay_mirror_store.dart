@@ -130,7 +130,12 @@ final class RelayMirrorStore {
     int limit,
   })?
   onFetchEntriesPage;
-  final void Function(String nodeId, String sessionId) onResubscribe;
+  final void Function(
+    String nodeId,
+    String sessionId, {
+    required HubSubscribeTrigger trigger,
+  })
+  onResubscribe;
   final VoidCallback onChanged;
   final void Function(String nodeId, HubRemoteSession header)? onHeaderUpdated;
   final String? Function()? getLocalNodeId;
@@ -477,9 +482,15 @@ final class RelayMirrorStore {
         onLoadOlderEntries: onFetchEntriesPage == null
             ? null
             : () => loadOlderEntries(nodeId, sessionId),
-        onReconnect: () {
+        onReconnect: ({bool manualRetry = false}) {
           if (isConnected()) {
-            onResubscribe(nodeId, sessionId);
+            onResubscribe(
+              nodeId,
+              sessionId,
+              trigger: manualRetry
+                  ? HubSubscribeTrigger.manual
+                  : HubSubscribeTrigger.auto,
+            );
           }
         },
         getLocalNodeId: getLocalNodeId,
@@ -1063,7 +1074,11 @@ final class RelayMirrorStore {
           return;
         case DeltaIngestKind.requestResync:
           if (isConnected()) {
-            onResubscribe(nodeId, sessionId);
+            onResubscribe(
+              nodeId,
+              sessionId,
+              trigger: HubSubscribeTrigger.auto,
+            );
           }
           return;
         case DeltaIngestKind.apply:

@@ -100,7 +100,7 @@ final class SessionRustRuntimeBridge {
     if (_host.isDisposed) return;
     final remote = _host.remoteDelegate;
     if (remote != null) {
-      remote.onReconnect?.call();
+      remote.onReconnect?.call(manualRetry: manualRetry);
       return;
     }
     if (!_host.isRustEngineBacked) {

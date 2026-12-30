@@ -597,6 +597,7 @@ void main() {
         desktopB.relayService.subscribeRemoteSession(
           nodeA.nodeId,
           sessionA.state.id,
+          trigger: HubSubscribeTrigger.manual,
         );
         await _waitUntil(() {
           final mirror = desktopB.relayService.mirrorFor(
@@ -1104,6 +1105,7 @@ void main() {
         desktopB.relayService.subscribeRemoteSession(
           nodeA.nodeId,
           sessionA.state.id,
+          trigger: HubSubscribeTrigger.manual,
         );
         await _waitUntil(() {
           final m = desktopB.relayService.mirrorFor(
@@ -1199,6 +1201,7 @@ void main() {
         desktopB.relayService.subscribeRemoteSession(
           nodeA.nodeId,
           untitledRemote.id,
+          trigger: HubSubscribeTrigger.manual,
         );
         final untitledMirrorCtrl = desktopB.relayService.mirrorControllerFor(
           nodeA.nodeId,
@@ -1580,6 +1583,7 @@ void main() {
             desktopB.relayService.subscribeRemoteSession(
               nodeA.nodeId,
               sessA.state.id,
+              trigger: HubSubscribeTrigger.manual,
             );
             await _waitUntil(() {
               final m = desktopB.relayService.mirrorFor(
@@ -1722,6 +1726,7 @@ void main() {
             desktopB.relayService.subscribeRemoteSession(
               nodeA.nodeId,
               sessA.state.id,
+              trigger: HubSubscribeTrigger.manual,
             );
             await sessA.sendPrompt('local check from mini');
             desktopB.relayService.sendRemotePrompt(
@@ -2201,6 +2206,7 @@ void main() {
           setup.desktopB.relayService.subscribeRemoteSession(
             nodeA.nodeId,
             sessA.state.id,
+            trigger: HubSubscribeTrigger.manual,
           );
           setup.desktopB.relayService.sendRemotePrompt(
             nodeId: nodeA.nodeId,
@@ -2881,7 +2887,7 @@ void main() {
               required sharedWithAgent,
               workspacePath,
             }) async {},
-            onResubscribe: (_, _) {},
+            onResubscribe: (_, _, {required trigger}) {},
             onChanged: () {},
           );
           addTearDown(store.dispose);
@@ -2998,6 +3004,7 @@ void main() {
           desktopB.relayService.subscribeRemoteSession(
             nodeA.nodeId,
             atomicSession.id,
+            trigger: HubSubscribeTrigger.manual,
           );
           await _waitUntil(
             () => mirrorCtrl.state.entries.any(

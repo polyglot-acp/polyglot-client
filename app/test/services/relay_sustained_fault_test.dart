@@ -788,6 +788,7 @@ void main() {
                 subscriber.subscribeRemoteSession(
                   desktopHost.localNodeId,
                   oversizedSessionId,
+                  trigger: HubSubscribeTrigger.auto,
                 );
               }
               targetNodeWasOnline = hostOnline;
@@ -803,6 +804,7 @@ void main() {
           subscriber.subscribeRemoteSession(
             desktopHost.localNodeId,
             oversizedSessionId,
+            trigger: HubSubscribeTrigger.manual,
           );
 
           const totalWindow = Duration(milliseconds: 1400);

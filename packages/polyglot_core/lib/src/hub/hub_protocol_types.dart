@@ -9,6 +9,22 @@ part 'hub_protocol_file_types.dart';
 /// Matches `polyglot-acpd/spec/hub-protocol-v1.schema.json` and `polyglot-server`.
 const int kHubProtocolVersion = 1;
 
+/// Distinguishes explicit user-initiated `session.subscribe` requests from
+/// automatic reconnect, resume, node-online, or resync resubscribes.
+///
+/// Hub requires this field on `session.subscribe` (rejecting missing or unknown
+/// values with `invalid_payload`), and only explicit [manual] subscriptions
+/// reset a node's oversize circuit breaker.
+enum HubSubscribeTrigger {
+  manual('manual'),
+  auto('auto');
+
+  const HubSubscribeTrigger(this.wireValue);
+
+  /// Canonical wire value serialized in `session.subscribe.trigger`.
+  final String wireValue;
+}
+
 /// Canonical Hub Protocol v1 message types plus Milestone 1 C2C aliases
 /// accepted by `polyglot-server`.
 abstract final class HubMessageType {
