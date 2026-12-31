@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:acp/acp.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart'
+    show CompactedToolTarget, WorkspacePathCatalog, WorkspacePathCompactor;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../../infra/desktop_window.dart';
@@ -25,6 +27,7 @@ final class ToolCallRow extends StatefulWidget {
     super.key,
     required this.entry,
     required this.workspacePath,
+    this.workspacePathCatalog = WorkspacePathCatalog.empty,
     this.initialExpanded = false,
     this.onExpandedChanged,
     this.onOpenDiffInReview,
@@ -36,6 +39,7 @@ final class ToolCallRow extends StatefulWidget {
 
   final ToolCallEntry entry;
   final String workspacePath;
+  final WorkspacePathCatalog workspacePathCatalog;
   final bool initialExpanded;
   final ValueChanged<bool>? onExpandedChanged;
   final ValueChanged<String>? onOpenDiffInReview;
@@ -150,15 +154,39 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     final primaryFilePath = entry.diffs.isNotEmpty
         ? entry.diffs.first.path
         : (entry.locations.isNotEmpty ? entry.locations.first.path : null);
-    final headerTitle = _resolveHeaderTitle(
+    final compactedTarget = _resolveCompactedTarget(
       entry,
-      l10n: l10n,
       workspacePath: widget.workspacePath,
+      workspacePathCatalog: widget.workspacePathCatalog,
       branchDetails: branchDetails,
       polyglotPresentation: polyglotPresentation,
-      searchDetails: searchDetails,
       scheduleDetails: scheduleDetails,
     );
+    final headerTitle =
+        compactedTarget?.displayText ??
+        _resolveHeaderTitle(
+          entry,
+          l10n: l10n,
+          workspacePath: widget.workspacePath,
+          branchDetails: branchDetails,
+          polyglotPresentation: polyglotPresentation,
+          searchDetails: searchDetails,
+          scheduleDetails: scheduleDetails,
+        );
+    final scopeLabel = compactedTarget?.scopeLabel?.trim();
+    final hasScopeLabel = scopeLabel != null && scopeLabel.isNotEmpty;
+    final headerTextStyle = PolyglotTypography.mono(
+      isSemanticError ? colors.statusDanger : colors.textSecondary,
+      size: 11.5,
+      height: 1.35,
+    );
+    final headerTooltip =
+        (compactedTarget != null &&
+            compactedTarget.isCompacted &&
+            compactedTarget.fullText != null &&
+            compactedTarget.fullText!.isNotEmpty)
+        ? compactedTarget.fullText!
+        : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -176,6 +204,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final maxRowWidth = constraints.maxWidth;
+                    final scopeChipMaxWidth = maxRowWidth.isFinite
+                        ? (maxRowWidth * 0.24).clamp(48.0, 132.0)
+                        : 132.0;
                     final portalMaxWidth = maxRowWidth.isFinite
                         ? (maxRowWidth - 210.0).clamp(0.0, 190.0)
                         : 190.0;
@@ -259,18 +290,23 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                     PolyglotFileIcon(filePath: primaryFilePath, size: 13.5),
                     const SizedBox(width: 6),
                   ],
+                  if (hasScopeLabel) ...[
+                    _WorkspaceScopeChip(
+                      key: ValueKey<String>('tool-row-scope-${entry.id}'),
+                      label: scopeLabel,
+                      isWorktreeScope: compactedTarget?.isWorktreeScope ?? false,
+                      maxWidth: scopeChipMaxWidth,
+                      isDark: isDark,
+                      colors: colors,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   Expanded(
-                    child: Text(
-                      headerTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.mono(
-                        isSemanticError
-                            ? colors.statusDanger
-                            : colors.textSecondary,
-                        size: 11.5,
-                        height: 1.35,
-                      ),
+                    child: _buildHeaderTitleText(
+                      headerTitle: headerTitle,
+                      style: headerTextStyle,
+                      useMiddleEllipsis: compactedTarget?.isPath ?? false,
+                      tooltip: headerTooltip,
                     ),
                   ),
                   if (schedulePill != null) ...[
@@ -535,10 +571,12 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                                     maxWidth: maxChipTextWidth,
                                   ),
                                   child: Text(
-                                    displayRelativePath(
+                                    WorkspacePathCompactor.compactFilePath(
                                       path,
-                                      widget.workspacePath,
-                                    ),
+                                      sessionWorkspacePath:
+                                          widget.workspacePath,
+                                      catalog: widget.workspacePathCatalog,
+                                    ).plainSummary,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: PolyglotTypography.monoBadge(
@@ -663,7 +701,11 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     for (final diff in entry.diffs) {
       blocks.add(
         PolyglotDiffView(
-          displayPath: displayRelativePath(diff.path, widget.workspacePath),
+          displayPath: WorkspacePathCompactor.compactFilePath(
+            diff.path,
+            sessionWorkspacePath: widget.workspacePath,
+            catalog: widget.workspacePathCatalog,
+          ).plainSummary,
           oldText: diff.oldText,
           newText: diff.newText,
           maxLines: 12,
@@ -1475,6 +1517,92 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     );
   }
 
+  static Widget _buildHeaderTitleText({
+    required String headerTitle,
+    required TextStyle style,
+    required bool useMiddleEllipsis,
+    required String? tooltip,
+  }) {
+    final Widget textWidget = useMiddleEllipsis
+        ? MiddleEllipsisPathText(path: headerTitle, style: style)
+        : Text(
+            headerTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          );
+    if (tooltip == null) return textWidget;
+    return Tooltip(
+      message: tooltip,
+      waitDuration: const Duration(milliseconds: 450),
+      child: textWidget,
+    );
+  }
+
+  static CompactedToolTarget? _resolveCompactedTarget(
+    ToolCallEntry entry, {
+    required String workspacePath,
+    required WorkspacePathCatalog workspacePathCatalog,
+    _BranchToolCallDetails? branchDetails,
+    PolyglotToolPresentation? polyglotPresentation,
+    _ScheduleCallDetails? scheduleDetails,
+  }) {
+    if (branchDetails != null ||
+        scheduleDetails != null ||
+        polyglotPresentation != null) {
+      return null;
+    }
+
+    if (entry.isEditKind && entry.diffs.length == 1) {
+      return WorkspacePathCompactor.compactFilePath(
+        entry.diffs.first.path,
+        sessionWorkspacePath: workspacePath,
+        catalog: workspacePathCatalog,
+      );
+    }
+
+    final isFileTool =
+        entry.kind == 'read' || entry.isEditKind || entry.isDeleteKind;
+    if (isFileTool && entry.locations.length == 1) {
+      final loc = entry.locations.first;
+      return WorkspacePathCompactor.compactFilePath(
+        loc.path,
+        sessionWorkspacePath: workspacePath,
+        catalog: workspacePathCatalog,
+        lineSuffix: loc.line != null ? '${loc.line}' : null,
+      );
+    }
+
+    if (isFileTool || (entry.locations.isNotEmpty && !entry.isExecuteKind)) {
+      final extracted = WorkspacePathCompactor.extractFileTitlePath(
+        entry.title,
+      );
+      if (extracted != null) {
+        return WorkspacePathCompactor.compactFilePath(
+          extracted.path,
+          sessionWorkspacePath: workspacePath,
+          catalog: workspacePathCatalog,
+          lineSuffix: extracted.lineSuffix,
+        );
+      }
+    }
+
+    if (entry.isExecuteKind) {
+      final candidate = entry.title.trim().isNotEmpty
+          ? entry.title
+          : (entry.commandPreview ?? '');
+      if (candidate.isNotEmpty) {
+        return WorkspacePathCompactor.compactShellCommand(
+          candidate,
+          sessionWorkspacePath: workspacePath,
+          catalog: workspacePathCatalog,
+        );
+      }
+    }
+
+    return null;
+  }
+
   static String _resolveHeaderTitle(
     ToolCallEntry entry, {
     required AppLocalizations l10n,
@@ -2136,6 +2264,73 @@ final class _BranchToolCallDetails {
       returnPolicy: returnPolicy,
       prompt: prompt,
       summary: summary,
+    );
+  }
+}
+
+/// Compact Project / Git worktree scope pill prepended to compacted file paths
+/// and directory-switched shell commands in [ToolCallRow] headers (PLG-37).
+final class _WorkspaceScopeChip extends StatelessWidget {
+  const _WorkspaceScopeChip({
+    super.key,
+    required this.label,
+    required this.isWorktreeScope,
+    required this.maxWidth,
+    required this.isDark,
+    required this.colors,
+  });
+
+  final String label;
+  final bool isWorktreeScope;
+  final double maxWidth;
+  final bool isDark;
+  final PolyglotColors colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final accentColor = isWorktreeScope
+        ? colors.accentPrimary
+        : colors.textMuted;
+    final bgColor = isWorktreeScope
+        ? colors.accentPrimary.withValues(alpha: isDark ? 0.14 : 0.10)
+        : colors.bgSubtle;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(
+            color: (isWorktreeScope ? colors.accentPrimary : colors.borderSubtle)
+                .withValues(alpha: isWorktreeScope ? 0.28 : 0.6),
+            width: 0.75,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isWorktreeScope) ...[
+              Icon(Icons.call_split_rounded, size: 9.5, color: accentColor),
+              const SizedBox(width: 3),
+            ],
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.monoBadge(
+                  accentColor,
+                  size: 9.5,
+                  weight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

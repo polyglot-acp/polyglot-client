@@ -223,6 +223,10 @@ final class RelayHostCatalogBridge {
       'branchHandles': st.branchHandles
           .map((h) => h.toJson())
           .toList(growable: false),
+      if (st.subagents.isNotEmpty)
+        'subagents': st.subagents
+            .map((s) => s.toJson())
+            .toList(growable: false),
       'bypassPermissions': st.bypassPermissions,
       'queuedPrompts': st.queuedPrompts
           .map((q) => q.toJson())

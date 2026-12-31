@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:acp/acp.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart' show WorkspacePathCatalog;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
     show PolyglotSessionPortalTarget;
 
@@ -83,6 +84,7 @@ final class TurnGraphTab extends StatefulWidget {
   const TurnGraphTab({
     super.key,
     required this.session,
+    this.workspacePathCatalog = WorkspacePathCatalog.empty,
     this.agentRegistry,
     this.remoteAgents = const <HubRemoteAgent>[],
     this.settings,
@@ -106,6 +108,7 @@ final class TurnGraphTab extends StatefulWidget {
   });
 
   final SessionController? session;
+  final WorkspacePathCatalog workspacePathCatalog;
   final AgentRegistry? agentRegistry;
   final List<HubRemoteAgent> remoteAgents;
   final AppSettings? settings;
@@ -2350,6 +2353,7 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                       branch: branch,
                       entries: entries,
                       workspacePath: workspacePath,
+                      workspacePathCatalog: widget.workspacePathCatalog,
                       agentNameResolver: _agentDisplayName,
                       expandedThoughtIds: _expandedInspectorThoughtIds,
                       expandedToolIds: _expandedInspectorToolIds,

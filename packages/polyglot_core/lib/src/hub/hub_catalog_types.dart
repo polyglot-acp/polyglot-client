@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:meta/meta.dart';
 
 import 'host_turn_meta.dart';
@@ -971,5 +973,270 @@ final class NodeFileStreamPullRequest {
     'maxWidth': ?maxWidth,
     'ifNoneMatch': ?ifNoneMatch,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Subagent Lifecycle Metadata (ACP Subagent Sessions & AGY Flat-Stream)
+// ---------------------------------------------------------------------------
+
+/// Lifecycle state of an in-provider subagent tracked by `polyglot-acpd`
+/// (`PLG-24` / `PLG-25`).
+enum SubagentStatus {
+  running('running'),
+  idle('idle'),
+  completed('completed'),
+  failed('failed'),
+  cancelled('cancelled');
+
+  const SubagentStatus(this.wireName);
+
+  /// Canonical Hub Protocol v1 wire discriminator.
+  final String wireName;
+
+  /// Whether this subagent is currently executing.
+  bool get isRunning => this == SubagentStatus.running;
+
+  /// Whether this subagent has reached a terminal state.
+  bool get isTerminal =>
+      this == SubagentStatus.completed ||
+      this == SubagentStatus.failed ||
+      this == SubagentStatus.cancelled;
+
+  static final Map<String, SubagentStatus> _byWire = <String, SubagentStatus>{
+    for (final v in values) v.wireName: v,
+  };
+
+  /// Strictly parses a wire `SubagentStatus` string, throwing on unknown values.
+  static SubagentStatus parseStrict(Object? raw, String field) {
+    if (raw is String) {
+      final parsed = _byWire[raw];
+      if (parsed != null) return parsed;
+    }
+    throw FormatException('Invalid SubagentStatus for $field: $raw');
+  }
+
+  /// Lenient wire parser used when hydrating persisted or legacy records.
+  static SubagentStatus fromWire(String? raw) =>
+      switch (raw?.trim().toLowerCase()) {
+        'running' => SubagentStatus.running,
+        'idle' => SubagentStatus.idle,
+        'completed' => SubagentStatus.completed,
+        'failed' || 'error' => SubagentStatus.failed,
+        'cancelled' || 'canceled' => SubagentStatus.cancelled,
+        _ => SubagentStatus.idle,
+      };
+}
+
+/// UTF-8 byte ceiling for `SubagentRecord.title` on catalog wire frames.
+const int kMaxSubagentTitleBytes = 256;
+
+/// UTF-8 byte ceiling for `SubagentRecord.description` on catalog wire frames.
+const int kMaxSubagentDescriptionBytes = 512;
+
+/// UTF-8 byte ceiling for `SubagentRecord.cwd` on catalog wire frames.
+const int kMaxSubagentCwdBytes = 512;
+
+/// Maximum number of [SubagentRecord] items carried in a single catalog wire
+/// frame (`session.snapshot` / `subagents_replace`), mirroring `acpd-core`.
+const int kMaxCatalogSubagents = 64;
+
+/// Truncates [input] to at most [maxBytes] UTF-8 bytes without splitting a
+/// Unicode scalar value.
+String _truncateUtf8Scalar(String input, int maxBytes) {
+  if (maxBytes <= 0) return '';
+  final encoded = utf8.encode(input);
+  if (encoded.length <= maxBytes) return input;
+  var cut = maxBytes;
+  while (cut > 0 && (encoded[cut] & 0xC0) == 0x80) {
+    cut--;
+  }
+  return utf8.decode(encoded.sublist(0, cut), allowMalformed: true);
+}
+
+String? _boundOptionalSubagentField(String? raw, int maxBytes) {
+  if (raw == null) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  return _truncateUtf8Scalar(trimmed, maxBytes);
+}
+
+/// Enforces per-field UTF-8 byte ceilings on a single [SubagentRecord].
+SubagentRecord sanitizeSubagentRecord(SubagentRecord record) => SubagentRecord(
+  id: record.id.trim(),
+  title: _boundOptionalSubagentField(record.title, kMaxSubagentTitleBytes),
+  description: _boundOptionalSubagentField(
+    record.description,
+    kMaxSubagentDescriptionBytes,
+  ),
+  status: record.status,
+  parentToolCallId: _boundOptionalSubagentField(
+    record.parentToolCallId,
+    kMaxSubagentTitleBytes,
+  ),
+  cwd: _boundOptionalSubagentField(record.cwd, kMaxSubagentCwdBytes),
+  startedAt: record.startedAt,
+  completedAt: record.completedAt,
+  entryCount: record.entryCount < 0 ? 0 : record.entryCount,
+);
+
+/// Bounds a session's [SubagentRecord] list to [maxCount] entries while
+/// prioritizing active (`running`/`idle`) subagents first and retaining the
+/// most recent settled records, preserving original chronological order.
+List<SubagentRecord> boundCatalogSubagents(
+  List<SubagentRecord> subagents, {
+  int maxCount = kMaxCatalogSubagents,
+}) {
+  if (maxCount <= 0 || subagents.isEmpty) return const <SubagentRecord>[];
+  final sanitized = <SubagentRecord>[
+    for (final s in subagents)
+      if (s.id.trim().isNotEmpty) sanitizeSubagentRecord(s),
+  ];
+  if (sanitized.length <= maxCount) {
+    return List<SubagentRecord>.unmodifiable(sanitized);
+  }
+  final keep = <int>{};
+  // 1. Prefer active (`running`, then `idle`) from most recent backwards.
+  for (var i = sanitized.length - 1; i >= 0 && keep.length < maxCount; i--) {
+    if (sanitized[i].status.isRunning) keep.add(i);
+  }
+  for (var i = sanitized.length - 1; i >= 0 && keep.length < maxCount; i--) {
+    if (sanitized[i].status == SubagentStatus.idle) keep.add(i);
+  }
+  // 2. Fill remaining budget with most-recent settled records.
+  for (var i = sanitized.length - 1; i >= 0 && keep.length < maxCount; i--) {
+    keep.add(i);
+  }
+  final keptIndices = keep.toList()..sort();
+  return List<SubagentRecord>.unmodifiable(<SubagentRecord>[
+    for (final idx in keptIndices) sanitized[idx],
+  ]);
+}
+
+/// Session-scoped metadata record describing one in-provider subagent spawned
+/// inside a parent session (`hub-protocol-v1.schema.json#/$defs/SubagentRecord`).
+@immutable
+final class SubagentRecord {
+  const SubagentRecord({
+    required this.id,
+    this.title,
+    this.description,
+    this.status = SubagentStatus.idle,
+    this.parentToolCallId,
+    this.cwd,
+    this.startedAt,
+    this.completedAt,
+    this.entryCount = 0,
+  });
+
+  factory SubagentRecord.fromJson(Map<String, Object?> json) => SubagentRecord(
+    id: _reqString(json, 'id', nonEmpty: true),
+    title: _optString(json, 'title'),
+    description: _optString(json, 'description'),
+    status: json['status'] == null
+        ? SubagentStatus.idle
+        : SubagentStatus.parseStrict(json['status'], 'SubagentRecord.status'),
+    parentToolCallId: _optString(json, 'parentToolCallId'),
+    cwd: _optString(json, 'cwd'),
+    startedAt: _optString(json, 'startedAt'),
+    completedAt: _optString(json, 'completedAt'),
+    entryCount: _optInt(json, 'entryCount', min: 0) ?? 0,
+  );
+
+  /// Stable child subagent identifier (child ACP session ID or provider UUID).
+  final String id;
+
+  /// Optional short display title advertised by the provider or parent tool.
+  final String? title;
+
+  /// Optional brief task summary or role description.
+  final String? description;
+
+  /// Current lifecycle state managed by `acpd-core`.
+  final SubagentStatus status;
+
+  /// Parent tool call ID that launched this subagent, when correlated.
+  final String? parentToolCallId;
+
+  /// Optional working directory scoped to this subagent.
+  final String? cwd;
+
+  /// RFC 3339 timestamp recorded when the subagent first became active.
+  final String? startedAt;
+
+  /// RFC 3339 timestamp recorded when the subagent settled.
+  final String? completedAt;
+
+  /// Number of non-detached transcript entries attributed to this subagent.
+  final int entryCount;
+
+  /// Human-friendly display label falling back to a short ID prefix.
+  String get displayLabel {
+    final t = title?.trim();
+    if (t != null && t.isNotEmpty) return t;
+    final d = description?.trim();
+    if (d != null && d.isNotEmpty) {
+      return d.length <= 36 ? d : '${d.substring(0, 36)}…';
+    }
+    return id.length <= 8 ? id : id.substring(0, 8);
+  }
+
+  SubagentRecord copyWith({
+    String? title,
+    String? description,
+    SubagentStatus? status,
+    String? parentToolCallId,
+    String? cwd,
+    String? startedAt,
+    String? completedAt,
+    int? entryCount,
+  }) => SubagentRecord(
+    id: id,
+    title: title ?? this.title,
+    description: description ?? this.description,
+    status: status ?? this.status,
+    parentToolCallId: parentToolCallId ?? this.parentToolCallId,
+    cwd: cwd ?? this.cwd,
+    startedAt: startedAt ?? this.startedAt,
+    completedAt: completedAt ?? this.completedAt,
+    entryCount: entryCount ?? this.entryCount,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'title': ?title,
+    'description': ?description,
+    'status': status.wireName,
+    'parentToolCallId': ?parentToolCallId,
+    'cwd': ?cwd,
+    'startedAt': ?startedAt,
+    'completedAt': ?completedAt,
+    'entryCount': entryCount,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is SubagentRecord &&
+      other.id == id &&
+      other.title == title &&
+      other.description == description &&
+      other.status == status &&
+      other.parentToolCallId == parentToolCallId &&
+      other.cwd == cwd &&
+      other.startedAt == startedAt &&
+      other.completedAt == completedAt &&
+      other.entryCount == entryCount;
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    title,
+    description,
+    status,
+    parentToolCallId,
+    cwd,
+    startedAt,
+    completedAt,
+    entryCount,
+  );
 }
 

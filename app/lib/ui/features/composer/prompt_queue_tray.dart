@@ -339,9 +339,14 @@ final class SteerBufferStrip extends StatelessWidget {
 /// Non-blocking subtle strip listing detached background/scheduled/monitoring
 /// tasks running independently of the foreground turn (ADR-0002).
 final class BackgroundTasksStrip extends StatelessWidget {
-  const BackgroundTasksStrip({super.key, required this.tasks});
+  const BackgroundTasksStrip({
+    super.key,
+    required this.tasks,
+    this.onCancelTask,
+  });
 
   final List<BackgroundTaskItem> tasks;
+  final ValueChanged<String>? onCancelTask;
 
   @override
   Widget build(BuildContext context) {
@@ -349,6 +354,7 @@ final class BackgroundTasksStrip extends StatelessWidget {
     if (running.isEmpty) return const SizedBox.shrink();
     final colors = context.colors;
     final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final cancelTooltip = isZh ? '停止后台任务' : 'Stop background task';
 
     return Padding(
       key: const ValueKey<String>('background-tasks-strip'),
@@ -379,9 +385,11 @@ final class BackgroundTasksStrip extends StatelessWidget {
                         constraints: BoxConstraints(maxWidth: maxPillWidth),
                         child: Container(
                           key: ValueKey<String>('bg-task-${task.id}'),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
+                          padding: EdgeInsets.fromLTRB(
+                            8,
+                            3,
+                            onCancelTask != null ? 4 : 8,
+                            3,
                           ),
                           decoration: BoxDecoration(
                             color: colors.bgSubtle,
@@ -422,6 +430,16 @@ final class BackgroundTasksStrip extends StatelessWidget {
                                   ),
                                 ),
                               ),
+                              if (onCancelTask != null) ...[
+                                const SizedBox(width: 4),
+                                _BgTaskCancelButton(
+                                  key: ValueKey<String>(
+                                    'bg-task-cancel-${task.id}',
+                                  ),
+                                  tooltip: cancelTooltip,
+                                  onTap: () => onCancelTask!(task.id),
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -432,6 +450,60 @@ final class BackgroundTasksStrip extends StatelessWidget {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+final class _BgTaskCancelButton extends StatefulWidget {
+  const _BgTaskCancelButton({
+    super.key,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  State<_BgTaskCancelButton> createState() => _BgTaskCancelButtonState();
+}
+
+final class _BgTaskCancelButtonState extends State<_BgTaskCancelButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Semantics(
+      button: true,
+      label: widget.tooltip,
+      child: Tooltip(
+        message: widget.tooltip,
+        waitDuration: const Duration(milliseconds: 350),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: _hovered
+                    ? colors.statusDanger.withValues(alpha: 0.14)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Icon(
+                PolyglotIcons.close,
+                size: 10.5,
+                color: _hovered ? colors.statusDanger : colors.textMuted,
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

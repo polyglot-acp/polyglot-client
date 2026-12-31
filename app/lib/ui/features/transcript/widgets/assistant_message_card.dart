@@ -1,5 +1,6 @@
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart' show WorkspacePathCatalog;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
     show PolyglotSessionPortalTarget;
 
@@ -32,6 +33,7 @@ final class AssistantMessageCard extends StatelessWidget {
     required this.index,
     required this.message,
     required this.workspacePath,
+    this.workspacePathCatalog = WorkspacePathCatalog.empty,
     required this.isSessionBusy,
     required this.isActiveTurnGoalRun,
     required this.expandedEntryIds,
@@ -56,6 +58,7 @@ final class AssistantMessageCard extends StatelessWidget {
   final int index;
   final AssistantMessageEntry message;
   final String workspacePath;
+  final WorkspacePathCatalog workspacePathCatalog;
   final bool isSessionBusy;
   final bool isActiveTurnGoalRun;
   final Set<String> expandedEntryIds;
@@ -230,6 +233,7 @@ final class AssistantMessageCard extends StatelessWidget {
             key: ValueKey<String>('landed-trace-${message.id}'),
             entries: visibleLandedTrace,
             workspacePath: workspacePath,
+            workspacePathCatalog: workspacePathCatalog,
             expandedThoughtIds: expandedEntryIds,
             expandedToolIds: expandedEntryIds,
             keyPrefix: 'landed-trace-${message.id}',

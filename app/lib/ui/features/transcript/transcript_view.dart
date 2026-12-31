@@ -7,6 +7,7 @@ import 'package:polyglot_core/polyglot_core.dart'
     show
         CollapsedHostTurnPillItem,
         SingleHostTurnItem,
+        WorkspacePathCatalog,
         projectHostTurnTimeline;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
     show PolyglotSessionPortalTarget;
@@ -57,6 +58,7 @@ final class TranscriptView extends StatefulWidget {
     required this.composerController,
     required this.composerFocusNode,
     required this.recentWorkspaces,
+    this.workspacePathCatalog = WorkspacePathCatalog.empty,
     required this.onOpenLog,
     required this.onOpenDiffInReview,
     required this.onRetryConnect,
@@ -121,6 +123,7 @@ final class TranscriptView extends StatefulWidget {
   final TextEditingController composerController;
   final FocusNode composerFocusNode;
   final List<WorkspaceEntry> recentWorkspaces;
+  final WorkspacePathCatalog workspacePathCatalog;
   final AgentRegistry? agentRegistry;
   final bool showLogButton;
   final VoidCallback onOpenLog;
@@ -733,6 +736,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
         for (var i = entries.length - 1; i >= 0; i--) {
           final e = entries[i];
           if (e.branchId == null &&
+              e.subagentId == null &&
               !e.detached &&
               (e is UserPromptEntry || e is AssistantMessageEntry)) {
             resolvedEntryId = e.id;
@@ -745,6 +749,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
           final mainlineIds = <String>{
             for (final e in widget.controller.state.entries)
               if (e.branchId == null &&
+                  e.subagentId == null &&
                   !e.detached &&
                   (e is UserPromptEntry || e is AssistantMessageEntry))
                 e.id,
@@ -1288,6 +1293,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       entries: entries,
       prompt: prompt,
       workspacePath: workspacePath,
+      workspacePathCatalog: widget.workspacePathCatalog,
       hostDeviceName: widget.hostDeviceName,
       showImageThumbnails: widget.showImageThumbnails,
       showChainOfThought: widget.showChainOfThought,
@@ -1368,6 +1374,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       index: index,
       message: message,
       workspacePath: workspacePath,
+      workspacePathCatalog: widget.workspacePathCatalog,
       isSessionBusy: isSessionBusy,
       activeGoal: activeGoal,
       isActiveTurnGoalRun:
@@ -1395,6 +1402,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       key: ValueKey<String>(tool.id),
       entry: tool,
       workspacePath: workspacePath,
+      workspacePathCatalog: widget.workspacePathCatalog,
       initialExpanded: _expandedEntryIds.contains(tool.id),
       onExpandedChanged: (e) => _setExp(tool.id, e),
       remoteCatalog: _rcBind(state, tool.id),

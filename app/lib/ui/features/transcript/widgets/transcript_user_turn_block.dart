@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart' show WorkspacePathCatalog;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
     show PolyglotSessionPortalTarget;
 
@@ -52,6 +53,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
     required this.entries,
     required this.prompt,
     required this.workspacePath,
+    this.workspacePathCatalog = WorkspacePathCatalog.empty,
     required this.showImageThumbnails,
     this.showChainOfThought = true,
     required this.onJumpToEntry,
@@ -76,6 +78,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
   final List<TranscriptEntry> entries;
   final UserPromptEntry prompt;
   final String workspacePath;
+  final WorkspacePathCatalog workspacePathCatalog;
   final bool showImageThumbnails;
   final bool showChainOfThought;
   final String? hostDeviceName;
@@ -158,6 +161,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
           branches: attachedBranches,
           allEntries: state.entries,
           workspacePath: workspacePath,
+          workspacePathCatalog: workspacePathCatalog,
           agentRegistry: agentRegistry,
           showChainOfThought: showChainOfThought,
           onAdopt: (branchId, {required switchAdopted}) async {

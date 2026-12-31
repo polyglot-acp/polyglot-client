@@ -724,6 +724,7 @@ sealed class CatalogEntry {
           mergeGroupId: _optString(json, 'mergeGroupId'),
           landedTrace: List<LandedTraceCatalogEntry>.unmodifiable(landedTrace),
           branchId: branchId,
+          subagentId: _optString(json, 'subagentId'),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
           turnMeta: turnMeta,
@@ -764,6 +765,7 @@ sealed class CatalogEntry {
           toolName: _optString(json, 'toolName'),
           portal: rawPortal == null ? null : SessionPortalMeta.fromJson(rawPortal),
           branchId: branchId,
+          subagentId: _optString(json, 'subagentId'),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
           turnMeta: turnMeta,
@@ -787,6 +789,7 @@ sealed class CatalogEntry {
           modelId: _optString(json, 'modelId'),
           modelLabel: _optString(json, 'modelLabel'),
           branchId: branchId,
+          subagentId: _optString(json, 'subagentId'),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
           turnMeta: turnMeta,
@@ -883,6 +886,9 @@ sealed class CatalogEntry {
   final bool detached;
   final int? detachedAtEpoch;
   final HostTurnMeta? turnMeta;
+
+  /// Non-null when this catalog entry belongs to an in-provider subagent.
+  String? get subagentId => null;
 
   String get wireType;
 
@@ -985,6 +991,7 @@ final class AssistantMessageCatalogEntry extends CatalogEntry {
     this.mergeGroupId,
     this.landedTrace = const <LandedTraceCatalogEntry>[],
     super.branchId,
+    this.subagentId,
     super.detached,
     super.detachedAtEpoch,
     super.turnMeta,
@@ -1003,6 +1010,8 @@ final class AssistantMessageCatalogEntry extends CatalogEntry {
   final String? landedBy;
   final String? mergeGroupId;
   final List<LandedTraceCatalogEntry> landedTrace;
+  @override
+  final String? subagentId;
 
   @override
   String get wireType => 'assistant_message';
@@ -1028,6 +1037,7 @@ final class AssistantMessageCatalogEntry extends CatalogEntry {
     mergeGroupId: mergeGroupId,
     landedTrace: landedTrace,
     branchId: branchId,
+    subagentId: subagentId,
     detached: detached,
     detachedAtEpoch: detachedAtEpoch,
     turnMeta: turnMeta,
@@ -1049,6 +1059,7 @@ final class AssistantMessageCatalogEntry extends CatalogEntry {
     'turnUsage': ?turnUsage,
     'turnDurationMs': ?turnDurationMs,
     'branchId': ?branchId,
+    'subagentId': ?subagentId,
     if (detached) 'detached': true,
     'detachedAtEpoch': ?detachedAtEpoch,
     'summaryOfBranchId': ?summaryOfBranchId,
@@ -1078,6 +1089,7 @@ final class ToolCallCatalogEntry extends CatalogEntry {
     this.toolName,
     this.portal,
     super.branchId,
+    this.subagentId,
     super.detached,
     super.detachedAtEpoch,
     super.turnMeta,
@@ -1094,6 +1106,8 @@ final class ToolCallCatalogEntry extends CatalogEntry {
   final String? agentId;
   final String? toolName;
   final SessionPortalMeta? portal;
+  @override
+  final String? subagentId;
 
   @override
   String get wireType => 'tool_call';
@@ -1116,6 +1130,7 @@ final class ToolCallCatalogEntry extends CatalogEntry {
     'toolName': ?toolName,
     if (portal != null) 'portal': portal!.toJson(),
     'branchId': ?branchId,
+    'subagentId': ?subagentId,
     if (detached) 'detached': true,
     'detachedAtEpoch': ?detachedAtEpoch,
     if (turnMeta != null) 'turnMeta': turnMeta!.toJson(),
@@ -1137,6 +1152,7 @@ final class ThoughtCatalogEntry extends CatalogEntry {
     this.modelId,
     this.modelLabel,
     super.branchId,
+    this.subagentId,
     super.detached,
     super.detachedAtEpoch,
     super.turnMeta,
@@ -1150,6 +1166,8 @@ final class ThoughtCatalogEntry extends CatalogEntry {
   final String? agentId;
   final String? modelId;
   final String? modelLabel;
+  @override
+  final String? subagentId;
 
   @override
   String get wireType => 'thought';
@@ -1169,6 +1187,7 @@ final class ThoughtCatalogEntry extends CatalogEntry {
     'modelId': ?modelId,
     'modelLabel': ?modelLabel,
     'branchId': ?branchId,
+    'subagentId': ?subagentId,
     if (detached) 'detached': true,
     'detachedAtEpoch': ?detachedAtEpoch,
     if (turnMeta != null) 'turnMeta': turnMeta!.toJson(),

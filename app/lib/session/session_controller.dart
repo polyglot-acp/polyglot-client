@@ -349,6 +349,7 @@ final class SessionController extends ChangeNotifier {
       _state.usage.compactionInProgress ||
       _state.hasPendingSteer ||
       _state.activeBackgroundTasks.isNotEmpty ||
+      _state.activeSubagents.isNotEmpty ||
       _state.sideBranches.any((b) => b.turnStatus == BranchTurnStatus.running);
 
   /// Whether this session is safe to disconnect during idle memory reaping
@@ -1033,6 +1034,11 @@ final class SessionController extends ChangeNotifier {
 
   /// Cancels the currently running turn via `prompt.cancel`.
   void cancelTurn() => _promptDispatcher.cancelTurn();
+
+  /// Cancels a single detached background task via `session.background_task.cancel`
+  /// without disturbing the active foreground turn (`TD-002b`).
+  Future<void> cancelBackgroundTask(String taskId) =>
+      _promptDispatcher.cancelBackgroundTask(taskId);
 
   /// Triggers unified session compaction (`session.compact`, `ADR 0009 v2`).
   Future<void> compactSession({String? instructions}) =>

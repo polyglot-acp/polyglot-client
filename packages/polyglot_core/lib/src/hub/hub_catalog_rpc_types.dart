@@ -20,6 +20,7 @@ final class CatalogSessionSnapshot {
     this.mainlineEpoch = 0,
     this.sideBranches = const <Map<String, Object?>>[],
     this.branchHandles = const <Map<String, Object?>>[],
+    this.subagents = const <SubagentRecord>[],
     this.bypassPermissions = false,
     this.configOptions = const <Map<String, Object?>>[],
     this.availableCommands = const <Map<String, Object?>>[],
@@ -109,6 +110,12 @@ final class CatalogSessionSnapshot {
       branchHandles: _optList(json, 'branchHandles') == null
           ? const <Map<String, Object?>>[]
           : _parseMapList(_optList(json, 'branchHandles')!, 'branchHandles'),
+      subagents: _optList(json, 'subagents') == null
+          ? const <SubagentRecord>[]
+          : List<SubagentRecord>.unmodifiable(
+              _parseMapList(_optList(json, 'subagents')!, 'subagents')
+                  .map(SubagentRecord.fromJson),
+            ),
       bypassPermissions: _optBool(json, 'bypassPermissions') ?? false,
       configOptions: _optList(json, 'configOptions') == null
           ? const <Map<String, Object?>>[]
@@ -157,6 +164,7 @@ final class CatalogSessionSnapshot {
   final int mainlineEpoch;
   final List<Map<String, Object?>> sideBranches;
   final List<Map<String, Object?>> branchHandles;
+  final List<SubagentRecord> subagents;
   final bool bypassPermissions;
   final List<Map<String, Object?>> configOptions;
   final List<Map<String, Object?>> availableCommands;
@@ -182,6 +190,7 @@ final class CatalogSessionSnapshot {
     CatalogPageCursor? nextBeforeCursor,
     bool clearNextBeforeCursor = false,
     List<String>? pendingApprovalIds,
+    List<SubagentRecord>? subagents,
   }) => CatalogSessionSnapshot(
     header: header,
     seq: seq ?? this.seq,
@@ -197,6 +206,7 @@ final class CatalogSessionSnapshot {
     mainlineEpoch: mainlineEpoch,
     sideBranches: sideBranches,
     branchHandles: branchHandles,
+    subagents: subagents ?? this.subagents,
     bypassPermissions: bypassPermissions,
     configOptions: configOptions,
     availableCommands: availableCommands,
@@ -224,6 +234,8 @@ final class CatalogSessionSnapshot {
     if (mainlineEpoch != 0) 'mainlineEpoch': mainlineEpoch,
     if (sideBranches.isNotEmpty) 'sideBranches': sideBranches,
     if (branchHandles.isNotEmpty) 'branchHandles': branchHandles,
+    if (subagents.isNotEmpty)
+      'subagents': subagents.map((s) => s.toJson()).toList(growable: false),
     'entries': entries.map((e) => e.toJson()).toList(growable: false),
     'totalEntryCount': totalEntryCount,
     'hasMoreBefore': hasMoreBefore,
@@ -607,6 +619,13 @@ final class CatalogSessionDelta {
         _reqList(op, 'sideBranches');
       case 'branch_handles_replace':
         _reqList(op, 'branchHandles');
+      case 'subagents_replace':
+        for (final s in _parseMapList(
+          _reqList(op, 'subagents'),
+          'subagents_replace.subagents',
+        )) {
+          SubagentRecord.fromJson(s);
+        }
       case 'affinities_replace':
       case 'title_update':
         throw FormatException(

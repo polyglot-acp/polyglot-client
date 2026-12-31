@@ -425,6 +425,10 @@ final class AcpdEngineBridge
         'branchHandles': snapshot.branchHandles
             .map((h) => h.toJson())
             .toList(growable: false),
+      if (snapshot.subagents.isNotEmpty)
+        'subagents': snapshot.subagents
+            .map((s) => s.toJson())
+            .toList(growable: false),
       'initialSeq': initialSeq,
       if (handoffSummary != null && handoffSummary.isNotEmpty)
         'handoffSummary': handoffSummary,
@@ -546,6 +550,15 @@ final class AcpdEngineBridge
       'sessionId': sessionId,
     });
   }
+
+  @override
+  Future<Map<String, Object?>> cancelBackgroundTask({
+    required String sessionId,
+    required String taskId,
+  }) => sendRpc(HubMessageType.sessionBackgroundTaskCancel, <String, Object?>{
+    'sessionId': sessionId,
+    'taskId': taskId,
+  });
 
   @override
   Future<Map<String, Object?>> controlQueue({

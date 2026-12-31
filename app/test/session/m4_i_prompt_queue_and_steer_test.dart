@@ -1244,6 +1244,124 @@ void main() {
         expect(textWidget.maxLines, 1);
         expect(textWidget.overflow, TextOverflow.ellipsis);
         expect(find.byType(Tooltip), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('bg-task-cancel-bg-long-1')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'BackgroundTasksStrip renders per-task cancel button and dispatches taskId without overflowing',
+      (tester) async {
+        final cancelledIds = <String>[];
+        await tester.pumpWidget(
+          _wrapComposer(
+            Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 340,
+                child: BackgroundTasksStrip(
+                  tasks: const [
+                    BackgroundTaskItem(
+                      id: 'bg-listen-1',
+                      title: 'gh event listen --resource https://example.com/pr/1',
+                      kind: BackgroundTaskKind.monitor,
+                      status: 'running',
+                    ),
+                    BackgroundTaskItem(
+                      id: 'bg-timer-2',
+                      title: 'schedule check',
+                      kind: BackgroundTaskKind.timer,
+                      status: 'running',
+                    ),
+                  ],
+                  onCancelTask: cancelledIds.add,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final cancelBtn1 = find.byKey(
+          const ValueKey<String>('bg-task-cancel-bg-listen-1'),
+        );
+        final cancelBtn2 = find.byKey(
+          const ValueKey<String>('bg-task-cancel-bg-timer-2'),
+        );
+        expect(cancelBtn1, findsOneWidget);
+        expect(cancelBtn2, findsOneWidget);
+
+        await tester.tap(cancelBtn1);
+        await tester.pump();
+        expect(cancelledIds, <String>['bg-listen-1']);
+
+        await tester.tap(cancelBtn2);
+        await tester.pump();
+        expect(cancelledIds, <String>['bg-listen-1', 'bg-timer-2']);
+      },
+    );
+
+    test(
+      'SessionController.cancelBackgroundTask routes locally to acpdEngine and remotely to RemoteSessionDelegate without calling cancelTurn',
+      () async {
+        final harness = _ManualRustHarness();
+        final localCtrl = _makeController(harness);
+        addTearDown(() {
+          localCtrl.dispose();
+          harness.dispose();
+        });
+
+        await localCtrl.cancelBackgroundTask('bg-local-9');
+        expect(harness.cancelCount, 0);
+        final bgCancelEnvs = harness.engine.sentEnvelopes
+            .where((e) => e['type'] == 'session.background_task.cancel')
+            .toList(growable: false);
+        expect(bgCancelEnvs, hasLength(1));
+        final bgPayload = bgCancelEnvs.single['payload']! as Map;
+        expect(bgPayload['sessionId'], 'sess-queue-1');
+        expect(bgPayload['taskId'], 'bg-local-9');
+
+        final remoteCancelledTasks = <String>[];
+        var remoteCancelTurnCalls = 0;
+        final remoteCtrl = SessionController.remote(
+          snapshot: SessionSnapshot(
+            id: 'remote-mirror-1',
+            agentProfileId: AgentPresets.agy().id,
+            workspacePath: '',
+          ),
+          profile: AgentPresets.agy(),
+          eventBus: AgentStateEventBus(),
+          remoteDelegate: RemoteSessionDelegate(
+            nodeId: 'node-remote-1',
+            remoteSessionId: 'sess-remote-1',
+            onSendPrompt:
+                (
+                  _, {
+                  dispatchMode = 'normal',
+                  attachments = const [],
+                  workflowModeName,
+                  configOverrides,
+                  restoreConfigAfterTurn,
+                  forceInterrupt = false,
+                  Object? turnMeta,
+                }) async {},
+            onCancelTurn: () => remoteCancelTurnCalls++,
+            onCancelBackgroundTask: (taskId) async {
+              remoteCancelledTasks.add(taskId);
+            },
+            onRespondToPermission: (_) {},
+            onSetConfigOption:
+                ({configId, value, modelId, modeId}) async => true,
+          ),
+        );
+        addTearDown(remoteCtrl.dispose);
+
+        await remoteCtrl.cancelBackgroundTask('bg-remote-7');
+        expect(remoteCancelTurnCalls, 0);
+        expect(remoteCancelledTasks, <String>['bg-remote-7']);
       },
     );
   });

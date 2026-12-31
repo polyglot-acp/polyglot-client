@@ -254,6 +254,8 @@ final class TranscriptBottomDock extends StatelessWidget {
                 steerPhase: state.steerPhase,
                 steerBuffer: state.steerBuffer,
                 backgroundTasks: state.activeBackgroundTasks,
+                onCancelBackgroundTask: (taskId) =>
+                    unawaited(view.controller.cancelBackgroundTask(taskId)),
                 busySubmitBehavior: view.busySubmitBehavior,
                 supportsNativeSteer: view.controller.supportsNativeSteer,
                 onQueuePrompt: (text, attachments, wfMode) =>

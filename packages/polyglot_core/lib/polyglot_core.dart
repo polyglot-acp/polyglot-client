@@ -36,4 +36,5 @@ export 'src/models/agent_state_event.dart';
 export 'src/models/approval_mode_kind.dart';
 export 'src/models/goal_format.dart';
 export 'src/models/user_question.dart';
+export 'src/models/workspace_path_compactor.dart';
 export 'src/security/workspace_path_guard.dart';
