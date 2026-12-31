@@ -20,6 +20,7 @@ import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
+import 'package:polyglot/ui/features/transcript/widgets/remote_catalog_detail_widgets.dart';
 
 import '../helpers/test_fakes.dart';
 
@@ -1217,6 +1218,639 @@ void main() {
           logs.any((l) => l.contains('Rejected invalid session.delta')),
           isTrue,
         );
+      },
+    );
+  });
+
+  group('Catalog detailTag ownership, convergence & overlay identity regressions', () {
+    late AgentRegistry registry;
+
+    setUp(() {
+      registry = AgentRegistry(
+        processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
+        settingsService: SettingsService(
+          store: JsonStore(filePath: '/tmp/nonexistent_tag_ownership.json'),
+        ),
+      );
+    });
+
+    ({
+      RelayMirrorStore store,
+      HubWireSessionBridge bridge,
+      Map<String, Map<String, Object?>> hostEntries,
+      int Function() fetchCount,
+      List<String?> requestedIfNoneMatchTags,
+      void Function(Completer<void>? gate) setNextFetchGate,
+    })
+    createRealBridgeHarness({
+      String nodeId = 'node-reg',
+      String sid = 'sess-reg',
+    }) {
+      final bridge = HubWireSessionBridge(throttleWindow: Duration.zero);
+      final hostEntries = <String, Map<String, Object?>>{};
+      var count = 0;
+      final requestedTags = <String?>[];
+      Completer<void>? pendingGate;
+
+      final store = RelayMirrorStore(
+        agentRegistry: registry,
+        isConnected: () => true,
+        findKnownSessionHeader: (_, _) => null,
+        onSendPrompt:
+            ({
+              required nodeId,
+              required sessionId,
+              required prompt,
+              dispatchMode = 'normal',
+              attachments = const [],
+              workflowModeName,
+              configOverrides,
+              restoreConfigAfterTurn,
+              forceInterrupt = false,
+            }) {},
+        onCancelTurn: ({required nodeId, required sessionId}) {},
+        onDecideApproval:
+            ({
+              required approvalId,
+              required outcome,
+              nodeId,
+              sessionId,
+            }) {},
+        onSetSessionConfig:
+            ({
+              required nodeId,
+              required sessionId,
+              required configId,
+              required value,
+            }) async {},
+        onRunShellCommand:
+            ({
+              required nodeId,
+              required sessionId,
+              required command,
+              required sharedWithAgent,
+              workspacePath,
+            }) async {},
+        onFetchEntryDetail: ({
+          required nodeId,
+          required sessionId,
+          required target,
+          kinds,
+          cursor,
+          ifNoneMatchTag,
+          cancelToken,
+        }) async {
+          count++;
+          requestedTags.add(ifNoneMatchTag);
+          final gate = pendingGate;
+          pendingGate = null;
+          if (gate != null) {
+            await gate.future;
+          }
+          final req = SessionEntryDetailGetRequest(
+            nodeId: nodeId,
+            sessionId: sessionId,
+            target: target,
+            kinds: kinds,
+            cursor: cursor,
+            ifNoneMatchTag: ifNoneMatchTag,
+          );
+          final routed = bridge.handleEntryDetailGet(
+            requestEnvelope: HubEnvelope(
+              id: 'req-$count',
+              type: HubMessageType.sessionEntryDetailGet,
+              nodeId: nodeId,
+              payload: req.toJson(),
+            ),
+            effectiveNodeId: nodeId,
+            resolveSource: (r) {
+              final t = r.target;
+              if (t is! EntryDetailTarget) return null;
+              final raw = hostEntries[t.entryId];
+              if (raw == null) return null;
+              return EntryDetailSource(entryId: t.entryId, rawEntry: raw);
+            },
+            sessionExists: (id) => id == sid,
+          );
+          return SessionEntryDetailResult.fromJson(
+            routed.pageFrames.single.payload,
+          );
+        },
+        onResubscribe: (_, _, {required trigger}) {},
+        onChanged: () {},
+      );
+      addTearDown(store.dispose);
+
+      return (
+        store: store,
+        bridge: bridge,
+        hostEntries: hostEntries,
+        fetchCount: () => count,
+        requestedIfNoneMatchTags: requestedTags,
+        setNextFetchGate: (gate) => pendingGate = gate,
+      );
+    }
+
+    Future<void> runMidRefreshInterruptRegression({
+      required bool useLeaveSession,
+    }) async {
+      const nodeId = 'node-reg';
+      const sid = 'sess-reg';
+      final h = createRealBridgeHarness(nodeId: nodeId, sid: sid);
+      h.hostEntries['sh-1'] = <String, Object?>{
+        'id': 'sh-1',
+        'type': 'local_shell',
+        'command': 'echo progress',
+        'stdout': 'one',
+        'stderr': '',
+        'isRunning': true,
+        'timestamp': '2026-12-30T00:00:00Z',
+      };
+
+      final snapFrames = h.bridge.translateSnapshot(
+        rawSnapshot: <String, Object?>{
+          'sessionId': sid,
+          'seq': 1,
+          'header': <String, Object?>{
+            'id': sid,
+            'nodeId': nodeId,
+            'title': 'Demo Remote Session',
+            'workspacePath': '/workspace/acme/demo-app',
+            'agentId': 'agy',
+            'status': 'running',
+          },
+          'entries': <Map<String, Object?>>[h.hostEntries['sh-1']!],
+        },
+        effectiveNodeId: nodeId,
+      );
+      h.store.handleSessionSnapshot(snapFrames.pageFrames.single);
+      final ctrl = h.store.controllerFor(nodeId, sid);
+      final initialCatalogTag = ctrl.state.remoteCatalog!
+          .entryMeta('sh-1')!
+          .detailTag!;
+
+      // Step 1: Expand running local_shell -> loads "one".
+      await ctrl.requestRemoteEntryDetail('sh-1');
+      await pumpEventQueue();
+      expect(h.fetchCount(), 1);
+      expect(
+        ctrl.state.entries.whereType<LocalShellEntry>().single.stdout,
+        'one',
+      );
+      expect(ctrl.state.remoteCatalog!.entryMeta('sh-1')!.isDetailLoaded, isTrue);
+
+      // Step 2: Host completes entry with "one two DONE" and emits final
+      // entry_update; hold the triggered refresh RPC in flight.
+      final refreshGate = Completer<void>();
+      h.setNextFetchGate(refreshGate);
+
+      h.hostEntries['sh-1'] = <String, Object?>{
+        'id': 'sh-1',
+        'type': 'local_shell',
+        'command': 'echo progress',
+        'stdout': 'one two DONE',
+        'stderr': '',
+        'isRunning': false,
+        'exitCode': 0,
+        'timestamp': '2026-12-30T00:00:00Z',
+      };
+      final deltaFrames = h.bridge.translateDelta(
+        sessionId: sid,
+        engineSeq: 2,
+        effectiveNodeId: nodeId,
+        rawOps: <Map<String, Object?>>[
+          <String, Object?>{
+            'op': 'entry_update',
+            'entryId': 'sh-1',
+            'entry': h.hostEntries['sh-1']!,
+          },
+        ],
+        lookupEntry: (id) => h.hostEntries[id] == null
+            ? null
+            : (entry: h.hostEntries[id]!, seq: 0),
+      );
+      for (final frame in deltaFrames.deltaFrames) {
+        h.store.handleSessionDelta(frame);
+      }
+      await pumpEventQueue();
+      expect(h.fetchCount(), 2);
+
+      final finalCatalogTag = ctrl.state.remoteCatalog!
+          .entryMeta('sh-1')!
+          .detailTag!;
+      expect(finalCatalogTag, isNot(initialCatalogTag));
+
+      // Step 3: Collapse or leave session while refresh RPC #2 is in flight.
+      if (useLeaveSession) {
+        collapseAllRemoteExpandedEntries(ctrl, const <String>['sh-1']);
+      } else {
+        ctrl.collapseRemoteEntryDetail('sh-1');
+      }
+
+      final metaAfterInterrupt = ctrl.state.remoteCatalog!.entryMeta('sh-1')!;
+      expect(
+        metaAfterInterrupt.detailTag,
+        finalCatalogTag,
+        reason: 'catalog-owned detailTag must never be overwritten by older reassembler tag',
+      );
+      expect(metaAfterInterrupt.isDetailLoaded, isFalse);
+      expect(metaAfterInterrupt.isDetailLoading, isFalse);
+      expect(
+        ctrl.state.entries.whereType<LocalShellEntry>().single.stdout,
+        'one',
+      );
+
+      // Release stale in-flight future (epoch-guarded, must be ignored).
+      refreshGate.complete();
+      await pumpEventQueue();
+
+      // Step 4: Re-expand -> must fetch final host content "one two DONE".
+      await ctrl.requestRemoteEntryDetail('sh-1');
+      await pumpEventQueue();
+
+      expect(h.fetchCount(), 3);
+      expect(
+        ctrl.state.entries.whereType<LocalShellEntry>().single.stdout,
+        'one two DONE',
+      );
+      final finalMeta = ctrl.state.remoteCatalog!.entryMeta('sh-1')!;
+      expect(finalMeta.detailTag, finalCatalogTag);
+      expect(finalMeta.isDetailLoaded, isTrue);
+      expect(finalMeta.isDetailIncomplete, isFalse);
+    }
+
+    test(
+      'collapse during in-flight refresh keeps newer catalog tag and re-fetches final content on re-expand',
+      () => runMidRefreshInterruptRegression(useLeaveSession: false),
+    );
+
+    test(
+      'leaving session during in-flight refresh keeps newer catalog tag and re-fetches final content on re-expand',
+      () => runMidRefreshInterruptRegression(useLeaveSession: true),
+    );
+
+    test(
+      'detail response ahead of catalog delta does not overwrite catalog tag, does not loop, and reconciles cleanly when delta catches up',
+      () async {
+        const nodeId = 'node-ahead';
+        const sid = 'sess-ahead';
+        final h = createRealBridgeHarness(nodeId: nodeId, sid: sid);
+        h.hostEntries['sh-ahead'] = <String, Object?>{
+          'id': 'sh-ahead',
+          'type': 'local_shell',
+          'command': 'build',
+          'stdout': 'one',
+          'stderr': 'warn',
+          'isRunning': true,
+          'timestamp': '2026-12-30T00:00:00Z',
+        };
+
+        final snapFrames = h.bridge.translateSnapshot(
+          rawSnapshot: <String, Object?>{
+            'sessionId': sid,
+            'seq': 1,
+            'header': <String, Object?>{
+              'id': sid,
+              'nodeId': nodeId,
+              'title': 'Ahead Test',
+              'workspacePath': '/workspace/acme/demo-app',
+              'agentId': 'agy',
+              'status': 'running',
+            },
+            'entries': <Map<String, Object?>>[h.hostEntries['sh-ahead']!],
+          },
+          effectiveNodeId: nodeId,
+        );
+        h.store.handleSessionSnapshot(snapFrames.pageFrames.single);
+        final ctrl = h.store.controllerFor(nodeId, sid);
+        final snapshotTag = ctrl.state.remoteCatalog!
+            .entryMeta('sh-ahead')!
+            .detailTag!;
+
+        // Host advances before catalog delta reaches desktop client.
+        h.hostEntries['sh-ahead'] = <String, Object?>{
+          'id': 'sh-ahead',
+          'type': 'local_shell',
+          'command': 'build',
+          'stdout': 'one two DONE',
+          'stderr': 'warn',
+          'isRunning': false,
+          'exitCode': 0,
+          'timestamp': '2026-12-30T00:00:00Z',
+        };
+
+        await ctrl.requestRemoteEntryDetail('sh-ahead');
+        await pumpEventQueue();
+
+        expect(h.fetchCount(), 1);
+        expect(
+          ctrl.state.entries.whereType<LocalShellEntry>().single.stdout,
+          'one two DONE',
+        );
+        final metaAhead = ctrl.state.remoteCatalog!.entryMeta('sh-ahead')!;
+        expect(metaAhead.detailTag, snapshotTag);
+        expect(metaAhead.isDetailLoaded, isFalse);
+        expect(metaAhead.isDetailIncomplete, isFalse);
+
+        // Collapse and re-expand before catalog delta arrives: at most 1
+        // conditional ifNoneMatchTag request, zero spin loop.
+        ctrl.collapseRemoteEntryDetail('sh-ahead');
+        await ctrl.requestRemoteEntryDetail('sh-ahead');
+        await pumpEventQueue();
+
+        expect(h.fetchCount(), 2);
+        expect(h.requestedIfNoneMatchTags.last, isNotNull);
+        expect(h.requestedIfNoneMatchTags.last, isNot(snapshotTag));
+
+        // Once the matching catalog delta arrives while expanded, metadata
+        // reconciles to loaded without extra wire calls and preserves body.
+        final deltaFrames = h.bridge.translateDelta(
+          sessionId: sid,
+          engineSeq: 2,
+          effectiveNodeId: nodeId,
+          rawOps: <Map<String, Object?>>[
+            <String, Object?>{
+              'op': 'entry_update',
+              'entryId': 'sh-ahead',
+              'entry': h.hostEntries['sh-ahead']!,
+            },
+          ],
+          lookupEntry: (id) => h.hostEntries[id] == null
+              ? null
+              : (entry: h.hostEntries[id]!, seq: 0),
+        );
+        for (final frame in deltaFrames.deltaFrames) {
+          h.store.handleSessionDelta(frame);
+        }
+        await pumpEventQueue();
+
+        expect(h.fetchCount(), 2);
+        expect(
+          ctrl.state.entries.whereType<LocalShellEntry>().single.stdout,
+          'one two DONE',
+        );
+        final metaSynced = ctrl.state.remoteCatalog!.entryMeta('sh-ahead')!;
+        expect(metaSynced.detailTag, isNot(snapshotTag));
+        expect(metaSynced.isDetailLoaded, isTrue);
+        expect(metaSynced.isDetailIncomplete, isFalse);
+      },
+    );
+
+    test(
+      'tool_call_patch, thought_patch, and local_shell_patch tag changes invalidate isDetailLoaded on loaded entries',
+      () async {
+        const nodeId = 'node-patches';
+        const sid = 'sess-patches';
+        final h = createRealBridgeHarness(nodeId: nodeId, sid: sid);
+        h.hostEntries['tc-p'] = <String, Object?>{
+          'id': 'tc-p',
+          'type': 'tool_call',
+          'toolCallId': 'call-p',
+          'title': 'run',
+          'kind': 'execute',
+          'status': 'in_progress',
+          'rawOutput': 'out-v1',
+          'timestamp': '2026-12-30T00:00:00Z',
+        };
+        h.hostEntries['th-p'] = <String, Object?>{
+          'id': 'th-p',
+          'type': 'thought',
+          'text': 'think-v1',
+          'startedAt': '2026-12-30T00:00:00Z',
+          'timestamp': '2026-12-30T00:00:00Z',
+        };
+        h.hostEntries['sh-p'] = <String, Object?>{
+          'id': 'sh-p',
+          'type': 'local_shell',
+          'command': 'make',
+          'stdout': 'sh-v1',
+          'stderr': '',
+          'isRunning': true,
+          'timestamp': '2026-12-30T00:00:00Z',
+        };
+
+        final snapFrames = h.bridge.translateSnapshot(
+          rawSnapshot: <String, Object?>{
+            'sessionId': sid,
+            'seq': 1,
+            'header': <String, Object?>{
+              'id': sid,
+              'nodeId': nodeId,
+              'title': 'Patch Invalidation',
+              'workspacePath': '/workspace/acme/demo-app',
+              'agentId': 'agy',
+              'status': 'running',
+            },
+            'entries': <Map<String, Object?>>[
+              h.hostEntries['tc-p']!,
+              h.hostEntries['th-p']!,
+              h.hostEntries['sh-p']!,
+            ],
+          },
+          effectiveNodeId: nodeId,
+        );
+        h.store.handleSessionSnapshot(snapFrames.pageFrames.single);
+        final ctrl = h.store.controllerFor(nodeId, sid);
+
+        // Expand and load all three, then collapse all three.
+        for (final id in const <String>['tc-p', 'th-p', 'sh-p']) {
+          await ctrl.requestRemoteEntryDetail(id);
+        }
+        await pumpEventQueue();
+        expect(h.fetchCount(), 3);
+        for (final id in const <String>['tc-p', 'th-p', 'sh-p']) {
+          expect(ctrl.state.remoteCatalog!.entryMeta(id)!.isDetailLoaded, isTrue);
+          ctrl.collapseRemoteEntryDetail(id);
+        }
+
+        // Apply patch deltas updating detailTag on all three while collapsed.
+        h.store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: nodeId,
+            payload: const <String, Object?>{
+              'sessionId': sid,
+              'seq': 2,
+              'ops': <Map<String, Object?>>[
+                <String, Object?>{
+                  'op': 'tool_call_patch',
+                  'entryId': 'tc-p',
+                  'toolCallId': 'call-p',
+                  'status': 'completed',
+                  'details': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'kind': 'tool_output',
+                      'byteSize': 12,
+                      'count': 1,
+                    },
+                  ],
+                  'detailTag': 'tc-tag-v2',
+                },
+                <String, Object?>{
+                  'op': 'thought_patch',
+                  'entryId': 'th-p',
+                  'completedAt': '2026-12-30T00:00:05Z',
+                  'details': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'kind': 'thought',
+                      'byteSize': 12,
+                      'count': 1,
+                    },
+                  ],
+                  'detailTag': 'th-tag-v2',
+                },
+                <String, Object?>{
+                  'op': 'local_shell_patch',
+                  'entryId': 'sh-p',
+                  'isRunning': false,
+                  'exitCode': 0,
+                  'details': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'kind': 'shell_stdout',
+                      'byteSize': 12,
+                      'count': 1,
+                    },
+                  ],
+                  'detailTag': 'sh-tag-v2',
+                },
+              ],
+            },
+          ),
+        );
+        await pumpEventQueue();
+
+        // Zero auto-pulls while collapsed, and every loaded entry is marked
+        // unloaded with its updated catalog detailTag.
+        expect(h.fetchCount(), 3);
+        expect(ctrl.state.remoteCatalog!.entryMeta('tc-p')!.detailTag, 'tc-tag-v2');
+        expect(ctrl.state.remoteCatalog!.entryMeta('tc-p')!.isDetailLoaded, isFalse);
+        expect(ctrl.state.remoteCatalog!.entryMeta('th-p')!.detailTag, 'th-tag-v2');
+        expect(ctrl.state.remoteCatalog!.entryMeta('th-p')!.isDetailLoaded, isFalse);
+        expect(ctrl.state.remoteCatalog!.entryMeta('sh-p')!.detailTag, 'sh-tag-v2');
+        expect(ctrl.state.remoteCatalog!.entryMeta('sh-p')!.isDetailLoaded, isFalse);
+      },
+    );
+
+    test(
+      'pure text_append preserves remoteCatalog overlay identity; metadata change replaces overlay',
+      () {
+        const nodeId = 'node-overlay-id';
+        const sid = 'sess-overlay-id';
+        final h = createRealBridgeHarness(nodeId: nodeId, sid: sid);
+        final snapFrames = h.bridge.translateSnapshot(
+          rawSnapshot: <String, Object?>{
+            'sessionId': sid,
+            'seq': 1,
+            'header': <String, Object?>{
+              'id': sid,
+              'nodeId': nodeId,
+              'title': 'Overlay Identity',
+              'workspacePath': '/workspace/acme/demo-app',
+              'agentId': 'agy',
+              'status': 'running',
+            },
+            'entries': const <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'a-stream',
+                'type': 'assistant_message',
+                'text': 'Hello',
+                'isStreaming': true,
+                'timestamp': '2026-12-30T00:00:00Z',
+              },
+              <String, Object?>{
+                'id': 'sh-meta',
+                'type': 'local_shell',
+                'command': 'ls',
+                'stdout': 'file.txt',
+                'stderr': '',
+                'isRunning': true,
+                'timestamp': '2026-12-30T00:00:00Z',
+              },
+            ],
+          },
+          effectiveNodeId: nodeId,
+        );
+        h.store.handleSessionSnapshot(snapFrames.pageFrames.single);
+        final ctrl = h.store.controllerFor(nodeId, sid);
+        final overlayBefore = ctrl.state.remoteCatalog;
+        expect(overlayBefore, isNotNull);
+
+        // Pure text_append must preserve remoteCatalog overlay identity.
+        h.store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: nodeId,
+            payload: const <String, Object?>{
+              'sessionId': sid,
+              'seq': 2,
+              'ops': <Map<String, Object?>>[
+                <String, Object?>{
+                  'op': 'text_append',
+                  'entryId': 'a-stream',
+                  'field': 'text',
+                  'delta': ' world',
+                },
+              ],
+            },
+          ),
+        );
+        h.store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: nodeId,
+            payload: const <String, Object?>{
+              'sessionId': sid,
+              'seq': 3,
+              'ops': <Map<String, Object?>>[
+                <String, Object?>{
+                  'op': 'text_append',
+                  'entryId': 'a-stream',
+                  'field': 'text',
+                  'delta': '!',
+                },
+              ],
+            },
+          ),
+        );
+
+        expect(
+          ctrl.state.entries.whereType<AssistantMessageEntry>().single.text,
+          'Hello world!',
+        );
+        expect(
+          identical(ctrl.state.remoteCatalog, overlayBefore),
+          isTrue,
+        );
+
+        // Metadata-changing delta replaces overlay with updated entryMetaById.
+        h.store.handleSessionDelta(
+          HubEnvelope(
+            type: HubMessageType.sessionDelta,
+            nodeId: nodeId,
+            payload: const <String, Object?>{
+              'sessionId': sid,
+              'seq': 4,
+              'ops': <Map<String, Object?>>[
+                <String, Object?>{
+                  'op': 'local_shell_patch',
+                  'entryId': 'sh-meta',
+                  'details': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'kind': 'shell_stdout',
+                      'byteSize': 42,
+                      'count': 1,
+                    },
+                  ],
+                  'detailTag': 'sh-v2',
+                },
+              ],
+            },
+          ),
+        );
+
+        final overlayAfter = ctrl.state.remoteCatalog;
+        expect(identical(overlayAfter, overlayBefore), isFalse);
+        expect(overlayAfter!.entryMeta('sh-meta')!.detailTag, 'sh-v2');
       },
     );
   });

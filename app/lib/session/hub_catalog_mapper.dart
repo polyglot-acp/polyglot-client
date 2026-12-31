@@ -327,10 +327,10 @@ abstract final class HubCatalogMapper {
       if (prevEntry != null &&
           prevMeta != null &&
           curMeta != null &&
-          prevMeta.isDetailLoaded &&
-          prevMeta.detailTag != null) {
+          (prevMeta.isDetailLoaded || _hasCachedDetailBody(prevEntry))) {
         native = _carryCachedDetailBody(native, prevEntry);
-        if (prevMeta.detailTag != curMeta.detailTag) {
+        if (prevMeta.detailTag != null &&
+            prevMeta.detailTag != curMeta.detailTag) {
           nextMeta[catEntry.id] = curMeta.copyWith(
             isDetailLoaded: false,
             isDetailIncomplete: true,
@@ -496,16 +496,39 @@ abstract final class HubCatalogMapper {
   }) {
     final prevOverlay =
         current.remoteCatalog ?? const RemoteSessionCatalogOverlay();
-    final nextMeta = Map<String, RemoteCatalogEntryMeta>.of(
-      prevOverlay.entryMetaById,
-    );
-    final entries = List<TranscriptEntry>.of(current.entries);
+    Map<String, RemoteCatalogEntryMeta>? nextMeta;
+    var metaChanged = false;
+    RemoteCatalogEntryMeta? readMeta(String id) =>
+        (nextMeta ?? prevOverlay.entryMetaById)[id];
+    Map<String, RemoteCatalogEntryMeta> mutableMeta() =>
+        nextMeta ??= Map<String, RemoteCatalogEntryMeta>.of(
+          prevOverlay.entryMetaById,
+        );
+
+    List<TranscriptEntry>? entries;
+    var entriesChanged = false;
+    List<TranscriptEntry> readEntries() => entries ?? current.entries;
+    List<TranscriptEntry> mutableEntries() {
+      entriesChanged = true;
+      return entries ??= List<TranscriptEntry>.of(current.entries);
+    }
+
+    Map<String, hub.ToolFileChangeSummary>? touchedMap;
+    var touchedChanged = false;
+    void recordTouchedFiles(List<hub.ToolFileChangeSummary> files) {
+      if (files.isEmpty) return;
+      touchedMap ??= <String, hub.ToolFileChangeSummary>{
+        for (final f in prevOverlay.catalogTouchedFiles) f.path: f,
+      };
+      for (final f in files) {
+        touchedMap![f.path] = f;
+      }
+      touchedChanged = true;
+    }
+
     final runningSignals = <CatalogRunningDetailSignal>[];
     final passthroughOps = <Map<String, Object?>>[];
     var titleUpdated = false;
-    final touchedMap = <String, hub.ToolFileChangeSummary>{
-      for (final f in prevOverlay.catalogTouchedFiles) f.path: f,
-    };
 
     for (final op in delta.ops) {
       final kind = op['op'] as String? ?? '';
@@ -517,35 +540,59 @@ abstract final class HubCatalogMapper {
             final cat = hub.CatalogEntry.fromJson(
               rawEntry.map((k, v) => MapEntry(k.toString(), v)),
             );
-            final prevMeta = nextMeta[cat.id];
+            final prevMeta = readMeta(cat.id);
+            final entryMetaScratch = <String, RemoteCatalogEntryMeta>{
+              cat.id: ?prevMeta,
+            };
+            if (cat is hub.AssistantMessageCatalogEntry &&
+                cat.landedTrace.isNotEmpty) {
+              for (final t in cat.landedTrace) {
+                final tKey = RemoteSessionCatalogOverlay.metaKey(
+                  cat.id,
+                  traceEntryId: t.id,
+                );
+                final prevTraceMeta = readMeta(tKey);
+                if (prevTraceMeta != null) {
+                  entryMetaScratch[tKey] = prevTraceMeta;
+                }
+              }
+            }
+            final prevScratchSnapshot =
+                Map<String, RemoteCatalogEntryMeta>.of(entryMetaScratch);
             var native = catalogEntryToNative(
               cat,
-              metaOut: nextMeta,
+              metaOut: entryMetaScratch,
               proseReassemblers: proseReassemblers,
               fallbackAgentId: current.agentProfileId,
             );
-            final idx = entries.indexWhere((e) => e.id == native.id);
+            final list = mutableEntries();
+            final idx = list.indexWhere((e) => e.id == native.id);
             if (idx >= 0) {
-              final nextEntryMeta = nextMeta[cat.id];
+              final nextEntryMeta = entryMetaScratch[cat.id];
               if (prevMeta != null &&
-                  prevMeta.isDetailLoaded &&
-                  prevMeta.detailTag != null) {
-                native = _carryCachedDetailBody(native, entries[idx]);
+                  (prevMeta.isDetailLoaded ||
+                      _hasCachedDetailBody(list[idx]))) {
+                native = _carryCachedDetailBody(native, list[idx]);
                 if (nextEntryMeta != null &&
+                    prevMeta.detailTag != null &&
                     prevMeta.detailTag != nextEntryMeta.detailTag) {
-                  nextMeta[cat.id] = nextEntryMeta.copyWith(
+                  entryMetaScratch[cat.id] = nextEntryMeta.copyWith(
                     isDetailLoaded: false,
                   );
                 }
               }
-              entries[idx] = native;
+              list[idx] = native;
             } else {
-              entries.add(native);
+              list.add(native);
+            }
+            for (final kv in entryMetaScratch.entries) {
+              if (!identical(prevScratchSnapshot[kv.key], kv.value)) {
+                mutableMeta()[kv.key] = kv.value;
+                metaChanged = true;
+              }
             }
             if (cat is hub.ToolCallCatalogEntry) {
-              for (final f in cat.changedFiles) {
-                touchedMap[f.path] = f;
-              }
+              recordTouchedFiles(cat.changedFiles);
               runningSignals.add(
                 CatalogRunningDetailSignal(
                   entryId: cat.id,
@@ -575,9 +622,10 @@ abstract final class HubCatalogMapper {
         case 'tool_call_patch':
           final entryId = op['entryId'] as String? ?? '';
           if (entryId.isEmpty) continue;
-          final idx = entries.indexWhere((e) => e.id == entryId);
+          final curEntries = readEntries();
+          final idx = curEntries.indexWhere((e) => e.id == entryId);
           final prevMeta =
-              nextMeta[entryId] ?? const RemoteCatalogEntryMeta();
+              readMeta(entryId) ?? const RemoteCatalogEntryMeta();
           final nextDetails = op['details'] is List
               ? (op['details']! as List)
                     .whereType<Map<Object?, Object?>>()
@@ -598,9 +646,7 @@ abstract final class HubCatalogMapper {
                     )
                     .toList(growable: false)
               : prevMeta.changedFiles;
-          for (final f in nextChangedFiles) {
-            touchedMap[f.path] = f;
-          }
+          recordTouchedFiles(nextChangedFiles);
           final nextPortal = op['portal'] is Map
               ? hub.SessionPortalMeta.fromJson(
                   (op['portal']! as Map).map((k, v) => MapEntry(k.toString(), v)),
@@ -615,17 +661,26 @@ abstract final class HubCatalogMapper {
               ? (op['durationMs']! as num).toInt()
               : prevMeta.durationMs;
 
-          nextMeta[entryId] = prevMeta.copyWith(
+          final tagChanged =
+              nextTag != null &&
+              prevMeta.detailTag != null &&
+              prevMeta.detailTag != nextTag;
+          final hadLoadedBody =
+              prevMeta.isDetailLoaded ||
+              (idx >= 0 && _hasCachedDetailBody(curEntries[idx]));
+          mutableMeta()[entryId] = prevMeta.copyWith(
             toolName: nextToolName ?? prevMeta.toolName,
             portal: nextPortal,
             changedFiles: nextChangedFiles,
             detailParts: nextDetails,
             detailTag: nextTag,
             durationMs: nextDurationMs,
+            isDetailLoaded: tagChanged && hadLoadedBody ? false : null,
           );
-          if (idx >= 0 && entries[idx] is ToolCallEntry) {
-            final cur = entries[idx] as ToolCallEntry;
-            entries[idx] = ToolCallEntry(
+          metaChanged = true;
+          if (idx >= 0 && curEntries[idx] is ToolCallEntry) {
+            final cur = curEntries[idx] as ToolCallEntry;
+            mutableEntries()[idx] = ToolCallEntry(
               id: cur.id,
               timestamp: cur.timestamp,
               branchId: cur.branchId,
@@ -650,13 +705,14 @@ abstract final class HubCatalogMapper {
             );
           }
           if (nextTag != null && nextTag.isNotEmpty) {
+            final latestEntries = readEntries();
             final isRunning = nextStatusStr != null
                 ? _isRunningToolStatus(nextStatusStr)
                 : (idx >= 0 &&
-                      entries[idx] is ToolCallEntry &&
-                      ((entries[idx] as ToolCallEntry).status ==
+                      latestEntries[idx] is ToolCallEntry &&
+                      ((latestEntries[idx] as ToolCallEntry).status ==
                               ToolCallStatus.pending ||
-                          (entries[idx] as ToolCallEntry).status ==
+                          (latestEntries[idx] as ToolCallEntry).status ==
                               ToolCallStatus.inProgress));
             runningSignals.add(
               CatalogRunningDetailSignal(
@@ -670,9 +726,10 @@ abstract final class HubCatalogMapper {
         case 'thought_patch':
           final entryId = op['entryId'] as String? ?? '';
           if (entryId.isEmpty) continue;
-          final idx = entries.indexWhere((e) => e.id == entryId);
+          final curEntries = readEntries();
+          final idx = curEntries.indexWhere((e) => e.id == entryId);
           final prevMeta =
-              nextMeta[entryId] ?? const RemoteCatalogEntryMeta();
+              readMeta(entryId) ?? const RemoteCatalogEntryMeta();
           final nextDetails = op['details'] is List
               ? (op['details']! as List)
                     .whereType<Map<Object?, Object?>>()
@@ -692,14 +749,23 @@ abstract final class HubCatalogMapper {
               ? DateTime.tryParse(completedAtRaw)?.toLocal()
               : null;
 
-          nextMeta[entryId] = prevMeta.copyWith(
+          final tagChanged =
+              nextTag != null &&
+              prevMeta.detailTag != null &&
+              prevMeta.detailTag != nextTag;
+          final hadLoadedBody =
+              prevMeta.isDetailLoaded ||
+              (idx >= 0 && _hasCachedDetailBody(curEntries[idx]));
+          mutableMeta()[entryId] = prevMeta.copyWith(
             detailParts: nextDetails,
             detailTag: nextTag,
             durationMs: nextDurationMs,
+            isDetailLoaded: tagChanged && hadLoadedBody ? false : null,
           );
-          if (idx >= 0 && entries[idx] is ThoughtEntry) {
-            final cur = entries[idx] as ThoughtEntry;
-            entries[idx] = cur.copyWith(completedAt: completedAt);
+          metaChanged = true;
+          if (idx >= 0 && curEntries[idx] is ThoughtEntry) {
+            final cur = curEntries[idx] as ThoughtEntry;
+            mutableEntries()[idx] = cur.copyWith(completedAt: completedAt);
           }
           if (nextTag != null && nextTag.isNotEmpty) {
             runningSignals.add(
@@ -714,9 +780,10 @@ abstract final class HubCatalogMapper {
         case 'local_shell_patch':
           final entryId = op['entryId'] as String? ?? '';
           if (entryId.isEmpty) continue;
-          final idx = entries.indexWhere((e) => e.id == entryId);
+          final curEntries = readEntries();
+          final idx = curEntries.indexWhere((e) => e.id == entryId);
           final prevMeta =
-              nextMeta[entryId] ?? const RemoteCatalogEntryMeta();
+              readMeta(entryId) ?? const RemoteCatalogEntryMeta();
           final nextDetails = op['details'] is List
               ? (op['details']! as List)
                     .whereType<Map<Object?, Object?>>()
@@ -736,14 +803,23 @@ abstract final class HubCatalogMapper {
               : null;
           final nextIsRunning = op['isRunning'] as bool?;
 
-          nextMeta[entryId] = prevMeta.copyWith(
+          final tagChanged =
+              nextTag != null &&
+              prevMeta.detailTag != null &&
+              prevMeta.detailTag != nextTag;
+          final hadLoadedBody =
+              prevMeta.isDetailLoaded ||
+              (idx >= 0 && _hasCachedDetailBody(curEntries[idx]));
+          mutableMeta()[entryId] = prevMeta.copyWith(
             detailParts: nextDetails,
             detailTag: nextTag,
             durationMs: nextDurationMs,
+            isDetailLoaded: tagChanged && hadLoadedBody ? false : null,
           );
-          if (idx >= 0 && entries[idx] is LocalShellEntry) {
-            final cur = entries[idx] as LocalShellEntry;
-            entries[idx] = cur.copyWith(
+          metaChanged = true;
+          if (idx >= 0 && curEntries[idx] is LocalShellEntry) {
+            final cur = curEntries[idx] as LocalShellEntry;
+            mutableEntries()[idx] = cur.copyWith(
               exitCode: nextExitCode,
               isRunning: nextIsRunning,
               durationMs: nextDurationMs,
@@ -771,17 +847,29 @@ abstract final class HubCatalogMapper {
       }
     }
 
-    var nextState = current.copyWith(
-      entries: List<TranscriptEntry>.unmodifiable(entries),
-      remoteCatalog: prevOverlay.copyWith(
-        entryMetaById: Map<String, RemoteCatalogEntryMeta>.unmodifiable(
-          nextMeta,
-        ),
-        catalogTouchedFiles: List<hub.ToolFileChangeSummary>.unmodifiable(
-          touchedMap.values,
-        ),
-      ),
-    );
+    final overlayChanged =
+        metaChanged || touchedChanged || current.remoteCatalog == null;
+    final nextOverlay = overlayChanged
+        ? prevOverlay.copyWith(
+            entryMetaById: metaChanged && nextMeta != null
+                ? Map<String, RemoteCatalogEntryMeta>.unmodifiable(nextMeta!)
+                : null,
+            catalogTouchedFiles: touchedChanged && touchedMap != null
+                ? List<hub.ToolFileChangeSummary>.unmodifiable(
+                    touchedMap!.values,
+                  )
+                : null,
+          )
+        : current.remoteCatalog;
+
+    var nextState = (entriesChanged || overlayChanged)
+        ? current.copyWith(
+            entries: entriesChanged && entries != null
+                ? List<TranscriptEntry>.unmodifiable(entries!)
+                : null,
+            remoteCatalog: nextOverlay,
+          )
+        : current;
 
     if (passthroughOps.isNotEmpty) {
       nextState = HubSessionMapper.applyDeltaOps(
@@ -821,6 +909,7 @@ abstract final class HubCatalogMapper {
         prevOverlay.entryMetaById[metaKey] ?? const RemoteCatalogEntryMeta();
 
     final parts = reassembler.parts;
+    final hasFreshParts = parts.isNotEmpty;
     final imageRefs = <RemoteImageAssetRef>[];
     for (final p in parts) {
       if (p.kind == hub.DetailKind.image &&
@@ -840,20 +929,49 @@ abstract final class HubCatalogMapper {
       }
     }
 
+    final catalogTag = prevMeta.detailTag;
+    final bodyTag = reassembler.detailTag;
+    final hasCatalogTag = catalogTag != null && catalogTag.isNotEmpty;
+    final tagMatchesCatalog =
+        !hasCatalogTag || (bodyTag != null && bodyTag == catalogTag);
+    final completedCleanly =
+        !isLoading &&
+        error == null &&
+        !reassembler.hasMore &&
+        !reassembler.isIncomplete &&
+        tagMatchesCatalog;
+    // `meta.detailTag` is strictly owned by catalog snapshots/deltas so
+    // collapsing or leaving mid-refresh cannot overwrite a newer catalog tag
+    // with an older cached reassembler tag.
     final nextMeta = prevMeta.copyWith(
-      detailTag: reassembler.detailTag ?? prevMeta.detailTag,
       isDetailLoading: isLoading,
-      isDetailLoaded:
-          prevMeta.isDetailLoaded ||
-          parts.isNotEmpty ||
-          reassembler.detailTag != null,
-      isDetailIncomplete: reassembler.isIncomplete,
+      isDetailLoaded: tagMatchesCatalog
+          ? (prevMeta.isDetailLoaded || completedCleanly)
+          : false,
+      isDetailIncomplete:
+          reassembler.isIncomplete ||
+          reassembler.hasCrossPageTagMismatch ||
+          (error != null && reassembler.hasMore) ||
+          (!hasFreshParts && error != null && prevMeta.isDetailIncomplete),
       hasMoreDetail: reassembler.hasMore,
       detailError: error,
       clearDetailError: error == null,
       detailTimedOut: timedOut,
-      imageRefs: List<RemoteImageAssetRef>.unmodifiable(imageRefs),
+      imageRefs: hasFreshParts
+          ? List<RemoteImageAssetRef>.unmodifiable(imageRefs)
+          : prevMeta.imageRefs,
     );
+
+    final nextOverlay = prevOverlay.withEntryMeta(
+      entryId,
+      nextMeta,
+      traceEntryId: traceEntryId,
+    );
+    if (!hasFreshParts) {
+      // Preserve previously rendered body if a reload/retry has not produced
+      // fresh parts yet or errored out.
+      return current.copyWith(remoteCatalog: nextOverlay);
+    }
 
     final updatedEntries = List<TranscriptEntry>.of(current.entries);
     final idx = updatedEntries.indexWhere((e) => e.id == entryId);
@@ -877,11 +995,7 @@ abstract final class HubCatalogMapper {
 
     return current.copyWith(
       entries: List<TranscriptEntry>.unmodifiable(updatedEntries),
-      remoteCatalog: prevOverlay.withEntryMeta(
-        entryId,
-        nextMeta,
-        traceEntryId: traceEntryId,
-      ),
+      remoteCatalog: nextOverlay,
     );
   }
 
@@ -1159,6 +1273,16 @@ abstract final class HubCatalogMapper {
         );
     }
   }
+
+  static bool _hasCachedDetailBody(TranscriptEntry entry) => switch (entry) {
+    ToolCallEntry() =>
+      entry.content.isNotEmpty ||
+          entry.rawInput != null ||
+          entry.rawOutput != null,
+    ThoughtEntry() => entry.text.isNotEmpty,
+    LocalShellEntry() => entry.stdout.isNotEmpty || entry.stderr.isNotEmpty,
+    _ => false,
+  };
 
   static TranscriptEntry _carryCachedDetailBody(
     TranscriptEntry fresh,
