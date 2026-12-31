@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
@@ -35,6 +36,7 @@ final class PolyglotLocalApiServer {
     required this.delegate,
     this.discoveryFilePath,
     this.localEngineNodeId = kDesktopLocalEngineNodeId,
+    AcpdMcpProtocolSpec? Function()? mcpProtocolSpecProvider,
   }) {
     _restRouter = LocalApiRestRouter(delegate: delegate);
     _mcpProtocol = LocalApiMcpProtocol(
@@ -44,6 +46,9 @@ final class PolyglotLocalApiServer {
       resolveLocalNodeIdentity: _resolveLocalNodeIdentity,
       getRemoteMcpForwarder: () => _remoteMcpForwarder,
       getRemoteNodesProvider: () => _remoteNodesProvider,
+      loadMcpProtocolSpec:
+          mcpProtocolSpecProvider ??
+          AcpdFfiService.tryLoadSharedMcpProtocolSpec,
     );
   }
 

@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:acp/acp.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
+import '../acpd_ffi_service.dart';
 import '../local_mcp_extension.dart';
 import '../session_tool_node_identity.dart';
 import 'local_api_contracts.dart';
@@ -24,6 +26,7 @@ final class LocalApiMcpProtocol {
     required this.resolveLocalNodeIdentity,
     required this.getRemoteMcpForwarder,
     required this.getRemoteNodesProvider,
+    this.loadMcpProtocolSpec = AcpdFfiService.tryLoadSharedMcpProtocolSpec,
   });
 
   final String serverName;
@@ -32,6 +35,7 @@ final class LocalApiMcpProtocol {
   final LocalNodeIdentity Function() resolveLocalNodeIdentity;
   final RemoteMcpToolForwarder? Function() getRemoteMcpForwarder;
   final RemoteNodesSummaryProvider? Function() getRemoteNodesProvider;
+  final AcpdMcpProtocolSpec? Function() loadMcpProtocolSpec;
 
   /// Extracts verified caller `(sessionId, branchId)` from an authenticated
   /// `/mcp*` request, prioritizing URL path segments over `X-Polyglot-*`
@@ -141,14 +145,20 @@ final class LocalApiMcpProtocol {
   }) async {
     switch (method) {
       case 'initialize':
+        final spec = loadMcpProtocolSpec();
         final requestedVersion = params['protocolVersion'];
+        final defaultVersion =
+            (spec != null && spec.defaultProtocolVersion.trim().isNotEmpty)
+            ? spec.defaultProtocolVersion
+            : kFallbackLocalApiMcpProtocolVersion;
+        final instructions = spec?.instructions.trim();
         return <String, Object?>{
           'jsonrpc': '2.0',
           'id': id,
           'result': <String, Object?>{
             'protocolVersion': requestedVersion is String
                 ? requestedVersion
-                : '2025-06-18',
+                : defaultVersion,
             'capabilities': const <String, Object?>{
               'tools': <String, Object?>{'listChanged': false},
             },
@@ -156,6 +166,8 @@ final class LocalApiMcpProtocol {
               'name': serverName,
               'version': delegate.appVersion,
             },
+            if (instructions != null && instructions.isNotEmpty)
+              'instructions': spec!.instructions,
           },
         };
 
@@ -171,7 +183,10 @@ final class LocalApiMcpProtocol {
           'jsonrpc': '2.0',
           'id': id,
           'result': <String, Object?>{
-            'tools': buildLocalApiMcpToolDefinitions(extensions),
+            'tools': buildLocalApiMcpToolDefinitions(
+              loadMcpProtocolSpec(),
+              extensions: extensions,
+            ),
           },
         };
 

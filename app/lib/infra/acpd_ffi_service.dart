@@ -47,10 +47,8 @@ final class AcpdFfiService extends ChangeNotifier {
     final resolvedNodeId = nodeId.trim().isNotEmpty
         ? nodeId.trim()
         : kDesktopLocalEngineNodeId;
-    final disabled =
-        (Platform.environment['POLYGLOT_DISABLE_ACPD_FFI'] ?? '').trim() == '1';
     AcpdFfiRuntime? runtime;
-    if (!kIsWeb && !disabled) {
+    if (!_isFfiDisabled) {
       try {
         runtime = AcpdFfiRuntime.tryCreate(
           libraryPath: libraryPath,
@@ -87,6 +85,15 @@ final class AcpdFfiService extends ChangeNotifier {
 
   static AcpdFfiService? _shared;
 
+  /// Process-wide O(1) immutable snapshot of the Rust MCP protocol spec
+  /// (`ADR 0005`); bypasses cache whenever an explicitly installed [shared]
+  /// service is unavailable.
+  static AcpdMcpProtocolSpec? _cachedMcpProtocolSpec;
+
+  static bool get _isFfiDisabled =>
+      kIsWeb ||
+      (Platform.environment['POLYGLOT_DISABLE_ACPD_FFI'] ?? '').trim() == '1';
+
   /// Process-wide active [AcpdFfiService] installed by `PolyglotApp`.
   static AcpdFfiService? get shared => _shared;
 
@@ -98,9 +105,7 @@ final class AcpdFfiService extends ChangeNotifier {
     if (current != null) {
       return current.isAvailable ? current._runtime : null;
     }
-    if (kIsWeb ||
-        (Platform.environment['POLYGLOT_DISABLE_ACPD_FFI'] ?? '').trim() ==
-            '1') {
+    if (_isFfiDisabled) {
       return null;
     }
     final initialized = AcpdFfiService.initialize(
@@ -113,6 +118,26 @@ final class AcpdFfiService extends ChangeNotifier {
   /// Replaces the shared service instance (used in tests and app teardown).
   static void setShared(AcpdFfiService? service) {
     _shared = service;
+  }
+
+  /// Loads and memoizes the canonical `polyglot_app` MCP protocol specification
+  /// (`ADR 0005`) from the active shared runtime or directly via
+  /// `AcpdFfiBindings.tryOpen()` without instantiating a Tokio `AcpdHandle`.
+  ///
+  /// Returns `null` on Web, when `POLYGLOT_DISABLE_ACPD_FFI=1`, when an
+  /// explicitly installed [shared] service is unavailable, or when the native
+  /// `acpd_ffi` library cannot be found.
+  static AcpdMcpProtocolSpec? tryLoadSharedMcpProtocolSpec() {
+    if (_isFfiDisabled) {
+      return null;
+    }
+    final current = _shared;
+    if (current != null && !current.isAvailable) {
+      return null;
+    }
+    return _cachedMcpProtocolSpec ??= current != null
+        ? current.loadMcpProtocolSpec()
+        : AcpdFfiBindings.tryOpen()?.loadMcpProtocolSpec();
   }
 
   AcpdFfiRuntime? _runtime;
@@ -157,6 +182,28 @@ final class AcpdFfiService extends ChangeNotifier {
   Map<String, Object?>? parseProviderManifestYaml(String yaml) {
     if (!isAvailable) return null;
     return _runtime!.parseProviderManifestYaml(yaml);
+  }
+
+  /// Loads the canonical `polyglot_app` MCP protocol specification (`ADR 0005`)
+  /// from Rust `acpd-core`, or `null` when FFI is unavailable.
+  AcpdMcpProtocolSpec? loadMcpProtocolSpec() {
+    if (!isAvailable) return null;
+    return _runtime!.loadMcpProtocolSpec();
+  }
+
+  /// Validates and canonicalizes a `polyglot_app` MCP `tools/call` invocation
+  /// against Rust `acpd-core`, or `null` when FFI is unavailable.
+  AcpdMcpToolValidationResult? validateMcpToolCall(
+    String toolName,
+    Map<String, Object?> arguments, {
+    List<String> enabledExtensions = const <String>[],
+  }) {
+    if (!isAvailable) return null;
+    return _runtime!.validateMcpToolCall(
+      toolName,
+      arguments,
+      enabledExtensions: enabledExtensions,
+    );
   }
 
   @override
