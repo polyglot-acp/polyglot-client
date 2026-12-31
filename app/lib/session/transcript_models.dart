@@ -2,7 +2,8 @@ import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:path/path.dart' as p;
-import 'package:polyglot_core/polyglot_core.dart' show ChildCompletionStatus;
+import 'package:polyglot_core/polyglot_core.dart'
+    show ChildCompletionStatus, HostTurnMeta;
 
 import '../agents/agent_adapter.dart';
 import '../agents/agent_error.dart';
@@ -11,7 +12,13 @@ import 'agent_state_event.dart';
 import 'remote_catalog_state.dart';
 import 'user_question.dart';
 
-export 'package:polyglot_core/polyglot_core.dart' show ChildCompletionStatus;
+export 'package:polyglot_core/polyglot_core.dart'
+    show
+        ChildCompletionStatus,
+        HostTurnMeta,
+        HostTurnPillMeta,
+        TurnOrigin,
+        TurnPresentation;
 
 part 'transcript_child_completion_entry.dart';
 
@@ -94,6 +101,7 @@ sealed class TranscriptEntry {
     this.branchId,
     this.detached = false,
     this.detachedAtEpoch,
+    this.turnMeta,
   });
 
   final String id;
@@ -107,6 +115,10 @@ sealed class TranscriptEntry {
 
   /// `mainlineEpoch` at which this entry was marked [detached].
   final int? detachedAtEpoch;
+
+  /// Optional host-maintenance turn metadata (`ADR 0019`) propagated onto every
+  /// entry of a tagged turn so UIs project contiguous entries by `hostTurnId`.
+  final HostTurnMeta? turnMeta;
 
   /// Returns a copy of this entry with its detached tombstone state updated.
   TranscriptEntry withDetached(bool isDetached, {int? atEpoch});
@@ -251,6 +263,7 @@ final class UserPromptEntry extends TranscriptEntry {
     super.branchId,
     super.detached = false,
     super.detachedAtEpoch,
+    super.turnMeta,
   });
 
   final String text;
@@ -295,6 +308,7 @@ final class UserPromptEntry extends TranscriptEntry {
         branchId: branchId,
         detached: isDetached,
         detachedAtEpoch: isDetached ? atEpoch : null,
+        turnMeta: turnMeta,
       );
 }
 
@@ -570,6 +584,7 @@ final class ThoughtEntry extends TranscriptEntry {
     super.branchId,
     super.detached = false,
     super.detachedAtEpoch,
+    super.turnMeta,
   });
 
   final String text;
@@ -600,6 +615,7 @@ final class ThoughtEntry extends TranscriptEntry {
     branchId: branchId,
     detached: detached,
     detachedAtEpoch: detachedAtEpoch,
+    turnMeta: turnMeta,
   );
 
   @override
@@ -615,6 +631,7 @@ final class ThoughtEntry extends TranscriptEntry {
     branchId: branchId,
     detached: isDetached,
     detachedAtEpoch: isDetached ? atEpoch : null,
+    turnMeta: turnMeta,
   );
 }
 
@@ -638,6 +655,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
     super.branchId,
     super.detached = false,
     super.detachedAtEpoch,
+    super.turnMeta,
   });
 
   final String text;
@@ -695,6 +713,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
     branchId: branchId,
     detached: detached,
     detachedAtEpoch: detachedAtEpoch,
+    turnMeta: turnMeta,
   );
 
   @override
@@ -717,6 +736,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
         branchId: branchId,
         detached: isDetached,
         detachedAtEpoch: isDetached ? atEpoch : null,
+        turnMeta: turnMeta,
       );
 }
 
@@ -737,6 +757,7 @@ final class ToolCallEntry extends TranscriptEntry {
     super.branchId,
     super.detached = false,
     super.detachedAtEpoch,
+    super.turnMeta,
   });
 
   final String toolCallId;
@@ -898,6 +919,7 @@ final class ToolCallEntry extends TranscriptEntry {
     branchId: branchId,
     detached: detached,
     detachedAtEpoch: detachedAtEpoch,
+    turnMeta: turnMeta,
   );
 
   @override
@@ -916,6 +938,7 @@ final class ToolCallEntry extends TranscriptEntry {
     branchId: branchId,
     detached: isDetached,
     detachedAtEpoch: isDetached ? atEpoch : null,
+    turnMeta: turnMeta,
   );
 }
 
@@ -1904,6 +1927,7 @@ final class QueuedPromptItem {
     this.isChildCompletionNotification = false,
     this.configOverrides = const <String, String>{},
     this.restoreConfigAfterTurn = const <String, String>{},
+    this.turnMeta,
   });
 
   factory QueuedPromptItem.fromJson(Map<String, Object?> json) {
@@ -1952,6 +1976,7 @@ final class QueuedPromptItem {
           json['isChildCompletionNotification'] == true,
       configOverrides: Map<String, String>.unmodifiable(configOverrides),
       restoreConfigAfterTurn: Map<String, String>.unmodifiable(restoreConfig),
+      turnMeta: HostTurnMeta.tryFromJson(json['turnMeta']),
     );
   }
 
@@ -1990,6 +2015,9 @@ final class QueuedPromptItem {
   /// Optional config values restored after this single turn finishes (e.g. `/plan`).
   final Map<String, String> restoreConfigAfterTurn;
 
+  /// Optional ADR 0019 host maintenance turn metadata carried with this queued prompt.
+  final HostTurnMeta? turnMeta;
+
   bool get isCrossSessionDispatched =>
       (sourceSessionId != null && sourceSessionId!.isNotEmpty) ||
       (sourceSessionTitle != null && sourceSessionTitle!.isNotEmpty);
@@ -2018,6 +2046,8 @@ final class QueuedPromptItem {
     bool? isChildCompletionNotification,
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
+    HostTurnMeta? turnMeta,
+    bool clearTurnMeta = false,
   }) => QueuedPromptItem(
     id: id,
     text: text ?? this.text,
@@ -2034,6 +2064,7 @@ final class QueuedPromptItem {
     configOverrides: configOverrides ?? this.configOverrides,
     restoreConfigAfterTurn:
         restoreConfigAfterTurn ?? this.restoreConfigAfterTurn,
+    turnMeta: clearTurnMeta ? null : (turnMeta ?? this.turnMeta),
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -2048,6 +2079,7 @@ final class QueuedPromptItem {
     if (configOverrides.isNotEmpty) 'configOverrides': configOverrides,
     if (restoreConfigAfterTurn.isNotEmpty)
       'restoreConfigAfterTurn': restoreConfigAfterTurn,
+    if (turnMeta != null) 'turnMeta': turnMeta!.toJson(),
     'createdAt': createdAt.toUtc().toIso8601String(),
     'createdAtMs': createdAt.millisecondsSinceEpoch,
   };
@@ -2343,7 +2375,7 @@ final class SessionSnapshot {
       return _displayTitleMemo[this] = trimmed;
     }
     for (final entry in activeMainlineEntries) {
-      if (entry is UserPromptEntry) {
+      if (entry is UserPromptEntry && entry.turnMeta?.isHost != true) {
         final firstLine = entry.text.trim().split(_lineBreakRe).first.trim();
         if (firstLine.isNotEmpty) {
           final computed = firstLine.length <= 72

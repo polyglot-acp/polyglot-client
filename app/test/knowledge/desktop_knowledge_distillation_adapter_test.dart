@@ -734,5 +734,123 @@ void main() {
         );
       },
     );
+
+    test(
+      'ADR 0019 promptHostTurn cleans up queued TOCTOU race without cancelling user turn, and cancels own turn on needsPermission',
+      () async {
+        const meta = HostTurnMeta(
+          origin: TurnOrigin.host,
+          presentation: TurnPresentation.pill,
+          touchActivityTimestamp: false,
+          hostTurnId: 'ht_guard_race_1',
+          pillMeta: HostTurnPillMeta(label: 'Distilled knowledge'),
+        );
+
+        // Case 1: prompt.send returns detail='queued' -> remove queued item, never cancelTurn.
+        onOutgoingEnvelope = (env) {
+          final type = env['type'] as String? ?? '';
+          final id = env['id'] as String? ?? '';
+          if (type == HubMessageType.promptSend) {
+            emitEngine(<String, Object?>{
+              'type': HubMessageType.ack,
+              'correlationId': id,
+              'payload': const <String, Object?>{
+                'detail': 'queued',
+                'itemId': 'q-stale-distill',
+              },
+            });
+          } else {
+            emitEngine(<String, Object?>{
+              'type': HubMessageType.ack,
+              'correlationId': id,
+              'payload': const <String, Object?>{'detail': 'ok'},
+            });
+          }
+        };
+
+        await expectLater(
+          () => adapter.promptHostTurn(
+            sessionId: 'sess-race-1',
+            prompt: 'Distill',
+            turnMeta: meta,
+          ),
+          throwsStateError,
+        );
+        expect(
+          sentEnvelopes.any(
+            (e) =>
+                e['type'] == 'prompt.queue.control' &&
+                (e['payload'] as Map)['action'] == 'remove' &&
+                (e['payload'] as Map)['itemId'] == 'q-stale-distill',
+          ),
+          isTrue,
+        );
+        expect(
+          sentEnvelopes.any((e) => e['type'] == 'prompt.cancel'),
+          isFalse,
+        );
+
+        // Case 2: prompt.send returns detail='accepted' and wedges on needsPermission -> cancelTurn called.
+        sentEnvelopes.clear();
+        onOutgoingEnvelope = (env) {
+          final type = env['type'] as String? ?? '';
+          final id = env['id'] as String? ?? '';
+          if (type == HubMessageType.promptSend) {
+            emitEngine(<String, Object?>{
+              'type': HubMessageType.ack,
+              'correlationId': id,
+              'payload': const <String, Object?>{'detail': 'accepted'},
+            });
+            scheduleMicrotask(() {
+              emitEngine(<String, Object?>{
+                'type': HubMessageType.sessionDelta,
+                'payload': <String, Object?>{
+                  'sessionId': 'sess-race-1',
+                  'seq': 1,
+                  'ops': <Object?>[
+                    <String, Object?>{
+                      'op': 'entry_append',
+                      'entry': <String, Object?>{
+                        'id': 'ht-u-1',
+                        'type': 'user_prompt',
+                        'text': 'Distill',
+                        'turnMeta': meta.toJson(),
+                      },
+                    },
+                    <String, Object?>{
+                      'op': 'status_update',
+                      'status': 'needsPermission',
+                    },
+                  ],
+                },
+              });
+            });
+          } else {
+            emitEngine(<String, Object?>{
+              'type': HubMessageType.ack,
+              'correlationId': id,
+              'payload': const <String, Object?>{'detail': 'ok'},
+            });
+          }
+        };
+
+        await expectLater(
+          () => adapter.promptHostTurn(
+            sessionId: 'sess-race-1',
+            prompt: 'Distill',
+            turnMeta: meta,
+          ),
+          throwsStateError,
+        );
+        expect(
+          sentEnvelopes.any(
+            (e) =>
+                e['type'] == 'prompt.cancel' &&
+                (e['payload'] as Map)['sessionId'] == 'sess-race-1',
+          ),
+          isTrue,
+        );
+      },
+    );
   });
 }

@@ -103,6 +103,7 @@ abstract interface class AcpdSessionBridgePort {
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt = false,
+    HostTurnMeta? turnMeta,
   });
 
   void cancelTurn(String sessionId);

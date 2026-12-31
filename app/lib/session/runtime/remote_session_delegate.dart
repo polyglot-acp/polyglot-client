@@ -71,6 +71,7 @@ final class RemoteSessionDelegate {
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt,
+    HostTurnMeta? turnMeta,
   })
   onSendPrompt;
   final VoidCallback onCancelTurn;

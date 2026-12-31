@@ -11,6 +11,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final sourceSessionTitle,
     :final delegationDepth,
     :final senderDeviceName,
+    :final turnMeta,
   ) =>
     _SerializedEntry(
       kind: 'user',
@@ -27,6 +28,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
         'sourceSessionTitle': ?sourceSessionTitle,
         'delegationDepth': ?delegationDepth,
         'senderDeviceName': ?senderDeviceName,
+        if (turnMeta != null) 'turnMeta': turnMeta.toJson(),
       },
     ),
   ThoughtEntry(
@@ -36,6 +38,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final agentId,
     :final modelId,
     :final modelLabel,
+    :final turnMeta,
   ) =>
     _SerializedEntry(
       kind: 'thought',
@@ -47,6 +50,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
         'startedAtMs': startedAt.millisecondsSinceEpoch,
         if (completedAt != null)
           'completedAtMs': completedAt.millisecondsSinceEpoch,
+        if (turnMeta != null) 'turnMeta': turnMeta.toJson(),
       },
     ),
   AssistantMessageEntry(
@@ -61,6 +65,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final landedBy,
     :final mergeGroupId,
     :final landedTrace,
+    :final turnMeta,
   ) =>
     _SerializedEntry(
       kind: 'assistant',
@@ -78,6 +83,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
           'mergeGroupId': mergeGroupId,
         if (landedTrace.isNotEmpty)
           'landedTrace': _serializeLandedTrace(landedTrace),
+        if (turnMeta != null) 'turnMeta': turnMeta.toJson(),
       },
     ),
   ToolCallEntry(
@@ -90,6 +96,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final rawInput,
     :final rawOutput,
     :final agentId,
+    :final turnMeta,
   ) =>
     _SerializedEntry(
       kind: 'tool_call',
@@ -103,6 +110,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
         'content': content.map((c) => c.toJson()).toList(growable: false),
         if (_isJsonSafe(rawInput)) 'rawInput': rawInput,
         if (_isJsonSafe(rawOutput)) 'rawOutput': rawOutput,
+        if (turnMeta != null) 'turnMeta': turnMeta.toJson(),
       },
     ),
   ProviderHandoffEntry(
@@ -210,6 +218,8 @@ TranscriptEntry? _deserializeEntry(Row row) {
     return null;
   }
 
+  final turnMeta = HostTurnMeta.tryFromJson(payload['turnMeta']);
+
   return switch (kind) {
     'user' => UserPromptEntry(
       id: id,
@@ -237,6 +247,7 @@ TranscriptEntry? _deserializeEntry(Row row) {
       branchId: branchId,
       detached: detached,
       detachedAtEpoch: detachedAtEpoch,
+      turnMeta: turnMeta,
     ),
     'thought' => ThoughtEntry(
       id: id,
@@ -256,6 +267,7 @@ TranscriptEntry? _deserializeEntry(Row row) {
       branchId: branchId,
       detached: detached,
       detachedAtEpoch: detachedAtEpoch,
+      turnMeta: turnMeta,
     ),
     'assistant' => AssistantMessageEntry(
       id: id,
@@ -290,6 +302,7 @@ TranscriptEntry? _deserializeEntry(Row row) {
       branchId: branchId,
       detached: detached,
       detachedAtEpoch: detachedAtEpoch,
+      turnMeta: turnMeta,
     ),
     'tool_call' => ToolCallEntry(
       id: id,
@@ -320,6 +333,7 @@ TranscriptEntry? _deserializeEntry(Row row) {
       branchId: branchId,
       detached: detached,
       detachedAtEpoch: detachedAtEpoch,
+      turnMeta: turnMeta,
     ),
     'handoff' => ProviderHandoffEntry(
       id: id,

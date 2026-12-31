@@ -19,6 +19,7 @@ HubRemoteTranscriptEntry catalogEntryToMirrorSummary(CatalogEntry entry) {
       type: 'user_prompt',
       text: entry.text,
       timestamp: ts,
+      turnMeta: entry.turnMeta,
     ),
     AssistantMessageCatalogEntry() => HubRemoteTranscriptEntry(
       id: entry.id,
@@ -26,6 +27,7 @@ HubRemoteTranscriptEntry catalogEntryToMirrorSummary(CatalogEntry entry) {
       text: entry.text,
       isStreaming: entry.isStreaming,
       timestamp: ts,
+      turnMeta: entry.turnMeta,
     ),
     ToolCallCatalogEntry() => HubRemoteTranscriptEntry(
       id: entry.id,
@@ -33,12 +35,14 @@ HubRemoteTranscriptEntry catalogEntryToMirrorSummary(CatalogEntry entry) {
       title: entry.title,
       status: entry.status,
       timestamp: ts,
+      turnMeta: entry.turnMeta,
     ),
     ThoughtCatalogEntry() => HubRemoteTranscriptEntry(
       id: entry.id,
       type: 'thought',
       title: 'Thought',
       timestamp: ts,
+      turnMeta: entry.turnMeta,
     ),
     LocalShellCatalogEntry() => HubRemoteTranscriptEntry(
       id: entry.id,
@@ -79,6 +83,7 @@ HubRemoteTranscriptEntry nativeEntryToMirrorSummary(TranscriptEntry entry) =>
         type: 'user_prompt',
         text: entry.text,
         timestamp: entry.timestamp.toUtc(),
+        turnMeta: entry.turnMeta,
       ),
       AssistantMessageEntry() => HubRemoteTranscriptEntry(
         id: entry.id,
@@ -86,6 +91,7 @@ HubRemoteTranscriptEntry nativeEntryToMirrorSummary(TranscriptEntry entry) =>
         text: entry.text,
         isStreaming: entry.isStreaming,
         timestamp: entry.timestamp.toUtc(),
+        turnMeta: entry.turnMeta,
       ),
       ToolCallEntry() => HubRemoteTranscriptEntry(
         id: entry.id,
@@ -93,12 +99,14 @@ HubRemoteTranscriptEntry nativeEntryToMirrorSummary(TranscriptEntry entry) =>
         title: entry.title,
         status: entry.status.name,
         timestamp: entry.timestamp.toUtc(),
+        turnMeta: entry.turnMeta,
       ),
       ThoughtEntry() => HubRemoteTranscriptEntry(
         id: entry.id,
         type: 'thought',
         title: 'Thought',
         timestamp: entry.timestamp.toUtc(),
+        turnMeta: entry.turnMeta,
       ),
       LocalShellEntry() => HubRemoteTranscriptEntry(
         id: entry.id,

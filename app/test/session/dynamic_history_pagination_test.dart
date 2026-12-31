@@ -232,7 +232,7 @@ void main() {
             workflowModeName,
             configOverrides,
             restoreConfigAfterTurn,
-            forceInterrupt = false,
+            forceInterrupt = false, Object? turnMeta,
           }) {},
           onCancelTurn: ({required nodeId, required sessionId}) {},
           onDecideApproval: ({

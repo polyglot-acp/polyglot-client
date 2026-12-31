@@ -2774,7 +2774,7 @@ void main() {
                 String? workflowModeName,
                 Map<String, String>? configOverrides,
                 Map<String, String>? restoreConfigAfterTurn,
-                bool forceInterrupt = false,
+                bool forceInterrupt = false, Object? turnMeta,
               }) async {
                 sent.add((
                   prompt: text,
@@ -2886,7 +2886,7 @@ void main() {
               workflowModeName,
               configOverrides,
               restoreConfigAfterTurn,
-              forceInterrupt = false,
+              forceInterrupt = false, Object? turnMeta,
             }) {},
             onCancelTurn: ({required nodeId, required sessionId}) {},
             onDecideApproval: ({

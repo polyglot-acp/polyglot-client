@@ -13,6 +13,7 @@ Document-style streaming transcript viewport, search bar, unified cross-entry te
 - `widgets/merged_branch_group_card.dart` — Converged multi-model merge group container (`MergedBranchGroupCard`) with side-by-side / stacked toggle.
 - `widgets/local_shell_card.dart` — Local `!` shell execution output card with ANSI rendering and cancel/quote actions.
 - `widgets/compaction_divider.dart` — Compaction boundary divider with expandable summary and token delta badge.
+- `widgets/host_turn_capsule.dart` — Single-line expandable capsule projecting grouped `ADR 0019` host-maintenance turns (`presentation == pill`).
 - `widgets/error_banner.dart` — Provider/connection error banner with proxy probe diagnostics and recovery actions.
 - `widgets/transcript_history_pagination_pill.dart` — Top-of-thread older-history loader pill.
 - `widgets/transcript_bottom_dock.dart` — Docked `ApprovalBar` / `QuestionPromptCard` / `ComposerBar` container and pending-permission keyboard shortcuts.

@@ -580,7 +580,81 @@ void main() {
         expect(await disposedCompleter.future, 'late-fork-99');
       },
     );
+
+    test(
+      'prefers ADR 0019 hostMaintenanceTurn on warm live sessions with zero fork or fallback ghost sessions',
+      () async {
+        final receivedMeta = <HostTurnMeta>[];
+        final hostPort = _FakeHostTurnPort(
+          supported: true,
+          response: jsonEncode(<String, Object?>{
+            'cards': <Map<String, Object?>>[
+              <String, Object?>{
+                'title': 'Host Maintenance Turn Contract',
+                'summary': 'Reuses warm session with turnMeta pill presentation.',
+                'entities': <String>['HostTurnMeta', 'hostTurnId'],
+                'topicTags': <String>['adr-0019'],
+              },
+            ],
+          }),
+          onPrompt: receivedMeta.add,
+        );
+        final forkPort = _FakeForkPort(supported: true, forkResponse: '');
+        final fallbackPort = _FakeFallbackPort(response: '');
+        final distiller = KnowledgeDistillationService(
+          knowledgeService: service,
+          hostTurnPort: hostPort,
+          forkPort: forkPort,
+          fallbackPort: fallbackPort,
+        );
+
+        final outcome = await distiller.distillSession(
+          const DistillationRequest(
+            sessionId: 'sess-warm-ht',
+            folderId: 'fld-coffee',
+            runConsolidation: false,
+          ),
+        );
+
+        expect(outcome.ok, isTrue);
+        expect(outcome.pathUsed, DistillationPath.hostMaintenanceTurn);
+        expect(outcome.forkDisposed, isFalse);
+        expect(outcome.committedCards, hasLength(1));
+        expect(forkPort.capturedBranchPurposes, isEmpty);
+        expect(fallbackPort.capturedExcerpts, isEmpty);
+        expect(receivedMeta, hasLength(1));
+        expect(receivedMeta.single.origin, TurnOrigin.host);
+        expect(receivedMeta.single.presentation, TurnPresentation.pill);
+        expect(receivedMeta.single.touchActivityTimestamp, isFalse);
+        expect(receivedMeta.single.hostTurnId, isNotNull);
+      },
+    );
   });
+}
+
+final class _FakeHostTurnPort implements DistillationHostTurnPort {
+  _FakeHostTurnPort({
+    required this.supported,
+    required this.response,
+    this.onPrompt,
+  });
+
+  final bool supported;
+  final String response;
+  final void Function(HostTurnMeta meta)? onPrompt;
+
+  @override
+  Future<bool> supportsHostTurn(String sessionId) async => supported;
+
+  @override
+  Future<String> promptHostTurn({
+    required String sessionId,
+    required String prompt,
+    required HostTurnMeta turnMeta,
+  }) async {
+    onPrompt?.call(turnMeta);
+    return response;
+  }
 }
 
 final class _LateForkPort implements DistillationSessionForkPort {

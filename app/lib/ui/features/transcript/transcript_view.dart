@@ -3,6 +3,11 @@ import 'dart:math' as math;
 
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart'
+    show
+        CollapsedHostTurnPillItem,
+        SingleHostTurnItem,
+        projectHostTurnTimeline;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
     show PolyglotSessionPortalTarget;
 
@@ -35,6 +40,7 @@ import 'widgets/assistant_message_card.dart';
 import 'widgets/child_completion_capsule.dart';
 import 'widgets/compaction_divider.dart';
 import 'widgets/error_banner.dart';
+import 'widgets/host_turn_capsule.dart';
 import 'widgets/local_shell_card.dart';
 import 'widgets/merged_branch_group_card.dart';
 import 'widgets/remote_catalog_detail_widgets.dart';
@@ -261,44 +267,71 @@ final class _TranscriptViewState extends State<TranscriptView> {
     List<TranscriptEntry> entries, {
     bool showChainOfThought = true,
   }) {
+    final projected = projectHostTurnTimeline<TranscriptEntry>(
+      entries,
+      turnMetaOf: (e) => e.turnMeta,
+      idOf: (e) => e.id,
+    );
     final rows = <TranscriptDisplayRow>[];
-    var i = 0;
-    while (i < entries.length) {
-      final entry = entries[i];
-      if (!showChainOfThought && entry is ThoughtEntry) {
-        i++;
-        continue;
-      }
-      final mg = entry is AssistantMessageEntry
-          ? entry.mergeGroupId?.trim()
-          : null;
-      if (mg != null && mg.isNotEmpty) {
-        final grouped = <AssistantMessageEntry>[entry as AssistantMessageEntry];
-        var j = i + 1;
-        while (j < entries.length) {
-          final next = entries[j];
-          if (next is AssistantMessageEntry &&
-              next.mergeGroupId?.trim() == mg) {
-            grouped.add(next);
-            j++;
-          } else {
-            break;
-          }
-        }
-        if (grouped.length >= 2) {
+    var pIdx = 0;
+    while (pIdx < projected.length) {
+      final item = projected[pIdx];
+      switch (item) {
+        case final CollapsedHostTurnPillItem<TranscriptEntry> pill:
           rows.add(
-            MergedGroupDisplayRow(
-              mergeGroupId: mg,
-              messages: List<AssistantMessageEntry>.unmodifiable(grouped),
-              firstEntryIndex: i,
+            HostTurnGroupDisplayRow(
+              hostTurnId: pill.hostTurnId,
+              turnMeta: pill.turnMeta,
+              entries: pill.entries,
+              firstEntryIndex: pill.firstIndex,
             ),
           );
-          i = j;
-          continue;
-        }
+          pIdx++;
+        case final SingleHostTurnItem<TranscriptEntry> single:
+          final entry = single.entry;
+          if (!showChainOfThought && entry is ThoughtEntry) {
+            pIdx++;
+            continue;
+          }
+          final mg = entry is AssistantMessageEntry
+              ? entry.mergeGroupId?.trim()
+              : null;
+          if (mg != null && mg.isNotEmpty) {
+            final grouped = <AssistantMessageEntry>[
+              entry as AssistantMessageEntry,
+            ];
+            var j = pIdx + 1;
+            while (j < projected.length) {
+              final nextItem = projected[j];
+              if (nextItem is SingleHostTurnItem<TranscriptEntry> &&
+                  nextItem.entry is AssistantMessageEntry &&
+                  (nextItem.entry as AssistantMessageEntry)
+                          .mergeGroupId
+                          ?.trim() ==
+                      mg) {
+                grouped.add(nextItem.entry as AssistantMessageEntry);
+                j++;
+              } else {
+                break;
+              }
+            }
+            if (grouped.length >= 2) {
+              rows.add(
+                MergedGroupDisplayRow(
+                  mergeGroupId: mg,
+                  messages: List<AssistantMessageEntry>.unmodifiable(grouped),
+                  firstEntryIndex: single.index,
+                ),
+              );
+              pIdx = j;
+              continue;
+            }
+          }
+          rows.add(
+            SingleEntryDisplayRow(entry: entry, entryIndex: single.index),
+          );
+          pIdx++;
       }
-      rows.add(SingleEntryDisplayRow(entry: entry, entryIndex: i));
-      i++;
     }
     return rows;
   }
@@ -313,7 +346,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       showChainOfThought: widget.showChainOfThought,
     );
     _lastEntryCount = rows.length;
-    _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
+    _lastFirstEntryId = _firstVisibleRowEntryId(rows);
     _knownUpToIndex = rows.length;
     _resetAnchorFor(rows.length);
     _scrollCoordinator.controller.addListener(_onScrollPositionChanged);
@@ -338,7 +371,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
         showChainOfThought: widget.showChainOfThought,
       );
       _lastEntryCount = rows.length;
-      _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
+      _lastFirstEntryId = _firstVisibleRowEntryId(rows);
       _entryKeys.clear();
       _lastReportedEntryId = null;
       _lastReportedAtBottom = true;
@@ -569,9 +602,13 @@ final class _TranscriptViewState extends State<TranscriptView> {
     bool resetIndex = false,
   }) {
     final entries = widget.controller.state.activeMainlineEntries;
-    final searchableEntries = widget.showChainOfThought
-        ? entries
-        : entries.where((e) => e is! ThoughtEntry).toList(growable: false);
+    final searchableEntries = entries
+        .where(
+          (e) =>
+              e.turnMeta?.effectivePresentation != TurnPresentation.hidden &&
+              (widget.showChainOfThought || e is! ThoughtEntry),
+        )
+        .toList(growable: false);
     final target = _searchCoordinator.recompute(
       entries: searchableEntries,
       query: _searchController.text,
@@ -753,7 +790,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       showChainOfThought: widget.showChainOfThought,
     );
     final count = rows.length;
-    final currentFirstId = entries.isNotEmpty ? entries.first.id : null;
+    final currentFirstId = _firstVisibleRowEntryId(rows);
     if (_lastEntryCount == 0 && count > 2) {
       // Bulk history hydration (e.g. restored session loaded asynchronously)
       // opens directly at the latest turn without replaying reveal animations.
@@ -795,7 +832,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
 
     final hasNewEntry = count > _lastEntryCount;
     final appendedUserPrompt =
-        hasNewEntry && entries.isNotEmpty && entries.last is UserPromptEntry;
+        hasNewEntry &&
+        entries.isNotEmpty &&
+        entries.last is UserPromptEntry &&
+        entries.last.turnMeta?.isHost != true;
     _lastEntryCount = count;
     _lastFirstEntryId = currentFirstId;
 
@@ -898,6 +938,26 @@ final class _TranscriptViewState extends State<TranscriptView> {
                   onOpenFileLink: widget.onOpenFileLink,
                   onOpenImageLightbox: widget.onOpenImageLightbox,
                   remoteFileLoader: widget.remoteFileLoader,
+                );
+              case final HostTurnGroupDisplayRow hostGroup:
+                item = HostTurnCapsule(
+                  key: ValueKey<String>(hostGroup.primaryId),
+                  group: hostGroup,
+                  initialExpanded: _expandedEntryIds.contains(
+                    hostGroup.primaryId,
+                  ),
+                  onExpandedChanged: (expanded) => expanded
+                      ? _expandedEntryIds.add(hostGroup.primaryId)
+                      : _expandedEntryIds.remove(hostGroup.primaryId),
+                  buildEntry: (entry, entryIdx) => _buildEntry(
+                    state,
+                    entries,
+                    entryIdx,
+                    entry,
+                    state.workspacePath,
+                    isSessionBusy: state.isBusy,
+                    activeGoal: state.activeGoal,
+                  ),
                 );
             }
             final isActiveMatch =
@@ -1451,13 +1511,25 @@ final class _TranscriptViewState extends State<TranscriptView> {
     widget.composerFocusNode.requestFocus();
   }
 
+  static String? _firstVisibleRowEntryId(List<TranscriptDisplayRow> rows) =>
+      rows.isNotEmpty && rows.first.entryIds.isNotEmpty
+      ? rows.first.entryIds.first
+      : null;
+
   String _collectTurnAssistantText(
     List<TranscriptEntry> entries,
     int endIndex,
   ) {
+    final anchorMeta = entries[endIndex].turnMeta;
+    final anchorIsHost = anchorMeta?.isHost ?? false;
+    final anchorHostTurnId = anchorMeta?.hostTurnId;
     var start = endIndex;
     for (var i = endIndex - 1; i >= 0; i--) {
       final e = entries[i];
+      if ((e.turnMeta?.isHost ?? false) != anchorIsHost ||
+          e.turnMeta?.hostTurnId != anchorHostTurnId) {
+        break;
+      }
       if (e is UserPromptEntry ||
           e is ProviderHandoffEntry ||
           e is CompactionEntry ||
@@ -1487,7 +1559,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   bool _isActiveTurnGoalRun(List<TranscriptEntry> entries) {
     for (var i = entries.length - 1; i >= 0; i--) {
       final entry = entries[i];
-      if (entry is UserPromptEntry) {
+      if (entry is UserPromptEntry && entry.turnMeta?.isHost != true) {
         return GoalPromptFormat.parseGoalTask(entry.text) != null;
       }
     }

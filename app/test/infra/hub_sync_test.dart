@@ -148,7 +148,7 @@ void main() {
           String? workflowModeName,
           Map<String, String>? configOverrides,
           Map<String, String>? restoreConfigAfterTurn,
-          bool forceInterrupt = false,
+          bool forceInterrupt = false, Object? turnMeta,
         }) {},
         onCancelTurn: ({required String nodeId, required String sessionId}) {},
         onDecideApproval: ({

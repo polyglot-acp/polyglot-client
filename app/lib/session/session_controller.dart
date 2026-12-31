@@ -909,6 +909,7 @@ final class SessionController extends ChangeNotifier {
     List<String> delegationChain = const [],
     bool? notifyParentOnComplete,
     String? senderDeviceName,
+    HostTurnMeta? turnMeta,
   }) => _promptDispatcher.sendPrompt(
     text,
     attachments: attachments,
@@ -921,6 +922,7 @@ final class SessionController extends ChangeNotifier {
     delegationChain: delegationChain,
     notifyParentOnComplete: notifyParentOnComplete,
     senderDeviceName: senderDeviceName,
+    turnMeta: turnMeta,
   );
 
   /// Appends a prompt into this session's non-blocking FIFO queue inside Rust

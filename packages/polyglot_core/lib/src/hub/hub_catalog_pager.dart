@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import '../hooks/hook_hmac.dart';
+import 'host_turn_meta.dart';
 import 'hub_catalog_projection_helpers.dart';
 import 'hub_catalog_types.dart';
 
@@ -148,6 +149,7 @@ final class CatalogProjectionState {
     final branchId = _optStr(rawEntry['branchId']);
     final detached = rawEntry['detached'] == true;
     final detachedAtEpoch = _optInt(rawEntry['detachedAtEpoch']);
+    final turnMeta = HostTurnMeta.tryFromJson(rawEntry['turnMeta']);
 
     switch (type) {
       case 'user_prompt':
@@ -168,6 +170,7 @@ final class CatalogProjectionState {
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
+          turnMeta: turnMeta,
         );
       case 'assistant_message':
         final text = _str(rawEntry['text']);
@@ -204,6 +207,7 @@ final class CatalogProjectionState {
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
+          turnMeta: turnMeta,
         );
       case 'tool_call':
         final key = '$sessionId/$id';
@@ -253,6 +257,7 @@ final class CatalogProjectionState {
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
+          turnMeta: turnMeta,
         );
       case 'thought':
         final key = '$sessionId/$id';
@@ -278,6 +283,7 @@ final class CatalogProjectionState {
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
+          turnMeta: turnMeta,
         );
       case 'local_shell':
         final key = '$sessionId/$id';

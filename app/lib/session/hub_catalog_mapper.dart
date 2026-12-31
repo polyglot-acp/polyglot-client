@@ -78,6 +78,7 @@ abstract final class HubCatalogMapper {
           branchId: entry.branchId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
+          turnMeta: entry.turnMeta,
           text: textState.text,
           attachments: _parseAttachmentSummaries(entry.attachments),
           invokedSkillLabel: entry.invokedSkillLabel,
@@ -118,6 +119,7 @@ abstract final class HubCatalogMapper {
           branchId: entry.branchId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
+          turnMeta: entry.turnMeta,
           text: textState.text,
           isStreaming: entry.isStreaming,
           messageId: entry.messageId,
@@ -150,6 +152,7 @@ abstract final class HubCatalogMapper {
           branchId: entry.branchId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
+          turnMeta: entry.turnMeta,
           toolCallId: entry.toolCallId,
           title: entry.title,
           kind: entry.kind.wireName,
@@ -178,6 +181,7 @@ abstract final class HubCatalogMapper {
           branchId: entry.branchId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
+          turnMeta: entry.turnMeta,
           text: '',
           startedAt: startedAt,
           completedAt: completedAt,
@@ -702,6 +706,7 @@ abstract final class HubCatalogMapper {
               rawInput: cur.rawInput,
               rawOutput: cur.rawOutput,
               agentId: cur.agentId,
+              turnMeta: cur.turnMeta,
             );
           }
           if (nextTag != null && nextTag.isNotEmpty) {
@@ -1304,6 +1309,7 @@ abstract final class HubCatalogMapper {
         rawInput: cached.rawInput,
         rawOutput: cached.rawOutput,
         agentId: fresh.agentId,
+        turnMeta: fresh.turnMeta,
       );
     }
     if (fresh is ThoughtEntry && cached is ThoughtEntry) {
@@ -1406,6 +1412,7 @@ abstract final class HubCatalogMapper {
         rawInput: rawInput,
         rawOutput: rawOutput,
         agentId: entry.agentId,
+        turnMeta: entry.turnMeta,
       );
     }
 

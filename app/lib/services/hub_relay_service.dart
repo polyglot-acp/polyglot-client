@@ -522,6 +522,7 @@ final class HubRelayService extends ChangeNotifier
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt = false,
     String? clientMessageId,
+    HostTurnMeta? turnMeta,
   }) {
     _transport.sendRemotePrompt(
       nodeId: nodeId,
@@ -535,6 +536,7 @@ final class HubRelayService extends ChangeNotifier
       restoreConfigAfterTurn: restoreConfigAfterTurn,
       forceInterrupt: forceInterrupt,
       clientMessageId: clientMessageId,
+      turnMeta: turnMeta,
     );
   }
 

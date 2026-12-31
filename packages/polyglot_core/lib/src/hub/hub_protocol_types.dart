@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import 'host_turn_meta.dart';
+
 part 'hub_protocol_file_types.dart';
 
 /// Current wire version of Polyglot Node/Hub Protocol v1.
@@ -981,6 +983,7 @@ final class HubRemoteTranscriptEntry {
     this.mergeGroupId,
     this.landedBy,
     this.landedTrace = const <HubRemoteTranscriptEntry>[],
+    this.turnMeta,
   });
 
   factory HubRemoteTranscriptEntry.fromJson(Map<String, Object?> json) =>
@@ -1032,6 +1035,7 @@ final class HubRemoteTranscriptEntry {
         landedTrace: _asJsonMapList(json['landedTrace'])
             .map(HubRemoteTranscriptEntry.fromJson)
             .toList(growable: false),
+        turnMeta: HostTurnMeta.tryFromJson(json['turnMeta']),
       );
 
   final String id;
@@ -1072,6 +1076,9 @@ final class HubRemoteTranscriptEntry {
   final String? landedBy;
   final List<HubRemoteTranscriptEntry> landedTrace;
 
+  /// Optional ADR 0019 host maintenance turn metadata.
+  final HostTurnMeta? turnMeta;
+
   HubRemoteTranscriptEntry copyWith({
     String? text,
     bool? isStreaming,
@@ -1095,6 +1102,8 @@ final class HubRemoteTranscriptEntry {
     bool updateDetachedAtEpoch = false,
     String? mergeGroupId,
     List<HubRemoteTranscriptEntry>? landedTrace,
+    HostTurnMeta? turnMeta,
+    bool clearTurnMeta = false,
   }) => HubRemoteTranscriptEntry(
     id: id,
     type: type,
@@ -1135,6 +1144,7 @@ final class HubRemoteTranscriptEntry {
     mergeGroupId: mergeGroupId ?? this.mergeGroupId,
     landedBy: landedBy,
     landedTrace: landedTrace ?? this.landedTrace,
+    turnMeta: clearTurnMeta ? null : (turnMeta ?? this.turnMeta),
   );
 }
 
