@@ -36,6 +36,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final agentId,
     :final modelId,
     :final modelLabel,
+    :final subagentId,
   ) =>
     _SerializedEntry(
       kind: 'thought',
@@ -47,6 +48,8 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
         'startedAtMs': startedAt.millisecondsSinceEpoch,
         if (completedAt != null)
           'completedAtMs': completedAt.millisecondsSinceEpoch,
+        if (subagentId != null && subagentId.isNotEmpty)
+          'subagentId': subagentId,
       },
     ),
   AssistantMessageEntry(
@@ -61,6 +64,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final landedBy,
     :final mergeGroupId,
     :final landedTrace,
+    :final subagentId,
   ) =>
     _SerializedEntry(
       kind: 'assistant',
@@ -78,6 +82,8 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
           'mergeGroupId': mergeGroupId,
         if (landedTrace.isNotEmpty)
           'landedTrace': _serializeLandedTrace(landedTrace),
+        if (subagentId != null && subagentId.isNotEmpty)
+          'subagentId': subagentId,
       },
     ),
   ToolCallEntry(
@@ -90,6 +96,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final rawInput,
     :final rawOutput,
     :final agentId,
+    :final subagentId,
   ) =>
     _SerializedEntry(
       kind: 'tool_call',
@@ -103,6 +110,8 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
         'content': content.map((c) => c.toJson()).toList(growable: false),
         if (_isJsonSafe(rawInput)) 'rawInput': rawInput,
         if (_isJsonSafe(rawOutput)) 'rawOutput': rawOutput,
+        if (subagentId != null && subagentId.isNotEmpty)
+          'subagentId': subagentId,
       },
     ),
   ProviderHandoffEntry(
@@ -189,6 +198,12 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     ),
 };
 
+String? _optNonEmptySubagentId(Object? raw) {
+  if (raw is! String) return null;
+  final trimmed = raw.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
 TranscriptEntry? _deserializeEntry(Row row) {
   final id = row['id'] as String;
   final kind = row['kind'] as String;
@@ -254,6 +269,7 @@ TranscriptEntry? _deserializeEntry(Row row) {
       modelId: modelId,
       modelLabel: modelLabel,
       branchId: branchId,
+      subagentId: _optNonEmptySubagentId(payload['subagentId']),
       detached: detached,
       detachedAtEpoch: detachedAtEpoch,
     ),
@@ -288,6 +304,7 @@ TranscriptEntry? _deserializeEntry(Row row) {
         fallbackAgentId: agentId,
       ),
       branchId: branchId,
+      subagentId: _optNonEmptySubagentId(payload['subagentId']),
       detached: detached,
       detachedAtEpoch: detachedAtEpoch,
     ),
@@ -318,6 +335,7 @@ TranscriptEntry? _deserializeEntry(Row row) {
       rawOutput: payload['rawOutput'],
       agentId: agentId,
       branchId: branchId,
+      subagentId: _optNonEmptySubagentId(payload['subagentId']),
       detached: detached,
       detachedAtEpoch: detachedAtEpoch,
     ),

@@ -425,6 +425,10 @@ final class AcpdEngineBridge
         'branchHandles': snapshot.branchHandles
             .map((h) => h.toJson())
             .toList(growable: false),
+      if (snapshot.subagents.isNotEmpty)
+        'subagents': snapshot.subagents
+            .map((s) => s.toJson())
+            .toList(growable: false),
       'initialSeq': initialSeq,
       if (handoffSummary != null && handoffSummary.isNotEmpty)
         'handoffSummary': handoffSummary,

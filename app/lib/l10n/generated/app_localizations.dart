@@ -419,6 +419,66 @@ abstract class AppLocalizations {
   /// **'Plan'**
   String get tabPlan;
 
+  /// No description provided for @tabSubagents.
+  ///
+  /// In en, this message translates to:
+  /// **'Subagents'**
+  String get tabSubagents;
+
+  /// No description provided for @subagentsEmptyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No subagents in this session'**
+  String get subagentsEmptyTitle;
+
+  /// No description provided for @subagentsEmptySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Background subagent activity spawned by the provider appears here isolated from the main transcript.'**
+  String get subagentsEmptySubtitle;
+
+  /// No description provided for @subagentsReadOnlyNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Read-only trace · managed by parent agent'**
+  String get subagentsReadOnlyNotice;
+
+  /// No description provided for @subagentsStepCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} steps'**
+  String subagentsStepCount(int count);
+
+  /// No description provided for @subagentStatusRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Running'**
+  String get subagentStatusRunning;
+
+  /// No description provided for @subagentStatusIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Idle'**
+  String get subagentStatusIdle;
+
+  /// No description provided for @subagentStatusCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed'**
+  String get subagentStatusCompleted;
+
+  /// No description provided for @subagentStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed'**
+  String get subagentStatusFailed;
+
+  /// No description provided for @subagentStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled'**
+  String get subagentStatusCancelled;
+
   /// No description provided for @tabChanges.
   ///
   /// In en, this message translates to:

@@ -242,6 +242,7 @@ TurnGraphLayout computeTurnGraphLayout(
       .where(
         (e) =>
             e.branchId == null &&
+            e.subagentId == null &&
             (showDetached || !e.detached) &&
             (e is UserPromptEntry || e is AssistantMessageEntry),
       )

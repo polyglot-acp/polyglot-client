@@ -112,6 +112,23 @@
   "dragResizePanelTooltip": "Drag to resize panel (double-click to reset)",
   "tabReview": "Review",
   "tabPlan": "Plan",
+  "tabSubagents": "Subagents",
+  "subagentsEmptyTitle": "No subagents in this session",
+  "subagentsEmptySubtitle": "Background subagent activity spawned by the provider appears here isolated from the main transcript.",
+  "subagentsReadOnlyNotice": "Read-only trace · managed by parent agent",
+  "subagentsStepCount": "{count} steps",
+  "@subagentsStepCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "subagentStatusRunning": "Running",
+  "subagentStatusIdle": "Idle",
+  "subagentStatusCompleted": "Completed",
+  "subagentStatusFailed": "Failed",
+  "subagentStatusCancelled": "Cancelled",
   "tabChanges": "Changes",
   "tabUsage": "Usage",
   "tabLog": "Log",

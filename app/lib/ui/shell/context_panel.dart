@@ -32,11 +32,12 @@ import '../features/log/log_tab.dart';
 import '../features/plan/plan_tab.dart';
 import '../features/preview/preview_plugin.dart';
 import '../features/review/review_tab.dart';
+import '../features/subagents/subagents_tab.dart';
 import '../features/transcript/widgets/remote_catalog_detail_widgets.dart';
 import '../features/usage/usage_widgets.dart';
 
 /// Views hosted inside the collapsible right Context Panel.
-enum ContextPanelTab { review, plan, graph, changes, browser, usage, log }
+enum ContextPanelTab { review, plan, graph, subagents, changes, browser, usage, log }
 
 /// Collapsible right Context Panel frame with a **progressive-exposure**
 /// single-focus header: displays only the active view dropdown on the left
@@ -290,6 +291,7 @@ final class _ContextPanelState extends State<ContextPanel> {
   Future<void> _openViewSwitcher({
     required String? reviewBadge,
     required PlanProgress progress,
+    required int subagentCount,
     required int changeCount,
     required String? usageBadge,
     required int logCount,
@@ -443,6 +445,19 @@ final class _ContextPanelState extends State<ContextPanel> {
                             Navigator.of(dialogContext)
                                 .pop(ContextPanelTab.graph),
                       ),
+                      if (subagentCount > 0 ||
+                          widget.activeTab == ContextPanelTab.subagents)
+                        _SwitcherRow(
+                          tab: ContextPanelTab.subagents,
+                          label: l10n.tabSubagents,
+                          badge: subagentCount > 0 ? '$subagentCount' : null,
+                          shortcut: '',
+                          selected:
+                              widget.activeTab == ContextPanelTab.subagents,
+                          onTap: () =>
+                              Navigator.of(dialogContext)
+                                  .pop(ContextPanelTab.subagents),
+                        ),
                       _SwitcherRow(
                         tab: ContextPanelTab.changes,
                         label: l10n.tabChanges,
@@ -612,6 +627,7 @@ final class _ContextPanelState extends State<ContextPanel> {
     final progress =
         state?.planProgress ??
         const PlanProgress(completed: 0, inProgress: 0, total: 0);
+    final subagents = state?.subagents ?? const <SubagentRecord>[];
     final changes = state?.touchedFiles ?? const <SessionFileChange>[];
     final usage = state?.usage ?? const SessionUsage();
     final activeAgentId =
@@ -653,6 +669,10 @@ final class _ContextPanelState extends State<ContextPanel> {
                 )
             ? '${state.sideBranches.where((b) => b.status == SideBranchStatus.active).length}'
             : null,
+      ),
+      ContextPanelTab.subagents => (
+        l10n.tabSubagents,
+        subagents.isNotEmpty ? '${subagents.length}' : null,
       ),
       ContextPanelTab.changes => (
         l10n.tabChanges,
@@ -774,6 +794,35 @@ final class _ContextPanelState extends State<ContextPanel> {
                         : null,
                     onTap: () => widget.onSelectTab(ContextPanelTab.graph),
                   ),
+                if (effectiveTab != ContextPanelTab.subagents &&
+                    subagents.isNotEmpty)
+                  _QuickJumpButton(
+                    key: const ValueKey<String>('qj-subagents'),
+                    tooltip: l10n.tabSubagents,
+                    compact: compact,
+                    icon: Icon(
+                      Icons.hub_outlined,
+                      size: 13.5,
+                      color: colors.textMuted,
+                    ),
+                    trailing: subagents.any((s) => s.status.isRunning)
+                        ? StatusDot(
+                            color: colors.accentPrimary,
+                            size: 5,
+                            pulsing: true,
+                          )
+                        : (showTrailingLabels
+                              ? Text(
+                                  '${subagents.length}',
+                                  style: PolyglotTypography.monoBadge(
+                                    colors.textMuted,
+                                    size: 10,
+                                    weight: FontWeight.w400,
+                                  ),
+                                )
+                              : null),
+                    onTap: () => widget.onSelectTab(ContextPanelTab.subagents),
+                  ),
                 if (effectiveTab != ContextPanelTab.changes &&
                     changes.isNotEmpty)
                   _QuickJumpButton(
@@ -867,6 +916,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                           onTap: () => _openViewSwitcher(
                             reviewBadge: reviewBadge,
                             progress: progress,
+                            subagentCount: subagents.length,
                             changeCount: changes.length,
                             usageBadge: usageBadge,
                             logCount: widget.logBuffer.entries.length,
@@ -972,6 +1022,20 @@ final class _ContextPanelState extends State<ContextPanel> {
                           )
                         : buildGraph();
                   }(),
+                  ContextPanelTab.subagents => SubagentsTab(
+                    key: ValueKey<String>(
+                      'subagents-${widget.activeSession?.state.id ?? 'none'}',
+                    ),
+                    session: widget.activeSession,
+                    subagents: subagents,
+                    entries: state?.entries ?? const <TranscriptEntry>[],
+                    workspacePath: state?.workspacePath ?? '',
+                    onOpenDiffInReview: widget.onInspectDiff,
+                    onOpenFileLink: widget.onOpenFileLink,
+                    onOpenImage: widget.onOpenImageLightbox != null
+                        ? (pathOrUrl) => widget.onOpenImageLightbox!(pathOrUrl)
+                        : null,
+                  ),
                   ContextPanelTab.changes => ChangesTab(
                     changes: changes,
                     workspacePath: state?.workspacePath,
@@ -1079,6 +1143,11 @@ Widget _tabIcon(ContextPanelTab tab, Color color, double size) => switch (tab) {
   ContextPanelTab.review => Icon(PolyglotIcons.diff, size: size, color: color),
   ContextPanelTab.plan => PlanRouteIcon(color: color, size: size),
   ContextPanelTab.graph => ForkBranchGlyph(size: size, color: color),
+  ContextPanelTab.subagents => Icon(
+    Icons.hub_outlined,
+    size: size,
+    color: color,
+  ),
   ContextPanelTab.changes => Icon(
     PolyglotIcons.changes,
     size: size,

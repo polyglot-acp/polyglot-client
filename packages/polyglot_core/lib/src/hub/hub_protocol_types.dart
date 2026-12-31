@@ -975,6 +975,7 @@ final class HubRemoteTranscriptEntry {
     this.contextDelivered = false,
     this.durationMs,
     this.branchId,
+    this.subagentId,
     this.detached = false,
     this.detachedAtEpoch,
     this.summaryOfBranchId,
@@ -1022,6 +1023,7 @@ final class HubRemoteTranscriptEntry {
             ? (json['durationMs']! as num).toInt()
             : null,
         branchId: _asNullableString(json['branchId']),
+        subagentId: _asNullableString(json['subagentId']),
         detached: _asBool(json['detached']),
         detachedAtEpoch: json['detachedAtEpoch'] is num
             ? (json['detachedAtEpoch']! as num).toInt()
@@ -1065,6 +1067,7 @@ final class HubRemoteTranscriptEntry {
   final bool contextDelivered;
   final int? durationMs;
   final String? branchId;
+  final String? subagentId;
   final bool detached;
   final int? detachedAtEpoch;
   final String? summaryOfBranchId;
@@ -1127,6 +1130,7 @@ final class HubRemoteTranscriptEntry {
     contextDelivered: contextDelivered,
     durationMs: durationMs,
     branchId: branchId,
+    subagentId: subagentId,
     detached: detached ?? this.detached,
     detachedAtEpoch: updateDetachedAtEpoch
         ? detachedAtEpoch

@@ -116,6 +116,7 @@ abstract final class HubCatalogMapper {
           id: entry.id,
           timestamp: ts,
           branchId: entry.branchId,
+          subagentId: entry.subagentId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
           text: textState.text,
@@ -148,6 +149,7 @@ abstract final class HubCatalogMapper {
           id: entry.id,
           timestamp: ts,
           branchId: entry.branchId,
+          subagentId: entry.subagentId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
           toolCallId: entry.toolCallId,
@@ -176,6 +178,7 @@ abstract final class HubCatalogMapper {
           id: entry.id,
           timestamp: ts,
           branchId: entry.branchId,
+          subagentId: entry.subagentId,
           detached: entry.detached,
           detachedAtEpoch: entry.detachedAtEpoch,
           text: '',
@@ -347,7 +350,10 @@ abstract final class HubCatalogMapper {
     // metadata map.
     final metadataOnly = Map<String, Object?>.of(snap.toJson())
       ..['entries'] = const <Object?>[]
-      ..['pendingApprovals'] = const <Object?>[];
+      ..['pendingApprovals'] = const <Object?>[]
+      ..['subagents'] = snap.subagents
+          .map((s) => s.toJson())
+          .toList(growable: false);
     final metaApplied = HubSessionMapper.applySnapshot(
       current,
       metadataOnly,
@@ -684,6 +690,7 @@ abstract final class HubCatalogMapper {
               id: cur.id,
               timestamp: cur.timestamp,
               branchId: cur.branchId,
+              subagentId: cur.subagentId,
               detached: cur.detached,
               detachedAtEpoch: cur.detachedAtEpoch,
               toolCallId: cur.toolCallId,
@@ -1293,6 +1300,7 @@ abstract final class HubCatalogMapper {
         id: fresh.id,
         timestamp: fresh.timestamp,
         branchId: fresh.branchId,
+        subagentId: fresh.subagentId,
         detached: fresh.detached,
         detachedAtEpoch: fresh.detachedAtEpoch,
         toolCallId: fresh.toolCallId,
@@ -1395,6 +1403,7 @@ abstract final class HubCatalogMapper {
         id: entry.id,
         timestamp: entry.timestamp,
         branchId: entry.branchId,
+        subagentId: entry.subagentId,
         detached: entry.detached,
         detachedAtEpoch: entry.detachedAtEpoch,
         toolCallId: entry.toolCallId,

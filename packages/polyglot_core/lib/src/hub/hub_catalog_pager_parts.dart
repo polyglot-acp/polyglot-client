@@ -129,6 +129,26 @@ void _expandOversizedDeltaOp({
   }
 
   final kind = _str(op['op']);
+  if (kind == 'subagents_replace') {
+    var records = boundCatalogSubagents(
+      _asMapList(op['subagents'])
+          .map(SubagentRecord.fromJson)
+          .toList(growable: false),
+    );
+    var cand = <String, Object?>{
+      'op': 'subagents_replace',
+      'subagents': records.map((s) => s.toJson()).toList(growable: false),
+    };
+    while (!fitsSingle(cand) && records.isNotEmpty) {
+      records = boundCatalogSubagents(records, maxCount: records.length ~/ 2);
+      cand = <String, Object?>{
+        'op': 'subagents_replace',
+        'subagents': records.map((s) => s.toJson()).toList(growable: false),
+      };
+    }
+    out.add(cand);
+    return;
+  }
   if (kind == 'entry_append' || kind == 'entry_update') {
     final entryMap = _asMap(op['entry']);
     final entry = CatalogEntry.fromJson(entryMap);

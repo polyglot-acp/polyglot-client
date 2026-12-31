@@ -965,6 +965,7 @@ final class RelayMirrorStore {
             .copyWith(
               header: header,
               entries: entries,
+              subagents: snap.subagents,
               configOptions: effectiveConfigOptions,
               pendingApprovals: List<HubRemoteApprovalRequest>.unmodifiable(
                 retainedApprovals,
@@ -1224,6 +1225,7 @@ final class RelayMirrorStore {
     _remoteMirrors[key] = existing.copyWith(
       header: header,
       entries: List<HubRemoteTranscriptEntry>.unmodifiable(updatedSummaries),
+      subagents: applied.state.subagents,
       lastSeq: delta.seq > existing.lastSeq ? delta.seq : existing.lastSeq,
     );
 

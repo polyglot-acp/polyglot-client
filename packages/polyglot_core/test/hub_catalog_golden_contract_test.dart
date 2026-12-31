@@ -60,6 +60,8 @@ void main() {
         'ToolFileChangeSummary',
         'TextByteSlice',
         'DiffTextSlice',
+        'SubagentRecord',
+        'SubagentStatus',
       ]) {
         expect(
           defs.containsKey(requiredDef),
@@ -145,6 +147,7 @@ void main() {
         'session_delta_compaction_and_usage',
         'session_delta_child_completion',
         'session_delta_running_patches',
+        'session_delta_subagents_replace',
       ]) {
         expectRoundTrip(
           deltaCase,

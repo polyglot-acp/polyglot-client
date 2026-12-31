@@ -133,6 +133,7 @@ abstract final class HubSessionMapper {
         id: id,
         timestamp: ts,
         branchId: branchId,
+        subagentId: _nonEmptyString(json['subagentId']),
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
         text: (json['text'] as String?) ?? '',
@@ -148,6 +149,7 @@ abstract final class HubSessionMapper {
         id: id,
         timestamp: ts,
         branchId: branchId,
+        subagentId: _nonEmptyString(json['subagentId']),
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
         toolCallId: (json['toolCallId'] as String?) ?? id,
@@ -171,6 +173,7 @@ abstract final class HubSessionMapper {
         id: id,
         timestamp: ts,
         branchId: branchId,
+        subagentId: _nonEmptyString(json['subagentId']),
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
         text:
@@ -361,6 +364,9 @@ abstract final class HubSessionMapper {
       },
     };
     if (entry.branchId != null) map['branchId'] = entry.branchId;
+    if (entry.subagentId != null && entry.subagentId!.isNotEmpty) {
+      map['subagentId'] = entry.subagentId;
+    }
     if (entry.detached) map['detached'] = true;
     if (entry.detachedAtEpoch != null) {
       map['detachedAtEpoch'] = entry.detachedAtEpoch;
@@ -559,6 +565,9 @@ abstract final class HubSessionMapper {
     final nextBranchHandles = payload['branchHandles'] is List
         ? _parseBranchHandles(payload['branchHandles']! as List)
         : current.branchHandles;
+    final nextSubagents = payload['subagents'] is List
+        ? _parseSubagents(payload['subagents']! as List)
+        : const <SubagentRecord>[];
 
     final next = current.copyWith(
       agentProfileId: agentId,
@@ -601,6 +610,7 @@ abstract final class HubSessionMapper {
       mainlineEpoch: nextMainlineEpoch,
       sideBranches: List<SideBranch>.unmodifiable(nextSideBranches),
       branchHandles: List<BranchHandle>.unmodifiable(nextBranchHandles),
+      subagents: List<SubagentRecord>.unmodifiable(nextSubagents),
       updatedAt: _parseDateTime(header['updatedAt']) ?? current.updatedAt,
     );
 
@@ -621,6 +631,7 @@ abstract final class HubSessionMapper {
         nextMainlineEpoch != current.mainlineEpoch ||
         !_listEqual(nextSideBranches, current.sideBranches) ||
         !_listEqual(nextBranchHandles, current.branchHandles) ||
+        !_listEqual(nextSubagents, current.subagents) ||
         (goal?.objective != current.activeGoal?.objective) ||
         (goal?.status != current.activeGoal?.status);
 
@@ -645,6 +656,7 @@ abstract final class HubSessionMapper {
     if (a.runtimeType != b.runtimeType ||
         a.id != b.id ||
         a.branchId != b.branchId ||
+        a.subagentId != b.subagentId ||
         a.detached != b.detached ||
         a.detachedAtEpoch != b.detachedAtEpoch) {
       return false;
@@ -1118,11 +1130,15 @@ abstract final class HubSessionMapper {
           if (nextStatus == SessionStatus.error && detail != null) {
             errorDetail = detail;
           }
+          final settledSubagents = nextStatus == SessionStatus.error
+              ? _settleRunningSubagents(state.subagents, SubagentStatus.failed)
+              : state.subagents;
           state = state.copyWith(
             status: nextStatus,
             activityState: nextActivity,
             title: nextTitle != null && nextTitle.isNotEmpty ? nextTitle : null,
             lastStopReason: stopReason,
+            subagents: settledSubagents,
             error: nextStatus == SessionStatus.error && detail != null
                 ? AgentError(message: detail)
                 : null,
@@ -1146,6 +1162,9 @@ abstract final class HubSessionMapper {
               excludedToolCallIds: _runningBackgroundToolIds(
                 state.backgroundTasks,
               ),
+              excludedSubagentIds: nextStatus == SessionStatus.idle
+                  ? _runningSubagentIds(state.subagents)
+                  : const <String>{},
             );
             if (!identical(settled, srcEntries)) {
               entries = List<TranscriptEntry>.of(settled);
@@ -1349,6 +1368,14 @@ abstract final class HubSessionMapper {
             );
             persistNow = true;
           }
+        case 'subagents_replace':
+          if (op['subagents'] is List) {
+            final subagents = _parseSubagents(op['subagents']! as List);
+            state = state.copyWith(
+              subagents: List<SubagentRecord>.unmodifiable(subagents),
+            );
+            persistNow = true;
+          }
       }
     }
 
@@ -1439,12 +1466,17 @@ abstract final class HubSessionMapper {
       now,
       toolTerminalStatus: ToolCallStatus.failed,
     );
+    final settledSubagents = _settleRunningSubagents(
+      current.subagents,
+      SubagentStatus.failed,
+    );
     final shouldPauseQueue = current.queuedPrompts.isNotEmpty;
     return HubSessionApplyResult(
       current.copyWith(
         status: SessionStatus.error,
         activityState: AgentActivityState.error,
         entries: finalized,
+        subagents: settledSubagents,
         error: error,
         clearPendingPermission: true,
         clearPendingQuestion: true,
@@ -1522,6 +1554,9 @@ abstract final class HubSessionMapper {
     if (parsed != SessionStatus.idle && parsed != SessionStatus.error) {
       return current;
     }
+    final settledSubagents = parsed == SessionStatus.error
+        ? _settleRunningSubagents(current.subagents, SubagentStatus.failed)
+        : current.subagents;
     final settled = _settleOpenEntries(
       current.entries,
       now ?? DateTime.now(),
@@ -1529,6 +1564,9 @@ abstract final class HubSessionMapper {
           ? ToolCallStatus.failed
           : ToolCallStatus.completed,
       excludedToolCallIds: _runningBackgroundToolIds(current.backgroundTasks),
+      excludedSubagentIds: parsed == SessionStatus.idle
+          ? _runningSubagentIds(settledSubagents)
+          : const <String>{},
     );
     final nextActivity = switch (parsed) {
       SessionStatus.error => AgentActivityState.error,
@@ -1542,6 +1580,7 @@ abstract final class HubSessionMapper {
       _ => current.activityState,
     };
     if (identical(settled, current.entries) &&
+        identical(settledSubagents, current.subagents) &&
         current.status == parsed &&
         current.activityState == nextActivity) {
       return current;
@@ -1550,8 +1589,31 @@ abstract final class HubSessionMapper {
       status: parsed,
       activityState: nextActivity,
       entries: settled,
+      subagents: settledSubagents,
       clearError: parsed == SessionStatus.idle,
     );
+  }
+
+  static Set<String> _runningSubagentIds(List<SubagentRecord> subagents) {
+    if (subagents.isEmpty) return const <String>{};
+    final out = <String>{};
+    for (final s in subagents) {
+      if (s.status.isRunning) out.add(s.id);
+    }
+    return out;
+  }
+
+  static List<SubagentRecord> _settleRunningSubagents(
+    List<SubagentRecord> subagents,
+    SubagentStatus terminalStatus,
+  ) {
+    if (subagents.isEmpty || !subagents.any((s) => s.status.isRunning)) {
+      return subagents;
+    }
+    return List<SubagentRecord>.unmodifiable(<SubagentRecord>[
+      for (final s in subagents)
+        s.status.isRunning ? s.copyWith(status: terminalStatus) : s,
+    ]);
   }
 
   static Set<String> _runningBackgroundToolIds(List<BackgroundTaskItem> tasks) {
@@ -1579,6 +1641,7 @@ abstract final class HubSessionMapper {
     DateTime now, {
     required ToolCallStatus toolTerminalStatus,
     Set<String> excludedToolCallIds = const <String>{},
+    Set<String> excludedSubagentIds = const <String>{},
   }) {
     var changed = false;
     final out = <TranscriptEntry>[];
@@ -1587,6 +1650,12 @@ abstract final class HubSessionMapper {
       // updates and must never be forcibly settled when `main` transitions to
       // `idle` or `error` (ADR 0007).
       if (entry.branchId != null) {
+        out.add(entry);
+        continue;
+      }
+      // Still-running explicit ACP subagents may outlive the parent turn.
+      if (entry.subagentId != null &&
+          excludedSubagentIds.contains(entry.subagentId)) {
         out.add(entry);
         continue;
       }
@@ -1948,6 +2017,29 @@ abstract final class HubSessionMapper {
       projectName: am['projectName'] as String?,
       workspacePath: am['workspacePath'] as String?,
     );
+  }
+
+  static List<SubagentRecord> _parseSubagents(List<Object?> raw) {
+    final out = <SubagentRecord>[];
+    for (final item in raw.whereType<Map<Object?, Object?>>()) {
+      final m = _toStringMap(item);
+      final id = (m['id'] as String?)?.trim() ?? '';
+      if (id.isEmpty) continue;
+      out.add(
+        SubagentRecord(
+          id: id,
+          title: _nonEmptyString(m['title']),
+          description: _nonEmptyString(m['description']),
+          status: SubagentStatus.fromWire(m['status'] as String?),
+          parentToolCallId: _nonEmptyString(m['parentToolCallId']),
+          cwd: _nonEmptyString(m['cwd']),
+          startedAt: _nonEmptyString(m['startedAt']),
+          completedAt: _nonEmptyString(m['completedAt']),
+          entryCount: (_asInt(m['entryCount']) ?? 0).clamp(0, 1 << 30),
+        ),
+      );
+    }
+    return out;
   }
 
   static List<BackgroundTaskItem> _parseBackgroundTasks(List<Object?> raw) {
