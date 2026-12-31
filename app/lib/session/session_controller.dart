@@ -477,14 +477,14 @@ final class SessionController extends ChangeNotifier {
   /// SQLite history and `providerSessions` for Tier-1 `session/resume` (`ADR 0015`).
   Future<bool> disconnectIdleForMemory({bool unloadColdEntries = false}) async {
     if (!isEligibleForIdleReap) return false;
-    await _rustBridge.disconnectForIdle();
-    if (_disposed) return false;
+    final disconnectFuture = _rustBridge.disconnectForIdle();
     if (unloadColdEntries && isEligibleForColdUnload) {
       unloadColdEntriesForMemory();
     } else {
       _setRawState(_state.copyWith(isColdRestored: true));
       _notifyStateChanged();
     }
+    await disconnectFuture;
     return true;
   }
 

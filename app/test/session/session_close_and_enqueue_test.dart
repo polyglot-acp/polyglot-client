@@ -5,7 +5,9 @@ import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/services/acpd_engine_bridge.dart';
 import 'package:polyglot/session/agent_state_event.dart';
+import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/transcript_models.dart';
 
 import '../helpers/test_fakes.dart';
 
@@ -62,15 +64,18 @@ final class _TeardownRpcHarness {
   late final AgentStateEventBus eventBus;
   SessionManager? _manager;
 
-  SessionManager createManager() {
+  SessionManager createManager({PolyglotDatabase? database}) {
     final mgr = SessionManager(
       processRunner: const NoopProcessRunner(),
       eventBus: eventBus,
+      database: database,
       acpdEngineBridge: bridge,
     );
     _manager = mgr;
     return mgr;
   }
+
+  void emitEvent(Map<String, Object?> envelope) => _events.add(envelope);
 
   SessionController createController(String id, {bool attachEngine = true}) {
     return SessionController(
@@ -327,6 +332,154 @@ void main() {
 
         h.emitAck(promptAcks[2]);
         await Future<void>.delayed(Duration.zero);
+      },
+    );
+  });
+
+  group('SessionController.disconnectIdleForMemory pending-ack window', () {
+    test(
+      'selectSession during pending disconnect ack preserves reloaded entries after ack arrives',
+      () async {
+        final db = PolyglotDatabase.inMemory();
+        addTearDown(db.close);
+        final h = _TeardownRpcHarness(
+          autoAckTypes: const <String>{
+            'providers.upsert',
+            'session.create',
+            'session.hydrate',
+          },
+        );
+        final now = DateTime.utc(2026, 12, 31, 3);
+        db.saveSession(
+          SessionSnapshot(
+            id: 'sess-bg-reap',
+            agentProfileId: AgentPresets.agy().id,
+            workspacePath: '/workspace/demo',
+            entries: <TranscriptEntry>[
+              UserPromptEntry(id: 'u-1', timestamp: now, text: 'hello'),
+              AssistantMessageEntry(
+                id: 'a-1',
+                timestamp: now.add(const Duration(seconds: 1)),
+                text: 'world',
+                isStreaming: false,
+                agentId: 'agy',
+              ),
+            ],
+            entriesLoaded: true,
+            persistedEntryCount: 2,
+          ),
+        );
+        final mgr = h.createManager(database: db);
+        mgr.restoreFromDatabase();
+        final bg = mgr.sessions.single;
+        final active = mgr.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: '/workspace/demo',
+        );
+        bg.ensureEntriesLoaded();
+        await bg.connect();
+        mgr.selectSession(active.state.id);
+        expect(bg.state.entries, hasLength(2));
+        expect(bg.isEligibleForIdleReap, isTrue);
+
+        // Hold back session.disconnect ack while user opens the background tab.
+        final disconnectWaiter = h.nextEnvelope('session.disconnect');
+        final reapFuture = bg.disconnectIdleForMemory(unloadColdEntries: true);
+        final disconnectEnv = await disconnectWaiter;
+
+        mgr.selectSession(bg.state.id);
+        expect(mgr.activeSessionId, bg.state.id);
+        expect(bg.state.entriesLoaded, isTrue);
+        expect(bg.state.entries, hasLength(2));
+
+        // Release ack: active session's entries must NOT be wiped to empty.
+        h.emitAck(disconnectEnv.id, 'session_disconnected');
+        expect(
+          await reapFuture.timeout(const Duration(seconds: 5)),
+          isTrue,
+        );
+        expect(bg.state.entriesLoaded, isTrue);
+        expect(bg.state.entries, hasLength(2));
+      },
+    );
+
+    test(
+      'sendPrompt during pending disconnect ack keeps session warm instead of overwriting isColdRestored',
+      () async {
+        late final _TeardownRpcHarness h;
+        final disconnectSent = Completer<String>();
+        h = _TeardownRpcHarness(
+          onEnvelope: (env) {
+            final type = env['type'] as String? ?? '';
+            final id = env['id'] as String? ?? '';
+            final payload =
+                (env['payload'] as Map?)?.cast<String, Object?>() ??
+                const <String, Object?>{};
+            if (type == 'providers.upsert' ||
+                type == 'session.create' ||
+                type == 'session.hydrate') {
+              scheduleMicrotask(() => h.emitAck(id));
+              return true;
+            }
+            if (type == 'session.disconnect') {
+              if (!disconnectSent.isCompleted) disconnectSent.complete(id);
+              return true;
+            }
+            if (type == 'prompt.send') {
+              final sid = payload['sessionId'] as String? ?? '';
+              scheduleMicrotask(() {
+                h.emitEvent(<String, Object?>{
+                  'version': kHubProtocolVersion,
+                  'id': generateHubMessageId(),
+                  'type': HubMessageType.sessionDelta,
+                  'payload': <String, Object?>{
+                    'sessionId': sid,
+                    'seq': 1,
+                    'ops': <Map<String, Object?>>[
+                      <String, Object?>{
+                        'op': 'status_update',
+                        'status': 'running',
+                        'activityState': 'thinking',
+                      },
+                    ],
+                  },
+                });
+                h.emitAck(id);
+              });
+              return true;
+            }
+            return true;
+          },
+        );
+        final controller = h.createController('sess-idle-send');
+        await controller.connect();
+        expect(controller.state.isColdRestored, isFalse);
+
+        // Hold back session.disconnect ack while user sends a prompt on the tab.
+        final reapFuture = controller.disconnectIdleForMemory(
+          unloadColdEntries: false,
+        );
+        final disconnectId = await disconnectSent.future.timeout(
+          const Duration(seconds: 5),
+        );
+
+        await controller
+            .sendPrompt('resume now')
+            .timeout(const Duration(seconds: 5));
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.isConnectedLocally, isTrue);
+        expect(controller.state.status, SessionStatus.running);
+        expect(controller.state.isColdRestored, isFalse);
+
+        // Release ack: running session must NOT be marked isColdRestored=true.
+        h.emitAck(disconnectId, 'session_disconnected');
+        expect(
+          await reapFuture.timeout(const Duration(seconds: 5)),
+          isTrue,
+        );
+        expect(controller.isConnectedLocally, isTrue);
+        expect(controller.state.status, SessionStatus.running);
+        expect(controller.state.isColdRestored, isFalse);
       },
     );
   });
