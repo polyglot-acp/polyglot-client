@@ -77,6 +77,7 @@ final class _WireParityRegistry {
     HubMessageType.promptSend,
     HubMessageType.promptCancel,
     HubMessageType.promptQueueControl,
+    HubMessageType.sessionBackgroundTaskCancel,
     HubMessageType.approvalRequested,
     HubMessageType.approvalDecide,
     HubMessageType.approvalResolved,
@@ -934,6 +935,25 @@ final class FakeAcpdEngineBridge {
               },
             ]);
           }
+        }
+      case HubMessageType.sessionBackgroundTaskCancel:
+        final sid = (payload['sessionId'] as String?)?.trim() ?? '';
+        final taskId = (payload['taskId'] as String?)?.trim() ?? '';
+        final sess = sessions[sid];
+        if (sid.isEmpty || taskId.isEmpty) {
+          emitError(
+            corrId,
+            'invalid_payload',
+            'session.background_task.cancel requires sessionId and taskId.',
+          );
+        } else if (sess == null) {
+          emitError(corrId, 'session_not_found', 'Session not found: $sid');
+        } else {
+          emitAck(corrId, <String, Object?>{
+            'detail': 'background_task_cancelled',
+            'sessionId': sid,
+            'taskId': taskId,
+          });
         }
       case 'prompt.queue.control':
         final sid = payload['sessionId'] as String? ?? '';

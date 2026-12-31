@@ -254,6 +254,28 @@ extension HubClientTransportRpc on HubClientTransport {
     );
   }
 
+  /// Sends a `session.background_task.cancel` RPC to cancel a single detached
+  /// background task on [nodeId] without disturbing the active foreground turn.
+  Future<void> cancelRemoteBackgroundTask({
+    required String nodeId,
+    required String sessionId,
+    required String taskId,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBackgroundTaskCancel,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'taskId': taskId,
+      },
+    );
+    await sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out cancelling remote background task.',
+    );
+  }
+
   /// Submits a single-winner decision for a remote pending approval.
   void decideRemoteApproval({
     required String approvalId,

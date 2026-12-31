@@ -1904,5 +1904,49 @@ void main() {
         (nodeId: 'node-desktop-1', sessionId: ''),
       ]);
     });
+
+    test('cancelRemoteBackgroundTask sends correlated session.background_task.cancel RPC', () async {
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-bg-cancel',
+      );
+      HubEnvelope? captured;
+      hub.onEnvelope = (socket, env) {
+        if (env.type == HubMessageType.sessionBackgroundTaskCancel) {
+          captured = env;
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: HubMessageType.ack,
+              correlationId: env.id,
+              nodeId: env.nodeId,
+              payload: const <String, Object?>{
+                'ok': true,
+                'detail': 'background_task_cancelled',
+              },
+            ),
+          );
+        }
+      };
+
+      final transport = HubClientTransport(configProvider: () => config);
+      addTearDown(transport.dispose);
+
+      await transport.connect();
+      await transport.cancelRemoteBackgroundTask(
+        nodeId: 'node-desktop-1',
+        sessionId: 'sess-1',
+        taskId: 'bg-task-42',
+      );
+
+      expect(captured, isNotNull);
+      expect(captured!.type, HubMessageType.sessionBackgroundTaskCancel);
+      expect(captured!.nodeId, 'node-desktop-1');
+      expect(captured!.payload, <String, Object?>{
+        'nodeId': 'node-desktop-1',
+        'sessionId': 'sess-1',
+        'taskId': 'bg-task-42',
+      });
+    });
   });
 }

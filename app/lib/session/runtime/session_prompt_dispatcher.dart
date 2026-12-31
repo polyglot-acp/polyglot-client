@@ -1090,6 +1090,36 @@ final class SessionPromptDispatcher {
     }
   }
 
+  final Set<String> _cancellingBackgroundTaskIds = <String>{};
+
+  /// Cancels a single detached background task via `session.background_task.cancel`
+  /// without disturbing the active foreground turn (`TD-002b`).
+  Future<void> cancelBackgroundTask(String taskId) async {
+    final trimmed = taskId.trim();
+    if (_host.isDisposed || trimmed.isEmpty) return;
+    if (!_cancellingBackgroundTaskIds.add(trimmed)) return;
+    try {
+      final remote = _host.remoteDelegate;
+      if (remote != null) {
+        await remote.onCancelBackgroundTask?.call(trimmed);
+        return;
+      }
+      if (!_host.isRustEngineBacked) return;
+      if (!_host.isRustSessionRegistered) {
+        await _host.ensureRustEngineHydrated();
+        if (_host.isDisposed) return;
+      }
+      await _host.acpdEngine!.cancelBackgroundTask(
+        sessionId: _host.state.id,
+        taskId: trimmed,
+      );
+    } catch (err) {
+      debugPrint('session.background_task.cancel ($trimmed) failed: $err');
+    } finally {
+      _cancellingBackgroundTaskIds.remove(trimmed);
+    }
+  }
+
   /// Triggers unified session compaction (`session.compact` on Rust `acpd-core`
   /// or Hub Relay for remote mirrored sessions) (`ADR 0004`, `ADR 0009 v2`).
   Future<void> compactSession({String? instructions}) async {

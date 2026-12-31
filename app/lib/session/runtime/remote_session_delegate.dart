@@ -30,6 +30,7 @@ final class RemoteSessionDelegate {
     required this.remoteSessionId,
     required this.onSendPrompt,
     required this.onCancelTurn,
+    this.onCancelBackgroundTask,
     required this.onRespondToPermission,
     this.onRespondToQuestion,
     required this.onSetConfigOption,
@@ -74,6 +75,7 @@ final class RemoteSessionDelegate {
   })
   onSendPrompt;
   final VoidCallback onCancelTurn;
+  final Future<void> Function(String taskId)? onCancelBackgroundTask;
   final void Function(PermissionOutcome outcome) onRespondToPermission;
   final void Function(HubApprovalOutcome outcome)? onRespondToQuestion;
   final Future<bool> Function({
