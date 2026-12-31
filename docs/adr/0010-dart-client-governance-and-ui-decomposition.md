@@ -1,6 +1,7 @@
 # ADR 0010: Dart Client Architecture Governance, Automated Layer Guardrails, and UI Decomposition
 
 - **Status:** Accepted
+- **Supersession Note (2026-12-31):** The mechanical per-file LOC ratchet (`<= 1,500` LOC / `_legacyMonolithLineCeilings`) has been superseded by org-wide `polyglot_guard` structural gates (`polyglot-acp/.github` `reusable-guard.yml`: no new cross-file import cycles, no new handwritten Dart `part`/`part of`, and non-blocking structural advisories).
 - **Date:** 2026-12-20
 - **Repositories:** `polyglot` (`app/`, `packages/acp/`)
 - **Related:** [ADR 0003](./0003-layering-and-state.md), [ADR 0004](./0004-testing-policy.md), [ADR 0006](./0006-flutter-thin-ui-and-pluggable-rust-cores.md), [docs/architecture.md](../architecture.md), `polyglot-acpd` ADR 0003 & `AGENTS.md`
