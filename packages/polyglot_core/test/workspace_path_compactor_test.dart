@@ -158,6 +158,16 @@ void main() {
       expect(hit.displayText, equals('lib/app.dart'));
     });
 
+    test('does not falsely match unregistered sibling directory sharing a string prefix', () {
+      final sibling = WorkspacePathCompactor.compactFilePath(
+        r'C:\Users\alice\code\acme-app-unregistered\lib\main.dart',
+        sessionWorkspacePath: sessionWs,
+        catalog: catalog,
+      );
+      expect(sibling.scopeLabel, isNull);
+      expect(sibling.displayText, equals('~/code/acme-app-unregistered/lib/main.dart'));
+    });
+
     test('compresses home directory to ~/ and shortens RFC 4122 UUID path segments', () {
       final hit = WorkspacePathCompactor.compactFilePath(
         '/C:/Users/alice/.config/tool/brain/abd9b1df-0ad2-439f-9cd4-634411d39638/notes.md',
@@ -267,6 +277,53 @@ void main() {
         catalog: catalog,
       );
       expect(standalone, isNull);
+    });
+
+    test('resolves nested worktree in Set-Location and preserves first main branch label on dedupe', () {
+      final nestedCatalog = WorkspacePathCatalog(
+        roots: const <WorkspacePathRoot>[
+          WorkspacePathRoot(
+            path: '/workspace/monorepo',
+            projectId: 'p1',
+            projectName: 'monorepo',
+            workspaceLabel: 'feat/main-branch',
+            isMainCheckout: true,
+          ),
+          // Duplicate fallback main entry must not clobber cached branch label.
+          WorkspacePathRoot(
+            path: '/workspace/monorepo/',
+            projectId: 'p1',
+            projectName: 'monorepo',
+            workspaceLabel: 'monorepo',
+            isMainCheckout: true,
+          ),
+          WorkspacePathRoot(
+            path: '/workspace/monorepo/.worktrees/wt-1',
+            projectId: 'p1',
+            projectName: 'monorepo',
+            workspaceLabel: 'wt-1',
+            isMainCheckout: false,
+          ),
+        ],
+      );
+
+      final nestedCmd = WorkspacePathCompactor.compactShellCommand(
+        'cd "/workspace/monorepo/.worktrees/wt-1" && dart test',
+        sessionWorkspacePath: '/workspace/monorepo',
+        catalog: nestedCatalog,
+      );
+      expect(nestedCmd, isNotNull);
+      expect(nestedCmd!.scopeLabel, equals('wt-1'));
+      expect(nestedCmd.isWorktreeScope, isTrue);
+
+      final backToMain = WorkspacePathCompactor.compactFilePath(
+        '/workspace/monorepo/README.md',
+        sessionWorkspacePath: '/workspace/monorepo/.worktrees/wt-1',
+        catalog: nestedCatalog,
+      );
+      expect(nestedCatalog.roots.length, equals(2));
+      expect(backToMain.scopeLabel, equals('feat/main-branch'));
+      expect(backToMain.displayText, equals('README.md'));
     });
   });
 }

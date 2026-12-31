@@ -62,23 +62,33 @@ final class _NormalizedWorkspaceRoot {
 /// Read-only snapshot of known logical projects, Git worktrees, and optional
 /// user home directory passed into transcript presentation widgets (PLG-37).
 ///
-/// Pre-normalizes and sorts roots by descending path length so longest-prefix
-/// matching during rendering is deterministic and zero-I/O.
+/// Serves as the single deduplication and normalization point for roots, sorted
+/// by descending path length so longest-prefix matching is deterministic and
+/// zero-I/O during UI rendering.
 @immutable
 final class WorkspacePathCatalog {
-  WorkspacePathCatalog({
+  factory WorkspacePathCatalog({
     List<WorkspacePathRoot> roots = const <WorkspacePathRoot>[],
     String? homeDirectory,
-  }) : roots = List<WorkspacePathRoot>.unmodifiable(roots),
-       homeDirectory = _cleanOptionalPath(homeDirectory),
-       _sortedRoots = _buildSortedRoots(roots),
-       _normalizedHome = _cleanOptionalPath(homeDirectory);
+  }) {
+    final sorted = _buildSortedRoots(roots);
+    return WorkspacePathCatalog._(
+      sorted,
+      roots: List<WorkspacePathRoot>.unmodifiable(sorted.map((e) => e.root)),
+      homeDirectory: _cleanOptionalPath(homeDirectory),
+    );
+  }
+
+  const WorkspacePathCatalog._(
+    this._sortedRoots, {
+    required this.roots,
+    required this.homeDirectory,
+  });
 
   const WorkspacePathCatalog._empty()
     : roots = const <WorkspacePathRoot>[],
       homeDirectory = null,
-      _sortedRoots = const <_NormalizedWorkspaceRoot>[],
-      _normalizedHome = null;
+      _sortedRoots = const <_NormalizedWorkspaceRoot>[];
 
   /// Empty catalog (still supports session-relative stripping, `/C:/` cleanup,
   /// and `Set-Location` / `cd` prefix stripping).
@@ -87,13 +97,12 @@ final class WorkspacePathCatalog {
   /// Registered project checkouts, worktrees, and linked folders.
   final List<WorkspacePathRoot> roots;
 
-  /// Optional normalized user home directory compressed to `~/`.
+  /// Normalized user home directory compressed to `~/`, or `null` when absent.
   final String? homeDirectory;
 
   final List<_NormalizedWorkspaceRoot> _sortedRoots;
-  final String? _normalizedHome;
 
-  bool get isEmpty => _sortedRoots.isEmpty && _normalizedHome == null;
+  bool get isEmpty => _sortedRoots.isEmpty && homeDirectory == null;
 
   static String? _cleanOptionalPath(String? raw) {
     if (raw == null || raw.trim().isEmpty) return null;
@@ -111,7 +120,8 @@ final class WorkspacePathCatalog {
       if (norm.isEmpty) continue;
       final key = WorkspacePathCompactor.canonicalCompareKey(norm);
       final existing = deduped[key];
-      if (existing == null || (!existing.root.isMainCheckout && root.isMainCheckout)) {
+      if (existing == null ||
+          (!existing.root.isMainCheckout && root.isMainCheckout)) {
         deduped[key] = _NormalizedWorkspaceRoot(
           root: root,
           normalizedPath: norm,
@@ -119,7 +129,9 @@ final class WorkspacePathCatalog {
       }
     }
     final list = deduped.values.toList(growable: false)
-      ..sort((a, b) => b.normalizedPath.length.compareTo(a.normalizedPath.length));
+      ..sort(
+        (a, b) => b.normalizedPath.length.compareTo(a.normalizedPath.length),
+      );
     return List<_NormalizedWorkspaceRoot>.unmodifiable(list);
   }
 }
@@ -186,6 +198,13 @@ final class CompactedToolTarget {
   );
 }
 
+typedef _MatchedRoot = ({
+  String? scopeLabel,
+  String relativePath,
+  bool isWorktreeScope,
+  bool matchedHome,
+});
+
 /// Pure-Dart path and shell-command directory compactor driven by Polyglot's
 /// logical Project + Git worktree catalog (PLG-37).
 abstract final class WorkspacePathCompactor {
@@ -196,7 +215,7 @@ abstract final class WorkspacePathCompactor {
     r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
   );
   static final RegExp _fileTitleVerbRe = RegExp(
-    r'^(?:file|read|edit|write|delete|view)\s+',
+    r'^(?:file|read)\s+',
     caseSensitive: false,
   );
   static final RegExp _trailingLineSuffixRe = RegExp(r':(\d+(?:-\d+)?)$');
@@ -205,7 +224,7 @@ abstract final class WorkspacePathCompactor {
     caseSensitive: false,
   );
   static final RegExp _shellCdPrefixRe = RegExp(
-    r'^\s*(?:set-location|sl|chdir|cd)\s+(?:(?:-literalpath|-path|/d)\s+)?(?:"([^"]+)"|'
+    r'^\s*(?:set-location|cd)\s+(?:(?:-path|/d)\s+)?(?:"([^"]+)"|'
     r"'([^']+)'"
     r'|([^\s;&|]+))\s*(?:&&|;|\r?\n)\s*(.+)$',
     caseSensitive: false,
@@ -214,11 +233,6 @@ abstract final class WorkspacePathCompactor {
 
   /// Normalizes a raw file/workspace path across Windows and POSIX without
   /// touching the filesystem or `dart:io`.
-  ///
-  /// Strips `file://` URIs, Windows leading `/C:/` drive slashes, converts
-  /// backslashes to forward slashes, collapses duplicate separators (preserving
-  /// UNC `//host/share`), and trims trailing slashes except on roots (`/` and
-  /// `C:/`).
   static String normalizePath(String raw) {
     var cleaned = raw.trim();
     if (cleaned.isEmpty) return '';
@@ -233,10 +247,8 @@ abstract final class WorkspacePathCompactor {
 
     cleaned = cleaned.replaceAll('\\', '/');
 
-    final isUnc = cleaned.startsWith('//');
-    if (isUnc) {
-      final rest = cleaned.substring(2).replaceAll(_multiSlashRe, '/');
-      cleaned = '//$rest';
+    if (cleaned.startsWith('//')) {
+      cleaned = '//${cleaned.substring(2).replaceAll(_multiSlashRe, '/')}';
     } else {
       cleaned = cleaned.replaceAll(_multiSlashRe, '/');
     }
@@ -251,12 +263,10 @@ abstract final class WorkspacePathCompactor {
 
   /// Canonical comparison key (lowercased for Windows drive/UNC paths so
   /// remote viewers on macOS/iOS still match Windows host paths accurately).
-  static String canonicalCompareKey(String normalizedPath) {
-    if (_isCaseInsensitivePath(normalizedPath)) {
-      return normalizedPath.toLowerCase();
-    }
-    return normalizedPath;
-  }
+  static String canonicalCompareKey(String normalizedPath) =>
+      _isCaseInsensitivePath(normalizedPath)
+          ? normalizedPath.toLowerCase()
+          : normalizedPath;
 
   /// Compacts a file path against [sessionWorkspacePath] and [catalog].
   static CompactedToolTarget compactFilePath(
@@ -274,72 +284,27 @@ abstract final class WorkspacePathCompactor {
         ? ':$lineSuffix'
         : '';
     final fullText = '$normPath$suffix';
+    final match = _matchRoot(
+      normPath,
+      sessionWorkspacePath: sessionWorkspacePath,
+      catalog: catalog,
+    );
 
-    final normSessionWs = normalizePath(sessionWorkspacePath);
-    final sessionRootMatch = _findContainingRoot(normSessionWs, catalog);
-    final sessionProjectId = sessionRootMatch?.root.projectId;
-
-    final pathRootMatch = _findContainingRoot(normPath, catalog);
-    final sessionRel = normSessionWs.isNotEmpty
-        ? _relativeToRoot(normPath, normSessionWs)
-        : null;
-
-    // Prefer the most specific matching root. If a nested catalog root is
-    // strictly deeper than sessionWorkspacePath, prefer that deeper root;
-    // otherwise stay relative to sessionWorkspacePath with no extra badge.
-    final preferCatalogRoot =
-        pathRootMatch != null &&
-        (sessionRel == null ||
-            pathRootMatch.normalizedPath.length > normSessionWs.length);
-
-    if (preferCatalogRoot) {
-      final rel = _relativeToRoot(normPath, pathRootMatch.normalizedPath) ?? '';
-      final isSameAsSession =
-          normSessionWs.isNotEmpty &&
-          _pathsEqual(pathRootMatch.normalizedPath, normSessionWs);
-      final compactRel = rel.isEmpty ? '.' : _compactUuidSegments(rel);
-      if (isSameAsSession) {
-        return CompactedToolTarget(
-          displayText: '$compactRel$suffix',
-          fullText: fullText,
-          isPath: true,
-        );
-      }
-      final scope = _formatScopeLabel(
-        pathRootMatch.root,
-        sessionProjectId: sessionProjectId,
-      );
+    if (match != null) {
+      final compactRel = match.matchedHome
+          ? (match.relativePath.isEmpty
+                ? '~'
+                : '~/${_compactUuidSegments(match.relativePath)}')
+          : (match.relativePath.isEmpty
+                ? '.'
+                : _compactUuidSegments(match.relativePath));
       return CompactedToolTarget(
-        scopeLabel: scope,
+        scopeLabel: match.scopeLabel,
         displayText: '$compactRel$suffix',
         fullText: fullText,
         isPath: true,
-        isWorktreeScope: !pathRootMatch.root.isMainCheckout,
+        isWorktreeScope: match.isWorktreeScope,
       );
-    }
-
-    if (sessionRel != null) {
-      final compactRel =
-          sessionRel.isEmpty ? '.' : _compactUuidSegments(sessionRel);
-      return CompactedToolTarget(
-        displayText: '$compactRel$suffix',
-        fullText: fullText,
-        isPath: true,
-      );
-    }
-
-    final home = catalog._normalizedHome;
-    if (home != null) {
-      final homeRel = _relativeToRoot(normPath, home);
-      if (homeRel != null) {
-        final compactRel =
-            homeRel.isEmpty ? '~' : '~/${_compactUuidSegments(homeRel)}';
-        return CompactedToolTarget(
-          displayText: '$compactRel$suffix',
-          fullText: fullText,
-          isPath: true,
-        );
-      }
     }
 
     return CompactedToolTarget(
@@ -349,8 +314,8 @@ abstract final class WorkspacePathCompactor {
     );
   }
 
-  /// Extracts a file path (plus optional `:line` / `:start-end` suffix) from a
-  /// tool call header title such as `File /C:/.../README.md` or
+  /// Extracts an absolute/home/file-URI path (plus optional `:line` /
+  /// `:start-end` suffix) from a tool title such as `File /C:/.../README.md` or
   /// `Read /workspace/lib/main.dart:42`.
   static ({String path, String? lineSuffix})? extractFileTitlePath(
     String rawTitle,
@@ -358,17 +323,8 @@ abstract final class WorkspacePathCompactor {
     final trimmed = rawTitle.trim();
     if (trimmed.isEmpty || trimmed.contains('\n')) return null;
 
-    final withoutVerb = trimmed.replaceFirst(_fileTitleVerbRe, '').trim();
-    if (withoutVerb.isEmpty) return null;
-
-    // Strip optional matching quotes around the path token.
-    var candidate = withoutVerb;
-    if ((candidate.startsWith('"') && candidate.endsWith('"')) ||
-        (candidate.startsWith("'") && candidate.endsWith("'"))) {
-      if (candidate.length >= 2) {
-        candidate = candidate.substring(1, candidate.length - 1).trim();
-      }
-    }
+    var candidate = trimmed.replaceFirst(_fileTitleVerbRe, '').trim();
+    if (candidate.isEmpty) return null;
 
     String? lineSuffix;
     final lineMatch = _trailingLineSuffixRe.firstMatch(candidate);
@@ -377,19 +333,8 @@ abstract final class WorkspacePathCompactor {
       candidate = candidate.substring(0, lineMatch.start);
     }
 
-    if (_absolutePathStartRe.hasMatch(candidate)) {
-      return (path: candidate, lineSuffix: lineSuffix);
-    }
-
-    // Also allow verb-prefixed relative paths (e.g. `File app/lib/main.dart`)
-    // when the remainder is a clean single path token containing a separator.
-    if (withoutVerb != trimmed &&
-        !candidate.contains(' ') &&
-        (candidate.contains('/') || candidate.contains('\\'))) {
-      return (path: candidate, lineSuffix: lineSuffix);
-    }
-
-    return null;
+    if (!_absolutePathStartRe.hasMatch(candidate)) return null;
+    return (path: candidate, lineSuffix: lineSuffix);
   }
 
   /// Strips a leading directory-change statement (`Set-Location "<dir>"; <cmd>`
@@ -440,59 +385,92 @@ abstract final class WorkspacePathCompactor {
       return (scopeLabel: null, isWorktreeScope: false);
     }
 
-    final normSessionWs = normalizePath(sessionWorkspacePath);
-    if (normSessionWs.isNotEmpty && _pathsEqual(normDir, normSessionWs)) {
-      return (scopeLabel: null, isWorktreeScope: false);
+    final match = _matchRoot(
+      normDir,
+      sessionWorkspacePath: sessionWorkspacePath,
+      catalog: catalog,
+    );
+    if (match == null) {
+      return (scopeLabel: _tailSegment(normDir), isWorktreeScope: false);
     }
-
-    final sessionRootMatch = _findContainingRoot(normSessionWs, catalog);
-    final sessionProjectId = sessionRootMatch?.root.projectId;
-    final dirRootMatch = _findContainingRoot(normDir, catalog);
-
-    if (dirRootMatch != null) {
-      final rel = _relativeToRoot(normDir, dirRootMatch.normalizedPath) ?? '';
-      final isSameAsSession =
-          normSessionWs.isNotEmpty &&
-          _pathsEqual(dirRootMatch.normalizedPath, normSessionWs);
-      if (isSameAsSession) {
-        return (
-          scopeLabel: rel.isEmpty ? null : rel,
-          isWorktreeScope: false,
-        );
-      }
-      final baseScope = _formatScopeLabel(
-        dirRootMatch.root,
-        sessionProjectId: sessionProjectId,
-      );
-      final label = rel.isEmpty ? baseScope : '$baseScope/$rel';
+    if (match.matchedHome) {
       return (
-        scopeLabel: label,
-        isWorktreeScope: !dirRootMatch.root.isMainCheckout,
+        scopeLabel: match.relativePath.isEmpty
+            ? '~'
+            : '~/${_tailSegment(match.relativePath)}',
+        isWorktreeScope: false,
+      );
+    }
+    if (match.scopeLabel == null) {
+      return (
+        scopeLabel: match.relativePath.isEmpty ? null : match.relativePath,
+        isWorktreeScope: false,
+      );
+    }
+    final label = match.relativePath.isEmpty
+        ? match.scopeLabel!
+        : '${match.scopeLabel!}/${match.relativePath}';
+    return (scopeLabel: label, isWorktreeScope: match.isWorktreeScope);
+  }
+
+  static _MatchedRoot? _matchRoot(
+    String normPath, {
+    required String sessionWorkspacePath,
+    required WorkspacePathCatalog catalog,
+  }) {
+    final normSessionWs = normalizePath(sessionWorkspacePath);
+    final sessionProjectId = _findContainingRoot(
+      normSessionWs,
+      catalog,
+    )?.root.projectId;
+    final pathRootMatch = _findContainingRoot(normPath, catalog);
+    final sessionRel = normSessionWs.isNotEmpty
+        ? _relativeToRoot(normPath, normSessionWs)
+        : null;
+
+    // Prefer a nested catalog root only when it is strictly deeper than
+    // sessionWorkspacePath; otherwise stay relative to sessionWorkspacePath.
+    final preferCatalogRoot =
+        pathRootMatch != null &&
+        (sessionRel == null ||
+            pathRootMatch.normalizedPath.length > normSessionWs.length);
+
+    if (preferCatalogRoot) {
+      final rel = _relativeToRoot(normPath, pathRootMatch.normalizedPath) ?? '';
+      return (
+        scopeLabel: _formatScopeLabel(
+          pathRootMatch.root,
+          sessionProjectId: sessionProjectId,
+        ),
+        relativePath: rel,
+        isWorktreeScope: !pathRootMatch.root.isMainCheckout,
+        matchedHome: false,
       );
     }
 
-    if (normSessionWs.isNotEmpty) {
-      final sessionRel = _relativeToRoot(normDir, normSessionWs);
-      if (sessionRel != null) {
-        return (
-          scopeLabel: sessionRel.isEmpty ? null : sessionRel,
-          isWorktreeScope: false,
-        );
-      }
+    if (sessionRel != null) {
+      return (
+        scopeLabel: null,
+        relativePath: sessionRel,
+        isWorktreeScope: false,
+        matchedHome: false,
+      );
     }
 
-    final home = catalog._normalizedHome;
+    final home = catalog.homeDirectory;
     if (home != null) {
-      final homeRel = _relativeToRoot(normDir, home);
+      final homeRel = _relativeToRoot(normPath, home);
       if (homeRel != null) {
         return (
-          scopeLabel: homeRel.isEmpty ? '~' : '~/${_tailSegment(homeRel)}',
+          scopeLabel: null,
+          relativePath: homeRel,
           isWorktreeScope: false,
+          matchedHome: true,
         );
       }
     }
 
-    return (scopeLabel: _tailSegment(normDir), isWorktreeScope: false);
+    return null;
   }
 
   static String _formatScopeLabel(
@@ -529,13 +507,6 @@ abstract final class WorkspacePathCompactor {
   static bool _isCaseInsensitivePath(String normPath) =>
       _windowsDriveRe.hasMatch(normPath) || normPath.startsWith('//');
 
-  static bool _pathsEqual(String a, String b) {
-    if (_isCaseInsensitivePath(a) || _isCaseInsensitivePath(b)) {
-      return a.toLowerCase() == b.toLowerCase();
-    }
-    return a == b;
-  }
-
   static String? _relativeToRoot(String normPath, String normRoot) {
     if (normRoot.isEmpty) return null;
     final ignoreCase =
@@ -544,10 +515,9 @@ abstract final class WorkspacePathCompactor {
     final compareRoot = ignoreCase ? normRoot.toLowerCase() : normRoot;
     if (comparePath == compareRoot) return '';
     final prefix = compareRoot.endsWith('/') ? compareRoot : '$compareRoot/';
-    if (comparePath.startsWith(prefix)) {
-      return normPath.substring(prefix.length);
-    }
-    return null;
+    return comparePath.startsWith(prefix)
+        ? normPath.substring(prefix.length)
+        : null;
   }
 
   static String _compactUuidSegments(String normalizedPath) {
@@ -567,33 +537,24 @@ abstract final class WorkspacePathCompactor {
   static String _decodeFileUri(String raw) {
     final uri = Uri.tryParse(raw);
     if (uri != null && uri.scheme.toLowerCase() == 'file') {
-      final rawUriPath = uri.path;
       try {
-        return Uri.decodeComponent(rawUriPath);
+        return Uri.decodeComponent(uri.path);
       } catch (_) {
-        return rawUriPath;
+        return uri.path;
       }
     }
-    var rest = raw.substring('file://'.length);
-    if (rest.startsWith('localhost/')) {
-      rest = rest.substring('localhost'.length);
-    }
-    try {
-      return Uri.decodeComponent(rest);
-    } catch (_) {
-      return rest;
-    }
+    return raw.substring('file://'.length);
   }
 
   static String _tailSegment(String normPath) {
     final idx = normPath.lastIndexOf('/');
-    if (idx < 0 || idx == normPath.length - 1) return normPath;
-    return normPath.substring(idx + 1);
+    return (idx < 0 || idx == normPath.length - 1)
+        ? normPath
+        : normPath.substring(idx + 1);
   }
 
   static String _firstDisplayLine(String text) {
     final newline = text.indexOf('\n');
-    if (newline < 0) return text;
-    return text.substring(0, newline).trimRight();
+    return newline < 0 ? text : text.substring(0, newline).trimRight();
   }
 }
