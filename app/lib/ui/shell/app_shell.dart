@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:acp/acp.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart' show WorkspacePathCatalog;
 import 'package:window_manager/window_manager.dart';
 
 import '../../agents/agent_registry.dart';
@@ -1358,6 +1359,11 @@ final class _AppShellState extends State<AppShell> {
                             agentRegistry: widget.agentRegistry,
                             sessionManager: widget.sessionManager,
                             effectiveSession: effectiveSession,
+                            workspacePathCatalog:
+                                effectiveSession != null &&
+                                    !effectiveSession.isRemoteMirror
+                                ? widget.workspaceService.buildPathCatalog()
+                                : WorkspacePathCatalog.empty,
                             mainlineReadingPosition: _mainlineReadingPosition,
                             onSelectEntry: _layout.jumpToTranscriptEntry,
                             onRequestFork: _requestInlineFork,

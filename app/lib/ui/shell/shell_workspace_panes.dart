@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:polyglot_core/polyglot_core.dart' show SourceAnchor;
+import 'package:polyglot_core/polyglot_core.dart'
+    show SourceAnchor, WorkspacePathCatalog;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
     show PolyglotSessionPortalTarget;
 
@@ -280,6 +281,9 @@ Widget buildShellCenterPane({
             composerController: composerController,
             composerFocusNode: focusNodeForSession(effectiveKey),
             recentWorkspaces: workspaceService.recentWorkspaces(limit: 3),
+            workspacePathCatalog: effectiveSession.isRemoteMirror
+                ? WorkspacePathCatalog.empty
+                : workspaceService.buildPathCatalog(),
             agentRegistry: agentRegistry,
             showLogButton: showLogTab,
             onOpenLog: onOpenLogPanel,
@@ -540,6 +544,7 @@ Widget buildShellContextPanel({
   required AgentRegistry agentRegistry,
   required SessionManager sessionManager,
   required SessionController? effectiveSession,
+  WorkspacePathCatalog workspacePathCatalog = WorkspacePathCatalog.empty,
   required ValueNotifier<({String? entryId, bool atBottom})>
   mainlineReadingPosition,
   required ValueChanged<String> onSelectEntry,
@@ -573,6 +578,7 @@ Widget buildShellContextPanel({
     buildDiagnosticsBundle: buildDiagnosticsBundle,
     agentRegistry: agentRegistry,
     activeSession: effectiveSession,
+    workspacePathCatalog: workspacePathCatalog,
     focusedReviewToolCallId: layout.focusedReviewToolCallId,
     reviewFocusRevision: layout.reviewFocusRevision,
     focusedBranchId: layout.focusedBranchId,

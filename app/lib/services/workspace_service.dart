@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:polyglot_core/polyglot_core.dart'
+    show WorkspacePathCatalog, WorkspacePathRoot;
 
 import '../infra/app_paths.dart';
 import '../infra/git_worktree_inspector.dart';
@@ -86,6 +88,89 @@ final class WorkspaceService extends ChangeNotifier {
   /// Cached live Git worktree listings keyed by [ProjectRecord.id].
   final Map<String, List<GitWorktreeEntry>> _worktreeCache =
       <String, List<GitWorktreeEntry>>{};
+  WorkspacePathCatalog? _cachedPathCatalog;
+
+  @override
+  void notifyListeners() {
+    _cachedPathCatalog = null;
+    super.notifyListeners();
+  }
+
+  /// Builds a read-only, zero-I/O [WorkspacePathCatalog] snapshot of all
+  /// registered projects, cached Git worktrees, linked folders, and the user
+  /// home directory for transcript path compaction (PLG-37).
+  ///
+  /// Memoized until the next [WorkspaceService] notification so widget rebuilds
+  /// reuse the same immutable instance without allocating or touching disk.
+  WorkspacePathCatalog buildPathCatalog() {
+    final cached = _cachedPathCatalog;
+    if (cached != null) return cached;
+
+    final roots = <WorkspacePathRoot>[];
+    final seenKeys = <String>{};
+
+    void addRoot({
+      required String path,
+      required String projectId,
+      required String projectName,
+      required String workspaceLabel,
+      required bool isMainCheckout,
+    }) {
+      final norm = normalizePath(path);
+      if (norm.isEmpty) return;
+      final key = Platform.isWindows ? norm.toLowerCase() : norm;
+      if (!seenKeys.add(key)) return;
+      roots.add(
+        WorkspacePathRoot(
+          path: norm,
+          projectId: projectId,
+          projectName: projectName,
+          workspaceLabel: workspaceLabel,
+          isMainCheckout: isMainCheckout,
+        ),
+      );
+    }
+
+    for (final project in _settingsService.settings.projectFolders) {
+      final projectName = project.displayName;
+      final cachedWorktrees = _worktreeCache[project.id];
+      if (cachedWorktrees != null && cachedWorktrees.isNotEmpty) {
+        for (final wt in cachedWorktrees) {
+          addRoot(
+            path: wt.path,
+            projectId: project.id,
+            projectName: projectName,
+            workspaceLabel: wt.displayLabel,
+            isMainCheckout: wt.kind == WorkspaceKind.main,
+          );
+        }
+      }
+      addRoot(
+        path: project.rootPath,
+        projectId: project.id,
+        projectName: projectName,
+        workspaceLabel: projectName,
+        isMainCheckout: true,
+      );
+      for (final extra in project.extraWorkspacePaths) {
+        final base = p.basename(p.normalize(extra));
+        addRoot(
+          path: extra,
+          projectId: project.id,
+          projectName: projectName,
+          workspaceLabel: base.isNotEmpty ? base : extra,
+          isMainCheckout: false,
+        );
+      }
+    }
+
+    final catalog = WorkspacePathCatalog(
+      roots: roots,
+      homeDirectory: AppPaths.userHomeDir(),
+    );
+    _cachedPathCatalog = catalog;
+    return catalog;
+  }
 
   /// Event-driven OS filesystem watchers on `<gitCommonDir>` / `<gitCommonDir>/worktrees`.
   final Map<String, _ProjectWorktreeWatchHandle> _worktreeWatchers =
