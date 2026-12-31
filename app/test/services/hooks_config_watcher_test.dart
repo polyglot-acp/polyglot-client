@@ -300,7 +300,7 @@ void main() {
     test('honors case-insensitive filename matching on Windows and case-sensitive on POSIX', () {
       expect(
         HooksConfigFileWatcher.matchesFileName(
-          r'C:\Users\demo\HOOKS.JSON',
+          p.join(tmpDir.path, 'HOOKS.JSON'),
           'hooks.json',
           caseInsensitive: true,
         ),
@@ -308,7 +308,7 @@ void main() {
       );
       expect(
         HooksConfigFileWatcher.matchesFileName(
-          '/home/demo/HOOKS.JSON',
+          p.join(tmpDir.path, 'HOOKS.JSON'),
           'hooks.json',
           caseInsensitive: false,
         ),
@@ -316,7 +316,7 @@ void main() {
       );
       expect(
         HooksConfigFileWatcher.matchesFileName(
-          '/home/demo/hooks.json',
+          p.join(tmpDir.path, 'hooks.json'),
           'hooks.json',
           caseInsensitive: false,
         ),
