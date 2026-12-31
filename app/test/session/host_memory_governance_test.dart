@@ -391,15 +391,17 @@ void main() {
           sendEnvelope: (env) {
             final type = env['type'] as String? ?? '';
             final id = env['id'] as String? ?? '';
-            if (type == 'providers.upsert') {
+            if (type == 'providers.upsert' || type == 'session.disconnect') {
               scheduleMicrotask(() {
-                customEvents.add(<String, Object?>{
-                  'version': kHubProtocolVersion,
-                  'id': generateHubMessageId(),
-                  'type': HubMessageType.ack,
-                  'correlationId': id,
-                  'payload': const <String, Object?>{'ok': true},
-                });
+                if (!customEvents.isClosed) {
+                  customEvents.add(<String, Object?>{
+                    'version': kHubProtocolVersion,
+                    'id': generateHubMessageId(),
+                    'type': HubMessageType.ack,
+                    'correlationId': id,
+                    'payload': const <String, Object?>{'ok': true},
+                  });
+                }
               });
             } else if (type == 'session.hydrate') {
               initGate.future.then((_) {

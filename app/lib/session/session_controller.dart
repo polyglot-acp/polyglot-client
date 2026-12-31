@@ -319,6 +319,7 @@ final class SessionController extends ChangeNotifier {
   int _queueCounter = 0;
   int _inFlightOperations = 0;
   bool _disposed = false;
+  Future<void>? _closeFuture;
   Timer? _persistDebounceTimer;
   bool? _observedSupportsNativeSteer;
 
@@ -476,13 +477,14 @@ final class SessionController extends ChangeNotifier {
   /// SQLite history and `providerSessions` for Tier-1 `session/resume` (`ADR 0015`).
   Future<bool> disconnectIdleForMemory({bool unloadColdEntries = false}) async {
     if (!isEligibleForIdleReap) return false;
-    _rustBridge.disconnectForIdle();
+    final disconnectFuture = _rustBridge.disconnectForIdle();
     if (unloadColdEntries && isEligibleForColdUnload) {
       unloadColdEntriesForMemory();
     } else {
       _setRawState(_state.copyWith(isColdRestored: true));
       _notifyStateChanged();
     }
+    await disconnectFuture;
     return true;
   }
 
@@ -1283,9 +1285,14 @@ final class SessionController extends ChangeNotifier {
 
   // ── Teardown ──────────────────────────────────────────────────────────────
 
-  /// Disconnects the Rust session and cleans up subscriptions and local shell processes.
-  Future<void> close() async {
-    if (_disposed) return;
+  /// Disconnects (or deletes) the Rust session and cleans up subscriptions and local shell processes.
+  ///
+  /// Idempotent: concurrent or repeated callers share the same teardown future
+  /// and await bounded Rust `session.disconnect` / `session.delete` completion
+  /// before returning.
+  Future<void> close({bool deleteInEngine = false}) {
+    final existing = _closeFuture;
+    if (existing != null) return existing;
     if (_persistDebounceTimer != null) {
       _persistNow();
     }
@@ -1295,9 +1302,11 @@ final class SessionController extends ChangeNotifier {
     _persistDebounceTimer = null;
     _promptDispatcher.completeActiveTurnSettled();
     planMcpServer?.unregisterSession(_state.id);
-    _rustBridge.close();
     database?.releaseSessionTrack(_state.id);
     eventBus.removeSession(_state.id);
+    final future = _rustBridge.close(deleteInEngine: deleteInEngine);
+    _closeFuture = future;
+    return future;
   }
 
   @override

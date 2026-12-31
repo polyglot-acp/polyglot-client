@@ -972,13 +972,10 @@ final class SessionManager extends ChangeNotifier
     }
     if (deleteFromHistory) {
       database?.deleteSession(sessionId);
-      if (acpdEngineBridge != null && acpdEngineBridge!.isAvailable) {
-        acpdEngineBridge!.deleteSession(sessionId);
-      }
     }
     _ensureIdleReapTimer();
     notifyListeners();
-    await removed.close();
+    await removed.close(deleteInEngine: deleteFromHistory);
   }
 
   /// Closes all open child agent processes cleanly on shutdown (preserving SQLite history).
@@ -991,9 +988,13 @@ final class SessionManager extends ChangeNotifier
     notifyListeners();
     for (final session in toClose) {
       _detachSessionListener(session);
-      await session.close();
     }
     _sessionListeners.clear();
+    if (toClose.isNotEmpty) {
+      await Future.wait(<Future<void>>[
+        for (final session in toClose) session.close(),
+      ]);
+    }
   }
 
   void _sortSessions() {

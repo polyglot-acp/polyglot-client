@@ -34,6 +34,19 @@ final class SessionPromptDispatcher {
   Completer<void>? _activeTurnSettled;
   List<String> _activeDelegationChain = const <String>[];
   bool _promptRpcInFlight = false;
+  Future<void> _enqueueChain = Future<void>.value();
+
+  /// Serializes per-session `enqueuePrompt` dispatches so rapid consecutive
+  /// calls wait for each prior `prompt.send` (`dispatchMode: 'enqueue'`) ack
+  /// before dispatching the next, preventing client-side preparation or Rust
+  /// `runtime.spawn` lock contention from reordering FIFO entries.
+  void _serializeEnqueue(Future<void> Function() action) {
+    _enqueueChain = _enqueueChain
+        .then((_) => _host.isDisposed ? null : action())
+        .catchError((Object error, StackTrace _) {
+          debugPrint('Serialized enqueuePrompt failed: $error');
+        });
+  }
 
   /// Whether a normal prompt RPC turn is currently in flight.
   bool get isPromptRpcInFlight => _promptRpcInFlight;
@@ -649,8 +662,8 @@ final class SessionPromptDispatcher {
         delegationChain.map((s) => s.trim()).where((s) => s.isNotEmpty),
       ),
     );
-    unawaited(
-      _sendPromptViaRustEngine(
+    _serializeEnqueue(
+      () => _sendPromptViaRustEngine(
         trimmed,
         attachments: attachments,
         skillsRegistry: skillsRegistry ?? _host.defaultSkillsRegistry,
