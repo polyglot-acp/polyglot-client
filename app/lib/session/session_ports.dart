@@ -302,7 +302,16 @@ abstract interface class AcpdSessionBridgePort {
     int? fromSeq,
   });
 
-  void disconnectSession(String sessionId, {bool evict = false});
+  /// Bounded wait for `session.disconnect` / `session.delete` RPC
+  /// acknowledgment so teardown awaits Rust process-tree cleanup (`<= 4s`)
+  /// without wedging host shutdown (`shutdown_teardown_join = 6s`).
+  static const Duration defaultTeardownRpcTimeout = Duration(seconds: 5);
 
-  void deleteSession(String sessionId);
+  Future<void> disconnectSession(
+    String sessionId, {
+    bool evict = false,
+    Duration? timeout,
+  });
+
+  Future<void> deleteSession(String sessionId, {Duration? timeout});
 }

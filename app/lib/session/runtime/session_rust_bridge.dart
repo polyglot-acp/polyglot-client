@@ -13,6 +13,7 @@ import '../agent_state_event.dart';
 import '../hooks/hook_models.dart';
 import '../hooks/session_hook_pipeline.dart';
 import '../hub_session_mapper.dart';
+import '../session_ports.dart';
 import '../transcript_models.dart';
 import 'session_config_coordinator.dart';
 import 'session_runtime_host.dart';
@@ -28,6 +29,8 @@ final class SessionRustRuntimeBridge {
   final SessionRuntimeHost _host;
   bool _rustSessionRegistered = false;
   Future<void>? _rustSessionInitFuture;
+  bool _deleteOnClose = false;
+  bool _closeWaitExpired = false;
   final SessionSyncTracker _rustSyncTracker = SessionSyncTracker();
   List<String> _hookSystemPromptBlocks = const <String>[];
   Map<String, String> _hookEnvOverrides = const <String, String>{};
@@ -72,13 +75,13 @@ final class SessionRustRuntimeBridge {
   }
 
   /// Disconnects and evicts the Rust session during background idle reaping.
-  void disconnectForIdle() {
+  Future<void> disconnectForIdle() async {
     _observedTerminalToolCallIds.clear();
     final engine = _host.acpdEngine;
     if (engine != null && _rustSessionRegistered) {
       _rustSessionRegistered = false;
       _rustSyncTracker.applySnapshot(0);
-      engine.disconnectSession(_host.state.id, evict: true);
+      await engine.disconnectSession(_host.state.id, evict: true);
     }
   }
 
@@ -146,9 +149,9 @@ final class SessionRustRuntimeBridge {
     _host.touchActivity();
     _host.ensureEntriesLoaded();
     if (forceReconnect && _rustSessionRegistered) {
-      _host.acpdEngine!.disconnectSession(_host.state.id);
+      await _host.acpdEngine!.disconnectSession(_host.state.id);
     }
-    if (_rustSessionRegistered) return;
+    if (_host.isDisposed || _rustSessionRegistered) return;
     final inFlight = _rustSessionInitFuture;
     if (inFlight != null) {
       await inFlight;
@@ -254,6 +257,12 @@ final class SessionRustRuntimeBridge {
           hookSubscriptions: hookSubscriptions,
         );
       }
+      if (_host.isDisposed) {
+        if (_closeWaitExpired) {
+          await _evictOrDeleteInEngine(engine, state.id);
+        }
+        return;
+      }
       _rustSessionRegistered = true;
       if (!completer.isCompleted) completer.complete();
       if (_hookSubscriptionsDirty && !_host.isDisposed) {
@@ -267,6 +276,7 @@ final class SessionRustRuntimeBridge {
       if (!completer.isCompleted) completer.completeError(error, stackTrace);
       rethrow;
     } finally {
+      if (!completer.isCompleted) completer.complete();
       if (identical(_rustSessionInitFuture, completer.future)) {
         _rustSessionInitFuture = null;
       }
@@ -866,16 +876,43 @@ final class SessionRustRuntimeBridge {
     );
   }
 
-  /// Unregisters listener and evicts the Rust session on controller close.
-  void close() {
+  /// Unregisters listener and awaits bounded Rust session eviction or deletion
+  /// on close (single-flight memoized by `SessionController.close`).
+  Future<void> close({bool deleteInEngine = false}) async {
+    _deleteOnClose = deleteInEngine;
     _observedTerminalToolCallIds.clear();
     final engine = _host.acpdEngine;
-    if (engine != null) {
-      engine.unregisterSessionListener(_host.state.id);
-      if (_rustSessionRegistered) {
-        _rustSessionRegistered = false;
-        engine.disconnectSession(_host.state.id, evict: true);
+    if (engine == null) return;
+    engine.unregisterSessionListener(_host.state.id);
+    final inFlight = _rustSessionInitFuture;
+    final hadSession = _rustSessionRegistered || inFlight != null;
+    _rustSessionRegistered = false;
+    final budget = AcpdSessionBridgePort.defaultTeardownRpcTimeout;
+    final elapsed = Stopwatch()..start();
+    if (inFlight != null) {
+      try {
+        await inFlight.timeout(budget);
+      } on TimeoutException {
+        _closeWaitExpired = true;
+        return;
+      } catch (_) {
+        // Init failed; proceed to best-effort engine cleanup if deleting.
       }
     }
+    if (!hadSession && !deleteInEngine) return;
+    final remaining = budget - elapsed.elapsed;
+    if (remaining <= Duration.zero) {
+      _closeWaitExpired = true;
+      return;
+    }
+    await _evictOrDeleteInEngine(engine, _host.state.id, timeout: remaining);
   }
+
+  Future<void> _evictOrDeleteInEngine(
+    AcpdSessionBridgePort engine,
+    String sessionId, {
+    Duration? timeout,
+  }) => _deleteOnClose
+      ? engine.deleteSession(sessionId, timeout: timeout)
+      : engine.disconnectSession(sessionId, evict: true, timeout: timeout);
 }

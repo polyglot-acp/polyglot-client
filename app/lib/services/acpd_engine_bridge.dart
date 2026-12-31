@@ -958,19 +958,48 @@ final class AcpdEngineBridge
     'limit': ?limit,
   });
 
-  @override
-  void disconnectSession(String sessionId, {bool evict = false}) {
-    sendFireAndForget('session.disconnect', <String, Object?>{
-      'sessionId': sessionId,
-      if (evict) 'evict': true,
-    });
-  }
+  /// Bounded wait for `session.disconnect` / `session.delete` RPC
+  /// acknowledgment (aliased from [AcpdSessionBridgePort]).
+  static const Duration defaultTeardownRpcTimeout =
+      AcpdSessionBridgePort.defaultTeardownRpcTimeout;
 
   @override
-  void deleteSession(String sessionId) {
-    sendFireAndForget('session.delete', <String, Object?>{
-      'sessionId': sessionId,
-    });
+  Future<void> disconnectSession(
+    String sessionId, {
+    bool evict = false,
+    Duration? timeout,
+  }) => _sendTeardownRpc(
+    'session.disconnect',
+    sessionId,
+    <String, Object?>{'sessionId': sessionId, if (evict) 'evict': true},
+    timeout: timeout ?? defaultTeardownRpcTimeout,
+  );
+
+  @override
+  Future<void> deleteSession(String sessionId, {Duration? timeout}) =>
+      _sendTeardownRpc(
+        'session.delete',
+        sessionId,
+        <String, Object?>{'sessionId': sessionId},
+        timeout: timeout ?? defaultTeardownRpcTimeout,
+      );
+
+  Future<void> _sendTeardownRpc(
+    String type,
+    String sessionId,
+    Map<String, Object?> payload, {
+    required Duration timeout,
+  }) async {
+    if (!isAvailable) return;
+    try {
+      await sendRpc(type, payload, timeout: timeout);
+    } on TimeoutException catch (error) {
+      debugPrint('$type timed out for $sessionId: $error');
+    } on StateError {
+      // Engine/bridge became unavailable or disposed during shutdown.
+    } on HubRelayException catch (error) {
+      debugPrint('$type failed for $sessionId: $error');
+    }
   }
 
   /// Probes a registered provider via Rust `acpd-core` (`provider.probe`),
