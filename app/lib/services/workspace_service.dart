@@ -107,59 +107,52 @@ final class WorkspaceService extends ChangeNotifier {
     if (cached != null) return cached;
 
     final roots = <WorkspacePathRoot>[];
-    final seenKeys = <String>{};
-
-    void addRoot({
-      required String path,
-      required String projectId,
-      required String projectName,
-      required String workspaceLabel,
-      required bool isMainCheckout,
-    }) {
-      final norm = normalizePath(path);
-      if (norm.isEmpty) return;
-      final key = Platform.isWindows ? norm.toLowerCase() : norm;
-      if (!seenKeys.add(key)) return;
-      roots.add(
-        WorkspacePathRoot(
-          path: norm,
-          projectId: projectId,
-          projectName: projectName,
-          workspaceLabel: workspaceLabel,
-          isMainCheckout: isMainCheckout,
-        ),
-      );
-    }
-
     for (final project in _settingsService.settings.projectFolders) {
       final projectName = project.displayName;
+      final normProjectRoot = normalizePath(project.rootPath);
+      var rootCoveredByCache = false;
       final cachedWorktrees = _worktreeCache[project.id];
       if (cachedWorktrees != null && cachedWorktrees.isNotEmpty) {
         for (final wt in cachedWorktrees) {
-          addRoot(
-            path: wt.path,
-            projectId: project.id,
-            projectName: projectName,
-            workspaceLabel: wt.displayLabel,
-            isMainCheckout: wt.kind == WorkspaceKind.main,
+          final normWt = normalizePath(wt.path);
+          if (normWt.isEmpty) continue;
+          if (normProjectRoot.isNotEmpty && _samePath(normWt, normProjectRoot)) {
+            rootCoveredByCache = true;
+          }
+          roots.add(
+            WorkspacePathRoot(
+              path: normWt,
+              projectId: project.id,
+              projectName: projectName,
+              workspaceLabel: wt.displayLabel,
+              isMainCheckout: wt.kind == WorkspaceKind.main,
+            ),
           );
         }
       }
-      addRoot(
-        path: project.rootPath,
-        projectId: project.id,
-        projectName: projectName,
-        workspaceLabel: projectName,
-        isMainCheckout: true,
-      );
+      if (!rootCoveredByCache && normProjectRoot.isNotEmpty) {
+        roots.add(
+          WorkspacePathRoot(
+            path: normProjectRoot,
+            projectId: project.id,
+            projectName: projectName,
+            workspaceLabel: projectName,
+            isMainCheckout: true,
+          ),
+        );
+      }
       for (final extra in project.extraWorkspacePaths) {
-        final base = p.basename(p.normalize(extra));
-        addRoot(
-          path: extra,
-          projectId: project.id,
-          projectName: projectName,
-          workspaceLabel: base.isNotEmpty ? base : extra,
-          isMainCheckout: false,
+        final normExtra = normalizePath(extra);
+        if (normExtra.isEmpty) continue;
+        final base = p.basename(normExtra);
+        roots.add(
+          WorkspacePathRoot(
+            path: normExtra,
+            projectId: project.id,
+            projectName: projectName,
+            workspaceLabel: base.isNotEmpty ? base : normExtra,
+            isMainCheckout: false,
+          ),
         );
       }
     }

@@ -4,7 +4,9 @@ import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:polyglot/infra/git_worktree_inspector.dart';
 import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/generated/app_localizations.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/workspace_service.dart';
@@ -15,6 +17,35 @@ import 'package:polyglot_core/polyglot_core.dart'
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 final _t0 = DateTime.utc(2026, 4, 20, 10, 0);
+
+final class _FakeGitWorktreeProcessRunner implements ProcessRunner {
+  _FakeGitWorktreeProcessRunner(this.porcelainOutput);
+
+  final String porcelainOutput;
+
+  @override
+  Future<CommandOutput> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    Duration? timeout,
+  }) async => CommandOutput(exitCode: 0, stdout: porcelainOutput, stderr: '');
+
+  @override
+  Future<ManagedProcess> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<String?> findExecutable(
+    String command, {
+    List<String> extraSearchPaths = const <String>[],
+  }) async => command;
+}
 
 Widget _wrapApp(Widget child) => MaterialApp(
   theme: buildPolyglotTheme(brightness: Brightness.dark, accentId: 'supernova'),
@@ -60,6 +91,82 @@ void main() {
       expect(identical(snap1, snap3), isFalse);
       expect(snap3.roots.any((r) => r.projectName == 'acme-core'), isTrue);
     });
+
+    test(
+      'preserves cached bare-repo worktree branch label and deduplicates public catalog.roots',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp('plg37_bare_wt_');
+        addTearDown(() async {
+          if (tmp.existsSync()) await tmp.delete(recursive: true);
+        });
+        final bareGitDir = await Directory(
+          p.join(tmp.path, 'acme.git'),
+        ).create();
+        final wtMain = await Directory(p.join(tmp.path, 'wt-main')).create();
+        final wtFeat = await Directory(p.join(tmp.path, 'wt-feat')).create();
+        // Minimal `.git` pointer file so resolveGitCommonDirSync recognizes wtMain.
+        final wtMetaDir = await Directory(
+          p.join(bareGitDir.path, 'worktrees', 'wt-main'),
+        ).create(recursive: true);
+        await File(
+          p.join(wtMetaDir.path, 'commondir'),
+        ).writeAsString('../..\n');
+        await File(
+          p.join(wtMain.path, '.git'),
+        ).writeAsString('gitdir: ${wtMetaDir.path}\n');
+
+        final porcelain = [
+          'worktree ${bareGitDir.path}',
+          'bare',
+          '',
+          'worktree ${wtMain.path}',
+          'HEAD 1111111111111111111111111111111111111111',
+          'branch refs/heads/feat/bare-primary',
+          '',
+          'worktree ${wtFeat.path}',
+          'HEAD 2222222222222222222222222222222222222222',
+          'branch refs/heads/feat/bare-secondary',
+          '',
+        ].join('\n');
+
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.load();
+        final workspaceService = WorkspaceService(
+          settingsService: settingsService,
+          worktreeInspector: GitWorktreeInspector(
+            processRunner: _FakeGitWorktreeProcessRunner(porcelain),
+          ),
+          enableWorktreeWatchers: false,
+        );
+        addTearDown(() {
+          workspaceService.dispose();
+          settingsService.dispose();
+        });
+
+        final added = await workspaceService.addProjectFolder(
+          wtMain.path,
+          name: 'acme',
+        );
+        await workspaceService.refreshProjectWorktrees(added.folder.id);
+
+        final catalog = workspaceService.buildPathCatalog();
+        // Deduplicated public roots: exactly wtMain and wtFeat (no duplicate rootPath fallback).
+        expect(catalog.roots.length, equals(2));
+        final primaryRoot = catalog.roots.singleWhere(
+          (r) => WorkspaceService.samePath(r.path, wtMain.path),
+        );
+        expect(primaryRoot.workspaceLabel, equals('feat/bare-primary'));
+        expect(primaryRoot.isMainCheckout, isFalse);
+
+        final secondaryRoot = catalog.roots.singleWhere(
+          (r) => WorkspaceService.samePath(r.path, wtFeat.path),
+        );
+        expect(secondaryRoot.workspaceLabel, equals('feat/bare-secondary'));
+        expect(secondaryRoot.isMainCheckout, isFalse);
+      },
+    );
   });
 
   group('ToolCallRow Layer 1 + Layer 2 compaction', () {
