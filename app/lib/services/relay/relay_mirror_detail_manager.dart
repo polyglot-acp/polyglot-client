@@ -248,6 +248,15 @@ final class RelayMirrorDetailManager {
       } else {
         controller.expand(currentDetailTag: signal.detailTag);
       }
+      // If a detail RPC response arrived ahead of the catalog delta, reconcile
+      // the catalog metadata cleanly once the matching delta catches up without
+      // issuing an extra wire request.
+      _reconcileMatchedReassembler(
+        sessionKey: sessionKey,
+        entryId: signal.entryId,
+        detailTag: signal.detailTag,
+        controller: controller,
+      );
       return;
     }
     final disconnected = _disconnectedExpandedBySession[sessionKey];
@@ -301,8 +310,22 @@ final class RelayMirrorDetailManager {
       final nextTag = meta?.detailTag;
       if (nextTag == null || nextTag.isEmpty) continue;
       final reassembler = reassemblers?[eKey];
-      if (reassembler != null && reassembler.detailTag == nextTag) continue;
       final controller = controllers?[eKey];
+      if (reassembler != null && reassembler.detailTag == nextTag) {
+        final slash = eKey.indexOf('/');
+        final entryId = slash > 0 ? eKey.substring(0, slash) : eKey;
+        final traceEntryId = slash > 0 && slash + 1 < eKey.length
+            ? eKey.substring(slash + 1)
+            : null;
+        _reconcileMatchedReassembler(
+          sessionKey: sessionKey,
+          entryId: entryId,
+          traceEntryId: traceEntryId,
+          detailTag: nextTag,
+          controller: controller,
+        );
+        continue;
+      }
       if (controller != null) {
         if (controller.isExpanded) {
           controller.onCatalogDetailTagChanged(nextTag);
@@ -326,6 +349,47 @@ final class RelayMirrorDetailManager {
         );
       }
     }
+  }
+
+  void _reconcileMatchedReassembler({
+    required String sessionKey,
+    required String entryId,
+    String? traceEntryId,
+    required String detailTag,
+    RunningDetailPullController? controller,
+  }) {
+    if (controller != null &&
+        (controller.isLoading || controller.lastError != null)) {
+      return;
+    }
+    final eKey = _entryKey(entryId, traceEntryId: traceEntryId);
+    final reassembler = _reassemblersBySession[sessionKey]?[eKey];
+    if (reassembler == null ||
+        reassembler.hasMore ||
+        reassembler.isIncomplete ||
+        reassembler.detailTag != detailTag) {
+      return;
+    }
+    final curSnap = getSnapshot(sessionKey);
+    final curMeta = curSnap?.remoteCatalog?.entryMeta(
+      entryId,
+      traceEntryId: traceEntryId,
+    );
+    if (curSnap == null ||
+        curMeta == null ||
+        (curMeta.isDetailLoaded && !curMeta.isDetailIncomplete)) {
+      return;
+    }
+    setSnapshot(
+      sessionKey,
+      HubCatalogMapper.applyReassembledEntryDetail(
+        curSnap,
+        entryId: entryId,
+        traceEntryId: traceEntryId,
+        reassembler: reassembler,
+        isLoading: false,
+      ),
+    );
   }
 
   /// Loads the next detail page for an oversized pending remote approval
