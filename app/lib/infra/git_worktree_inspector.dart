@@ -92,8 +92,8 @@ final class GitWorktreeInspector {
 
     // Linked worktrees contain a `commondir` file pointing back to the main `.git`.
     final commonDirFile = File(p.join(gitDir, 'commondir'));
-    if (commonDirFile.existsSync()) {
-      try {
+    try {
+      if (commonDirFile.existsSync()) {
         final raw = commonDirFile.readAsStringSync().trim();
         if (raw.isNotEmpty) {
           final resolved = p.isAbsolute(raw)
@@ -101,9 +101,9 @@ final class GitWorktreeInspector {
               : p.normalize(p.join(gitDir, raw));
           return resolved;
         }
-      } catch (_) {
-        // Fall through to heuristic below.
       }
+    } catch (_) {
+      // Fall through to heuristic below.
     }
 
     // Fallback when `commondir` is absent: `.../.git/worktrees/<name>` -> `.../.git`.
@@ -122,8 +122,8 @@ final class GitWorktreeInspector {
     final gitDir = _resolveDotGitDirSync(normalized);
     if (gitDir == null) return null;
     final headFile = File(p.join(gitDir, 'HEAD'));
-    if (!headFile.existsSync()) return null;
     try {
+      if (!headFile.existsSync()) return null;
       final line = headFile.readAsStringSync().trim();
       const prefix = 'ref: refs/heads/';
       if (line.startsWith(prefix)) {
@@ -194,7 +194,7 @@ final class GitWorktreeInspector {
         ? p.normalize(fallbackGitCommonDir!.trim())
         : null;
     final usableFallback =
-        normalizedFallback != null && Directory(normalizedFallback).existsSync()
+        normalizedFallback != null && _directoryExistsSyncSafe(normalizedFallback)
         ? normalizedFallback
         : null;
     final commonDir = localCommonDir ?? usableFallback;
@@ -204,13 +204,13 @@ final class GitWorktreeInspector {
         GitWorktreeEntry(
           path: normalized,
           kind: WorkspaceKind.main,
-          existsOnDisk: Directory(normalized).existsSync(),
+          existsOnDisk: _directoryExistsSyncSafe(normalized),
         ),
       ];
     }
 
     final useRepoCwd =
-        localCommonDir != null && Directory(normalized).existsSync();
+        localCommonDir != null && _directoryExistsSyncSafe(normalized);
     final gitArgs = useRepoCwd
         ? <String>['-C', normalized, 'worktree', 'list', '--porcelain']
         : <String>['--git-dir', commonDir, 'worktree', 'list', '--porcelain'];
@@ -235,7 +235,7 @@ final class GitWorktreeInspector {
       final mainCheckout = p.basename(commonDir) == '.git'
           ? p.normalize(p.dirname(commonDir))
           : null;
-      if (mainCheckout != null && Directory(mainCheckout).existsSync()) {
+      if (mainCheckout != null && _directoryExistsSyncSafe(mainCheckout)) {
         return <GitWorktreeEntry>[
           GitWorktreeEntry(
             path: mainCheckout,
@@ -252,7 +252,7 @@ final class GitWorktreeInspector {
         path: normalized,
         kind: WorkspaceKind.main,
         branch: resolveHeadBranchSync(normalized),
-        existsOnDisk: Directory(normalized).existsSync(),
+        existsOnDisk: _directoryExistsSyncSafe(normalized),
       ),
     ];
   }
@@ -301,7 +301,7 @@ final class GitWorktreeInspector {
             branch: branch,
             headCommit: headCommit,
             isDetached: isDetached,
-            existsOnDisk: Directory(normalized).existsSync(),
+            existsOnDisk: _directoryExistsSyncSafe(normalized),
           ),
         );
       }
@@ -402,7 +402,20 @@ final class GitWorktreeInspector {
       path: normalizedTarget,
       kind: WorkspaceKind.worktree,
       branch: resolvedBranch,
-      existsOnDisk: Directory(normalizedTarget).existsSync(),
+      existsOnDisk: _directoryExistsSyncSafe(normalizedTarget),
     );
+  }
+
+  /// Safely probes whether [dirPath] exists on disk.
+  ///
+  /// On Windows, directories being removed by an external `git worktree remove`
+  /// can enter `STATUS_DELETE_PENDING`, causing `Directory.existsSync()` to
+  /// throw `FileSystemException` (`OS Error: Access is denied, errno = 5`).
+  static bool _directoryExistsSyncSafe(String dirPath) {
+    try {
+      return Directory(dirPath).existsSync();
+    } on FileSystemException {
+      return false;
+    }
   }
 }

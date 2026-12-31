@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,7 @@ import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/git_worktree_inspector.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_local_api_server.dart';
+import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/local_api_service.dart';
 import 'package:polyglot/services/workspace_service.dart';
@@ -1643,4 +1645,845 @@ branch refs/heads/main
       },
     );
   });
+
+  group('WorkspaceService Win32 worktree watcher EACCES resilience', () {
+    late Directory tempRoot;
+    late SettingsService settingsService;
+
+    setUp(() async {
+      tempRoot = await Directory.systemTemp.createTemp(
+        'polyglot_wt_eacces_',
+      );
+      settingsService = SettingsService(
+        store: JsonStore(filePath: p.join(tempRoot.path, 'settings.json')),
+      );
+      await settingsService.load();
+    });
+
+    tearDown(() async {
+      settingsService.dispose();
+      if (tempRoot.existsSync()) {
+        await tempRoot.delete(recursive: true);
+      }
+    });
+
+    test(
+      'survives EACCES (OS Error 5) on .git/worktrees existsSync during watcher callback, releases handle, and re-attaches when worktrees reappear',
+      () async {
+        final repoDir = p.join(tempRoot.path, 'win_repo');
+        final gitDir = p.join(repoDir, '.git');
+        final worktreesDir = p.join(gitDir, 'worktrees');
+        final wt1Dir = p.join(tempRoot.path, 'win_repo_wt1');
+        final wt2Dir = p.join(tempRoot.path, 'win_repo_wt2');
+        final wt3Dir = p.join(tempRoot.path, 'win_repo_wt3');
+        await Directory(p.join(worktreesDir, 'wt1')).create(recursive: true);
+        await Directory(wt1Dir).create(recursive: true);
+        await File(p.join(gitDir, 'HEAD')).writeAsString(
+          'ref: refs/heads/main\n',
+        );
+
+        var porcelainOutput = _porcelainWorktrees(<(String, String)>[
+          (repoDir, 'main'),
+          (wt1Dir, 'feat/wt1'),
+        ]);
+        final harness = _WorktreeWatcherFaultHarness(
+          commonDir: gitDir,
+          worktreesDir: worktreesDir,
+        );
+        addTearDown(harness.dispose);
+
+        final uncaughtErrors = <Object>[];
+        final bodyDone = Completer<void>();
+
+        unawaited(
+          runZonedGuarded(
+            () async {
+              try {
+                await IOOverrides.runWithIOOverrides(
+                  () async {
+                    final service = WorkspaceService(
+                      settingsService: settingsService,
+                      worktreeInspector: GitWorktreeInspector(
+                        processRunner: _DynamicPorcelainRunner(
+                          () => porcelainOutput,
+                        ),
+                      ),
+                      worktreeWatchDebounce: const Duration(milliseconds: 20),
+                    );
+                    addTearDown(service.dispose);
+
+                    final added = await service.addProjectFolder(repoDir);
+                    final projectId = added.folder.id;
+
+                    expect(service.workspacesForProject(projectId).length, 2);
+                    expect(harness.activeCommonWatchers, 1);
+                    expect(harness.activeWorktreesWatchers, 1);
+
+                    // Simulate Win32 STATUS_DELETE_PENDING (OS Error 5: Access is denied)
+                    // when `git worktree remove` deletes the last worktree while the
+                    // recursive worktrees watcher still holds a directory handle.
+                    harness.worktreesExistsError = FileSystemException(
+                      'Access is denied',
+                      worktreesDir,
+                      const OSError('Access is denied', 5),
+                    );
+                    porcelainOutput = _porcelainWorktrees(<(String, String)>[
+                      (repoDir, 'main'),
+                    ]);
+
+                    final removedCompleter = Completer<void>();
+                    void onRemoved() {
+                      if (service.workspacesForProject(projectId).length == 1 &&
+                          !removedCompleter.isCompleted) {
+                        removedCompleter.complete();
+                      }
+                    }
+
+                    service.addListener(onRemoved);
+                    // Actually remove `.git/worktrees` on disk so the real OS
+                    // watcher on `.git` delivers a genuine FileSystemEvent while
+                    // `worktreesExistsError` deterministically injects OS Error 5.
+                    await Directory(worktreesDir).delete(recursive: true);
+                    await removedCompleter.future.timeout(
+                      const Duration(seconds: 3),
+                    );
+                    service.removeListener(onRemoved);
+
+                    expect(uncaughtErrors, isEmpty);
+                    // Old worktreesSub MUST be cancelled so Windows releases the
+                    // directory handle; commonSub MUST stay alive.
+                    expect(harness.activeWorktreesWatchers, 0);
+                    expect(harness.activeCommonWatchers, 1);
+                    expect(service.workspacesForProject(projectId).length, 1);
+
+                    // Simulate a subsequent `git worktree add` recreating `.git/worktrees`.
+                    harness.worktreesExistsError = null;
+                    await Directory(wt2Dir).create(recursive: true);
+                    porcelainOutput = _porcelainWorktrees(<(String, String)>[
+                      (repoDir, 'main'),
+                      (wt2Dir, 'feat/wt2'),
+                    ]);
+
+                    final readdedCompleter = Completer<void>();
+                    void onReadded() {
+                      if (service.workspacesForProject(projectId).length == 2 &&
+                          harness.activeWorktreesWatchers == 1 &&
+                          !readdedCompleter.isCompleted) {
+                        readdedCompleter.complete();
+                      }
+                    }
+
+                    service.addListener(onReadded);
+                    await Directory(
+                      p.join(worktreesDir, 'wt2'),
+                    ).create(recursive: true);
+                    await readdedCompleter.future.timeout(
+                      const Duration(seconds: 3),
+                    );
+                    service.removeListener(onReadded);
+
+                    expect(harness.activeCommonWatchers, 1);
+                    expect(harness.activeWorktreesWatchers, 1);
+                    expect(service.workspacesForProject(projectId).length, 2);
+
+                    // Verify the re-attached worktreesSub actively delivers nested events.
+                    await Directory(wt3Dir).create(recursive: true);
+                    porcelainOutput = _porcelainWorktrees(<(String, String)>[
+                      (repoDir, 'main'),
+                      (wt2Dir, 'feat/wt2'),
+                      (wt3Dir, 'feat/wt3'),
+                    ]);
+                    final thirdCompleter = Completer<void>();
+                    void onThird() {
+                      if (service.workspacesForProject(projectId).length == 3 &&
+                          !thirdCompleter.isCompleted) {
+                        thirdCompleter.complete();
+                      }
+                    }
+
+                    service.addListener(onThird);
+                    await File(
+                      p.join(worktreesDir, 'wt3', 'HEAD'),
+                    ).create(recursive: true);
+                    await thirdCompleter.future.timeout(
+                      const Duration(seconds: 3),
+                    );
+                    service.removeListener(onThird);
+
+                    expect(service.workspacesForProject(projectId).length, 3);
+                  },
+                  _FaultIOOverrides(harness),
+                );
+                if (!bodyDone.isCompleted) {
+                  bodyDone.complete();
+                }
+              } catch (error, stackTrace) {
+                if (!bodyDone.isCompleted) {
+                  bodyDone.completeError(error, stackTrace);
+                }
+              }
+            },
+            (error, stackTrace) {
+              uncaughtErrors.add(error);
+              if (!bodyDone.isCompleted) {
+                bodyDone.completeError(error, stackTrace);
+              }
+            },
+          ),
+        );
+
+        await bodyDone.future;
+        expect(uncaughtErrors, isEmpty);
+      },
+    );
+
+    test(
+      'keeps commonDir watcher alive when worktreesDir.watch throws EACCES (TOCTOU) and re-attaches on recovery',
+      () async {
+        final repoDir = p.join(tempRoot.path, 'toctou_repo');
+        final gitDir = p.join(repoDir, '.git');
+        final worktreesDir = p.join(gitDir, 'worktrees');
+        final wt1Dir = p.join(tempRoot.path, 'toctou_repo_wt1');
+        await Directory(p.join(worktreesDir, 'wt1')).create(recursive: true);
+        await Directory(wt1Dir).create(recursive: true);
+        await File(p.join(gitDir, 'HEAD')).writeAsString(
+          'ref: refs/heads/main\n',
+        );
+
+        var porcelainOutput = _porcelainWorktrees(<(String, String)>[
+          (repoDir, 'main'),
+        ]);
+        final harness = _WorktreeWatcherFaultHarness(
+          commonDir: gitDir,
+          worktreesDir: worktreesDir,
+        )..worktreesWatchError = FileSystemException(
+          'Access is denied',
+          worktreesDir,
+          const OSError('Access is denied', 5),
+        );
+        addTearDown(harness.dispose);
+
+        await IOOverrides.runWithIOOverrides(
+          () async {
+            final service = WorkspaceService(
+              settingsService: settingsService,
+              worktreeInspector: GitWorktreeInspector(
+                processRunner: _DynamicPorcelainRunner(() => porcelainOutput),
+              ),
+              worktreeWatchDebounce: const Duration(milliseconds: 20),
+            );
+            addTearDown(service.dispose);
+
+            final added = await service.addProjectFolder(repoDir);
+            final projectId = added.folder.id;
+
+            // Even though worktreesDir.watch threw EACCES (5), commonDir watcher
+            // must remain attached instead of tearing down the whole project watch.
+            expect(harness.activeCommonWatchers, 1);
+            expect(harness.activeWorktreesWatchers, 0);
+
+            // Once the transient EACCES clears, the next commonDir event or
+            // debounced refresh re-attaches the recursive worktrees watcher.
+            harness.worktreesWatchError = null;
+            porcelainOutput = _porcelainWorktrees(<(String, String)>[
+              (repoDir, 'main'),
+              (wt1Dir, 'feat/recovered'),
+            ]);
+
+            final recovered = Completer<void>();
+            void onRecovered() {
+              if (service.workspacesForProject(projectId).length == 2 &&
+                  harness.activeWorktreesWatchers == 1 &&
+                  !recovered.isCompleted) {
+                recovered.complete();
+              }
+            }
+
+            service.addListener(onRecovered);
+            // Mutate an entry directly inside `.git` (`HEAD`) so non-recursive
+            // commonDir watchers on both Windows and Linux (inotify) deliver a
+            // deterministic event and trigger refresh + worktreesSub re-attach.
+            await File(p.join(gitDir, 'HEAD')).writeAsString(
+              'ref: refs/heads/feat/recovered\n',
+            );
+            await recovered.future.timeout(const Duration(seconds: 3));
+            service.removeListener(onRecovered);
+
+            expect(harness.activeCommonWatchers, 1);
+            expect(harness.activeWorktreesWatchers, 1);
+            expect(service.workspacesForProject(projectId).length, 2);
+          },
+          _FaultIOOverrides(harness),
+        );
+      },
+    );
+
+    test(
+      'releases worktreesSub on stream EACCES error and treats EACCES existsSync during refresh as non-existent',
+      () async {
+        final repoDir = p.join(tempRoot.path, 'stream_err_repo');
+        final gitDir = p.join(repoDir, '.git');
+        final worktreesDir = p.join(gitDir, 'worktrees');
+        final wt1Dir = p.join(tempRoot.path, 'stream_err_wt1');
+        await Directory(p.join(worktreesDir, 'wt1')).create(recursive: true);
+        await Directory(wt1Dir).create(recursive: true);
+        await File(p.join(gitDir, 'HEAD')).writeAsString(
+          'ref: refs/heads/main\n',
+        );
+
+        var porcelainOutput = _porcelainWorktrees(<(String, String)>[
+          (repoDir, 'main'),
+          (wt1Dir, 'feat/wt1'),
+        ]);
+        final harness = _WorktreeWatcherFaultHarness(
+          commonDir: gitDir,
+          worktreesDir: worktreesDir,
+        );
+        addTearDown(harness.dispose);
+
+        await IOOverrides.runWithIOOverrides(
+          () async {
+            final service = WorkspaceService(
+              settingsService: settingsService,
+              worktreeInspector: GitWorktreeInspector(
+                processRunner: _DynamicPorcelainRunner(() => porcelainOutput),
+              ),
+              worktreeWatchDebounce: const Duration(milliseconds: 20),
+            );
+            addTearDown(service.dispose);
+
+            final added = await service.addProjectFolder(repoDir);
+            final projectId = added.folder.id;
+            expect(harness.activeCommonWatchers, 1);
+            expect(harness.activeWorktreesWatchers, 1);
+
+            // Inject EACCES error into the active worktrees watcher stream while
+            // wt1Dir is also in STATUS_DELETE_PENDING during refresh.
+            harness.extraExistsErrors[p.normalize(wt1Dir)] =
+                FileSystemException(
+                  'Access is denied',
+                  wt1Dir,
+                  const OSError('Access is denied', 5),
+                );
+            harness.worktreesExistsError = FileSystemException(
+              'Access is denied',
+              worktreesDir,
+              const OSError('Access is denied', 5),
+            );
+
+            final refreshed = Completer<void>();
+            void onRefreshed() {
+              final entries = service.workspacesForProject(projectId);
+              final wtEntry = entries
+                  .where((e) => WorkspaceService.samePath(e.path, wt1Dir))
+                  .firstOrNull;
+              if (wtEntry != null &&
+                  !wtEntry.existsOnDisk &&
+                  !refreshed.isCompleted) {
+                refreshed.complete();
+              }
+            }
+
+            service.addListener(onRefreshed);
+            harness.emitWorktreesError(
+              FileSystemException(
+                'Access is denied',
+                worktreesDir,
+                const OSError('Access is denied', 5),
+              ),
+            );
+            await refreshed.future.timeout(const Duration(seconds: 3));
+            service.removeListener(onRefreshed);
+
+            expect(harness.activeCommonWatchers, 1);
+            expect(harness.activeWorktreesWatchers, 0);
+
+            // Once worktreesDir is confirmed absent (`missing`) and then
+            // recreated, the stream-failure latch clears and worktreesSub
+            // re-attaches cleanly.
+            harness.worktreesExistsError = null;
+            harness.extraExistsErrors.clear();
+            porcelainOutput = _porcelainWorktrees(<(String, String)>[
+              (repoDir, 'main'),
+            ]);
+            await Directory(worktreesDir).delete(recursive: true);
+            await service.refreshProjectWorktrees(projectId);
+            expect(harness.activeCommonWatchers, 1);
+            expect(harness.activeWorktreesWatchers, 0);
+
+            await Directory(
+              p.join(worktreesDir, 'wt2'),
+            ).create(recursive: true);
+            await service.refreshProjectWorktrees(projectId);
+            expect(harness.activeCommonWatchers, 1);
+            expect(harness.activeWorktreesWatchers, 1);
+          },
+          _FaultIOOverrides(harness),
+        );
+      },
+    );
+
+    test(
+      'stops re-attaching worktreesSub after persistent stream errors (no infinite git refresh loop) until worktrees event or directory removal',
+      () async {
+        final repoDir = p.join(tempRoot.path, 'loop_guard_repo');
+        final gitDir = p.join(repoDir, '.git');
+        final worktreesDir = p.join(gitDir, 'worktrees');
+        await Directory(p.join(worktreesDir, 'wt1')).create(recursive: true);
+        await File(p.join(gitDir, 'HEAD')).writeAsString(
+          'ref: refs/heads/main\n',
+        );
+
+        final porcelainOutput = _porcelainWorktrees(<(String, String)>[
+          (repoDir, 'main'),
+        ]);
+        final runner = _DynamicPorcelainRunner(() => porcelainOutput);
+        final harness = _WorktreeWatcherFaultHarness(
+          commonDir: gitDir,
+          worktreesDir: worktreesDir,
+        )..worktreesStreamImmediateError = FileSystemException(
+          'Access is denied',
+          worktreesDir,
+          const OSError('Access is denied', 5),
+        );
+        addTearDown(harness.dispose);
+
+        await IOOverrides.runWithIOOverrides(
+          () async {
+            final service = WorkspaceService(
+              settingsService: settingsService,
+              worktreeInspector: GitWorktreeInspector(processRunner: runner),
+              worktreeWatchDebounce: const Duration(milliseconds: 15),
+            );
+            addTearDown(service.dispose);
+
+            final refreshAfterError = Completer<void>();
+            void onNotify() {
+              if (runner.runCount >= 2 && !refreshAfterError.isCompleted) {
+                refreshAfterError.complete();
+              }
+            }
+
+            service.addListener(onNotify);
+            final added = await service.addProjectFolder(repoDir);
+            final projectId = added.folder.id;
+
+            // Wait for the single debounced refresh scheduled by the first
+            // worktreesSub stream error.
+            await refreshAfterError.future.timeout(const Duration(seconds: 3));
+            service.removeListener(onNotify);
+
+            // Advance across multiple debounce intervals (15ms * 10 = 150ms)
+            // and verify watch() & git refresh counts stay strictly bounded.
+            await Future<void>.delayed(const Duration(milliseconds: 150));
+
+            expect(harness.activeCommonWatchers, 1);
+            expect(harness.activeWorktreesWatchers, 0);
+            expect(harness.worktreesWatchCalls, 1);
+            expect(runner.runCount, 2);
+
+            // Clearing the error alone without a `worktrees` event or confirmed
+            // directory removal must NOT bypass the block on an unrelated refresh.
+            harness.worktreesStreamImmediateError = null;
+            await service.refreshProjectWorktrees(projectId);
+            expect(harness.activeWorktreesWatchers, 0);
+            expect(harness.worktreesWatchCalls, 1);
+
+            // Removing and recreating `.git/worktrees` clears the failure latch
+            // via the surviving commonSub event and re-attaches worktreesSub.
+            final reattached = Completer<void>();
+            void onReattach() {
+              if (harness.activeWorktreesWatchers == 1 &&
+                  !reattached.isCompleted) {
+                reattached.complete();
+              }
+            }
+
+            service.addListener(onReattach);
+            await Directory(worktreesDir).delete(recursive: true);
+            await Directory(
+              p.join(worktreesDir, 'wt2'),
+            ).create(recursive: true);
+            await reattached.future.timeout(const Duration(seconds: 3));
+            service.removeListener(onReattach);
+
+            expect(harness.activeCommonWatchers, 1);
+            expect(harness.activeWorktreesWatchers, 1);
+            expect(harness.worktreesWatchCalls, 2);
+          },
+          _FaultIOOverrides(harness),
+        );
+      },
+    );
+
+    test(
+      'preserves persisted project rootPath when root directory existsSync throws EACCES (OS Error 5) during refreshProjectWorktrees',
+      () async {
+        final repoDir = p.join(tempRoot.path, 'root_eacces_repo');
+        final gitDir = p.join(repoDir, '.git');
+        final worktreesDir = p.join(gitDir, 'worktrees');
+        final wt1Dir = p.join(tempRoot.path, 'root_eacces_wt1');
+        await Directory(p.join(worktreesDir, 'wt1')).create(recursive: true);
+        await Directory(wt1Dir).create(recursive: true);
+        await File(p.join(gitDir, 'HEAD')).writeAsString(
+          'ref: refs/heads/main\n',
+        );
+
+        final porcelainOutput = _porcelainWorktrees(<(String, String)>[
+          (repoDir, 'main'),
+          (wt1Dir, 'feat/surviving-wt'),
+        ]);
+        final harness = _WorktreeWatcherFaultHarness(
+          commonDir: gitDir,
+          worktreesDir: worktreesDir,
+        );
+        addTearDown(harness.dispose);
+
+        await IOOverrides.runWithIOOverrides(
+          () async {
+            final service = WorkspaceService(
+              settingsService: settingsService,
+              worktreeInspector: GitWorktreeInspector(
+                processRunner: _DynamicPorcelainRunner(() => porcelainOutput),
+              ),
+              worktreeWatchDebounce: const Duration(milliseconds: 20),
+            );
+            addTearDown(service.dispose);
+
+            final added = await service.addProjectFolder(
+              repoDir,
+              selectActive: true,
+            );
+            final projectId = added.folder.id;
+            expect(
+              WorkspaceService.samePath(
+                service.findProjectById(projectId)!.rootPath,
+                repoDir,
+              ),
+              isTrue,
+            );
+
+            // Inject transient OS Error 5 (Access is denied) on the project root
+            // directory while a secondary worktree (`wt1Dir`) is healthy.
+            harness.extraExistsErrors[p.normalize(repoDir)] =
+                FileSystemException(
+                  'Access is denied',
+                  repoDir,
+                  const OSError('Access is denied', 5),
+                );
+
+            await service.refreshProjectWorktrees(projectId);
+
+            // Probe failure (EACCES) MUST NOT overwrite the persisted rootPath
+            // or activeWorkspacePath with the secondary worktree.
+            expect(
+              WorkspaceService.samePath(
+                service.findProjectById(projectId)!.rootPath,
+                repoDir,
+              ),
+              isTrue,
+            );
+            expect(
+              WorkspaceService.samePath(
+                settingsService.settings.projectFolders.single.rootPath,
+                repoDir,
+              ),
+              isTrue,
+            );
+            expect(
+              WorkspaceService.samePath(service.activeWorkspacePath!, repoDir),
+              isTrue,
+            );
+          },
+          _FaultIOOverrides(harness),
+        );
+      },
+    );
+  });
+}
+
+String _porcelainWorktrees(List<(String path, String branch)> entries) {
+  final buf = StringBuffer();
+  for (var i = 0; i < entries.length; i++) {
+    final (wtPath, branch) = entries[i];
+    buf
+      ..writeln('worktree $wtPath')
+      ..writeln('HEAD ${'${i + 1}' * 40}')
+      ..writeln('branch refs/heads/$branch')
+      ..writeln();
+  }
+  return buf.toString();
+}
+
+final class _DynamicPorcelainRunner extends NoopProcessRunner {
+  _DynamicPorcelainRunner(this._stdoutProvider);
+
+  final String Function() _stdoutProvider;
+  int runCount = 0;
+
+  @override
+  Future<CommandOutput> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    Duration? timeout,
+  }) async {
+    runCount++;
+    return CommandOutput(exitCode: 0, stdout: _stdoutProvider(), stderr: '');
+  }
+}
+
+final class _FaultIOOverrides extends IOOverrides {
+  _FaultIOOverrides(this._harness);
+
+  final _WorktreeWatcherFaultHarness _harness;
+
+  @override
+  Directory createDirectory(String path) =>
+      _FaultInjectingDirectory(super.createDirectory(path), _harness);
+}
+
+final class _WorktreeWatcherFaultHarness {
+  _WorktreeWatcherFaultHarness({
+    required String commonDir,
+    required String worktreesDir,
+  }) : commonDir = p.normalize(commonDir),
+       worktreesDir = p.normalize(worktreesDir);
+
+  final String commonDir;
+  final String worktreesDir;
+
+  FileSystemException? commonExistsError;
+  FileSystemException? worktreesExistsError;
+  FileSystemException? worktreesWatchError;
+  Object? worktreesStreamImmediateError;
+  final Map<String, FileSystemException> extraExistsErrors =
+      <String, FileSystemException>{};
+
+  final List<StreamController<FileSystemEvent>> _commonControllers =
+      <StreamController<FileSystemEvent>>[];
+  final List<StreamController<FileSystemEvent>> _worktreesControllers =
+      <StreamController<FileSystemEvent>>[];
+
+  int activeCommonWatchers = 0;
+  int activeWorktreesWatchers = 0;
+  int worktreesWatchCalls = 0;
+
+  Stream<FileSystemEvent> wrapCommonWatch(
+    Directory inner, {
+    required int events,
+    required bool recursive,
+  }) {
+    final upstream = inner.watch(events: events, recursive: recursive);
+    StreamSubscription<FileSystemEvent>? sub;
+    late final StreamController<FileSystemEvent> controller;
+    controller = StreamController<FileSystemEvent>(
+      onListen: () {
+        activeCommonWatchers++;
+        sub = upstream.listen(
+          controller.add,
+          onError: controller.addError,
+          onDone: controller.close,
+        );
+      },
+      onCancel: () async {
+        activeCommonWatchers--;
+        await sub?.cancel();
+      },
+    );
+    _commonControllers.add(controller);
+    return controller.stream;
+  }
+
+  Stream<FileSystemEvent> wrapWorktreesWatch(
+    Directory inner, {
+    required int events,
+    required bool recursive,
+  }) {
+    worktreesWatchCalls++;
+    final err = worktreesWatchError;
+    if (err != null) {
+      throw err;
+    }
+    final immediateStreamErr = worktreesStreamImmediateError;
+    if (immediateStreamErr != null) {
+      late final StreamController<FileSystemEvent> controller;
+      controller = StreamController<FileSystemEvent>(
+        onListen: () {
+          activeWorktreesWatchers++;
+          scheduleMicrotask(() {
+            if (!controller.isClosed && controller.hasListener) {
+              controller.addError(immediateStreamErr);
+            }
+          });
+        },
+        onCancel: () {
+          activeWorktreesWatchers--;
+        },
+      );
+      _worktreesControllers.add(controller);
+      return controller.stream;
+    }
+    final upstream = inner.watch(events: events, recursive: recursive);
+    StreamSubscription<FileSystemEvent>? sub;
+    late final StreamController<FileSystemEvent> controller;
+    controller = StreamController<FileSystemEvent>(
+      onListen: () {
+        activeWorktreesWatchers++;
+        sub = upstream.listen(
+          controller.add,
+          onError: controller.addError,
+          onDone: controller.close,
+        );
+      },
+      onCancel: () async {
+        activeWorktreesWatchers--;
+        await sub?.cancel();
+      },
+    );
+    _worktreesControllers.add(controller);
+    return controller.stream;
+  }
+
+  void emitWorktreesError(Object error) {
+    for (final controller in List<StreamController<FileSystemEvent>>.of(
+      _worktreesControllers,
+    )) {
+      if (!controller.isClosed && controller.hasListener) {
+        controller.addError(error);
+      }
+    }
+  }
+
+  FileSystemException? existsErrorFor(String path) {
+    final norm = p.normalize(path);
+    if (WorkspaceService.samePath(norm, worktreesDir)) {
+      return worktreesExistsError;
+    }
+    if (WorkspaceService.samePath(norm, commonDir)) {
+      return commonExistsError;
+    }
+    for (final entry in extraExistsErrors.entries) {
+      if (WorkspaceService.samePath(norm, entry.key)) {
+        return entry.value;
+      }
+    }
+    return null;
+  }
+
+  void dispose() {
+    for (final c in _commonControllers) {
+      unawaited(c.close());
+    }
+    for (final c in _worktreesControllers) {
+      unawaited(c.close());
+    }
+  }
+}
+
+final class _FaultInjectingDirectory implements Directory {
+  _FaultInjectingDirectory(this._inner, this._harness);
+
+  final Directory _inner;
+  final _WorktreeWatcherFaultHarness _harness;
+
+  @override
+  String get path => _inner.path;
+
+  @override
+  Uri get uri => _inner.uri;
+
+  @override
+  Directory get absolute => _FaultInjectingDirectory(_inner.absolute, _harness);
+
+  @override
+  bool get isAbsolute => _inner.isAbsolute;
+
+  @override
+  Directory get parent => _FaultInjectingDirectory(_inner.parent, _harness);
+
+  @override
+  bool existsSync() {
+    final err = _harness.existsErrorFor(path);
+    if (err != null) throw err;
+    return _inner.existsSync();
+  }
+
+  @override
+  Future<bool> exists() async => existsSync();
+
+  @override
+  Stream<FileSystemEvent> watch({
+    int events = FileSystemEvent.all,
+    bool recursive = false,
+  }) {
+    if (WorkspaceService.samePath(path, _harness.commonDir)) {
+      return _harness.wrapCommonWatch(
+        _inner,
+        events: events,
+        recursive: recursive,
+      );
+    }
+    if (WorkspaceService.samePath(path, _harness.worktreesDir)) {
+      return _harness.wrapWorktreesWatch(
+        _inner,
+        events: events,
+        recursive: recursive,
+      );
+    }
+    return _inner.watch(events: events, recursive: recursive);
+  }
+
+  @override
+  Future<Directory> create({bool recursive = false}) =>
+      _inner.create(recursive: recursive);
+
+  @override
+  void createSync({bool recursive = false}) =>
+      _inner.createSync(recursive: recursive);
+
+  @override
+  Future<Directory> createTemp([String? prefix]) => _inner.createTemp(prefix);
+
+  @override
+  Directory createTempSync([String? prefix]) => _inner.createTempSync(prefix);
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) =>
+      _inner.delete(recursive: recursive);
+
+  @override
+  void deleteSync({bool recursive = false}) =>
+      _inner.deleteSync(recursive: recursive);
+
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) => _inner.list(recursive: recursive, followLinks: followLinks);
+
+  @override
+  List<FileSystemEntity> listSync({
+    bool recursive = false,
+    bool followLinks = true,
+  }) => _inner.listSync(recursive: recursive, followLinks: followLinks);
+
+  @override
+  Future<Directory> rename(String newPath) => _inner.rename(newPath);
+
+  @override
+  Directory renameSync(String newPath) => _inner.renameSync(newPath);
+
+  @override
+  Future<String> resolveSymbolicLinks() => _inner.resolveSymbolicLinks();
+
+  @override
+  String resolveSymbolicLinksSync() => _inner.resolveSymbolicLinksSync();
+
+  @override
+  Future<FileStat> stat() => _inner.stat();
+
+  @override
+  FileStat statSync() => _inner.statSync();
 }

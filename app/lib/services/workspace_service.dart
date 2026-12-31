@@ -228,14 +228,14 @@ final class WorkspaceService extends ChangeNotifier {
         path: normalized,
         kind: isMain ? WorkspaceKind.main : WorkspaceKind.worktree,
         branch: branch,
-        existsOnDisk: Directory(normalized).existsSync(),
+        existsOnDisk: _directoryExistsSyncSafe(normalized),
       );
     }
     if (project != null) {
       return GitWorktreeEntry(
         path: normalized,
         kind: isMain ? WorkspaceKind.main : WorkspaceKind.linkedFolder,
-        existsOnDisk: Directory(normalized).existsSync(),
+        existsOnDisk: _directoryExistsSyncSafe(normalized),
       );
     }
     return null;
@@ -261,7 +261,7 @@ final class WorkspaceService extends ChangeNotifier {
           path: project.rootPath,
           kind: WorkspaceKind.main,
           branch: GitWorktreeInspector.resolveHeadBranchSync(project.rootPath),
-          existsOnDisk: Directory(project.rootPath).existsSync(),
+          existsOnDisk: _directoryExistsSyncSafe(project.rootPath),
         ),
       );
     }
@@ -283,7 +283,7 @@ final class WorkspaceService extends ChangeNotifier {
           branch: isWorktree
               ? GitWorktreeInspector.resolveHeadBranchSync(extra)
               : null,
-          existsOnDisk: Directory(extra).existsSync(),
+          existsOnDisk: _directoryExistsSyncSafe(extra),
         ),
       );
     }
@@ -309,8 +309,8 @@ final class WorkspaceService extends ChangeNotifier {
     if (_disposed) return const <GitWorktreeEntry>[];
     _worktreeCache[project.id] = discovered;
 
-    final rootExists = Directory(project.rootPath).existsSync();
-    final healedRoot = !rootExists
+    final rootProbe = _probeDirectorySync(project.rootPath);
+    final healedRoot = rootProbe == _DirectoryProbeState.missing
         ? GitWorktreeInspector.resolveBestSurvivingRoot(discovered)
         : null;
     final effectiveRoot = healedRoot ?? project.rootPath;
@@ -512,7 +512,7 @@ final class WorkspaceService extends ChangeNotifier {
           : null;
       final canonicalRoot =
           mainCheckout != null &&
-              Directory(mainCheckout).existsSync() &&
+              _directoryExistsSyncSafe(mainCheckout) &&
               !_samePath(mainCheckout, normalized)
           ? mainCheckout
           : normalized;
@@ -933,17 +933,37 @@ final class WorkspaceService extends ChangeNotifier {
         _disposeWatcher(project.id);
         continue;
       }
-      final commonDirEntity = Directory(commonDir);
-      if (!commonDirEntity.existsSync()) {
+      if (!_directoryExistsSyncSafe(commonDir)) {
         _disposeWatcher(project.id);
         continue;
       }
       final worktreesDir = p.join(commonDir, 'worktrees');
-      final worktreesExists = Directory(worktreesDir).existsSync();
+      final worktreesProbe = _probeDirectorySync(worktreesDir);
+      final worktreesExists = worktreesProbe == _DirectoryProbeState.exists;
       final existing = _worktreeWatchers[project.id];
-      if (existing != null &&
-          _samePath(existing.gitCommonDir, commonDir) &&
-          existing.watchingWorktreesDir == worktreesExists) {
+      if (existing != null && _samePath(existing.gitCommonDir, commonDir)) {
+        if (worktreesProbe == _DirectoryProbeState.missing) {
+          // Directory confirmed absent: release any handle and clear a prior
+          // stream-error latch so future `git worktree add` recreations attach.
+          existing.detachWorktreesSub();
+          existing.worktreesWatchFailed = false;
+          continue;
+        }
+        if (worktreesProbe == _DirectoryProbeState.probeFailed) {
+          // Release only the recursive `worktrees` watcher handle immediately
+          // so Windows can finish deleting a STATUS_DELETE_PENDING directory,
+          // while keeping `<gitCommonDir>` watched and preserving any latch.
+          existing.detachWorktreesSub();
+          continue;
+        }
+        if (existing.watchingWorktreesDir || existing.worktreesWatchFailed) {
+          continue;
+        }
+        _attachWorktreesSub(
+          projectId: project.id,
+          handle: existing,
+          worktreesDir: worktreesDir,
+        );
         continue;
       }
       _disposeWatcher(project.id);
@@ -969,46 +989,132 @@ final class WorkspaceService extends ChangeNotifier {
     required String worktreesDir,
     required bool watchWorktreesDir,
   }) {
-    StreamSubscription<FileSystemEvent>? commonSub;
-    StreamSubscription<FileSystemEvent>? worktreesSub;
+    final handle = _ProjectWorktreeWatchHandle(gitCommonDir: gitCommonDir);
+    _worktreeWatchers[projectId] = handle;
+
     try {
-      commonSub = Directory(gitCommonDir)
+      handle.commonSub = Directory(gitCommonDir)
           .watch(recursive: false)
           .listen(
             (event) {
+              if (_disposed || !identical(_worktreeWatchers[projectId], handle)) {
+                return;
+              }
               final name = p.basename(event.path);
               if (name == 'worktrees' || name == 'HEAD') {
                 if (name == 'worktrees') {
-                  _syncWorktreeWatchers();
+                  handle.worktreesWatchFailed = false;
+                  try {
+                    _syncWorktreeWatchers();
+                  } on FileSystemException {
+                    // Transient directory deletion / EACCES race; the scheduled
+                    // refresh below will reconcile watcher state once settled.
+                  }
                 }
                 _scheduleWorktreeRefresh(projectId);
               }
             },
-            onError: (_) {},
-            cancelOnError: false,
+            onError: (_) {
+              if (_disposed || !identical(_worktreeWatchers[projectId], handle)) {
+                return;
+              }
+              _disposeWatcher(projectId);
+            },
+            onDone: () {
+              if (_disposed || !identical(_worktreeWatchers[projectId], handle)) {
+                return;
+              }
+              _disposeWatcher(projectId);
+            },
+            cancelOnError: true,
           );
-      if (watchWorktreesDir) {
-        worktreesSub = Directory(worktreesDir)
-            .watch(recursive: true)
-            .listen(
-              (_) => _scheduleWorktreeRefresh(projectId),
-              onError: (_) {},
-              cancelOnError: false,
-            );
-      }
     } catch (_) {
-      unawaited(commonSub?.cancel());
-      unawaited(worktreesSub?.cancel());
+      if (identical(_worktreeWatchers[projectId], handle)) {
+        _worktreeWatchers.remove(projectId);
+      }
+      handle.dispose();
       return;
     }
 
-    _worktreeWatchers[projectId] = _ProjectWorktreeWatchHandle(
-      gitCommonDir: gitCommonDir,
-      watchingWorktreesDir: watchWorktreesDir,
-      commonSub: commonSub,
-      worktreesSub: worktreesSub,
-    );
+    if (watchWorktreesDir) {
+      _attachWorktreesSub(
+        projectId: projectId,
+        handle: handle,
+        worktreesDir: worktreesDir,
+      );
+    }
   }
+
+  void _attachWorktreesSub({
+    required String projectId,
+    required _ProjectWorktreeWatchHandle handle,
+    required String worktreesDir,
+  }) {
+    handle.detachWorktreesSub();
+    final epoch = ++handle.worktreesEpoch;
+    try {
+      handle.worktreesSub = Directory(worktreesDir)
+          .watch(recursive: true)
+          .listen(
+            (_) {
+              if (_disposed ||
+                  !identical(_worktreeWatchers[projectId], handle) ||
+                  handle.worktreesEpoch != epoch) {
+                return;
+              }
+              _scheduleWorktreeRefresh(projectId);
+            },
+            onError: (_) {
+              if (_disposed ||
+                  !identical(_worktreeWatchers[projectId], handle) ||
+                  handle.worktreesEpoch != epoch) {
+                return;
+              }
+              handle.worktreesWatchFailed = true;
+              handle.detachWorktreesSub();
+              _scheduleWorktreeRefresh(projectId);
+            },
+            onDone: () {
+              if (_disposed ||
+                  !identical(_worktreeWatchers[projectId], handle) ||
+                  handle.worktreesEpoch != epoch) {
+                return;
+              }
+              handle.worktreesWatchFailed = true;
+              handle.detachWorktreesSub();
+              _scheduleWorktreeRefresh(projectId);
+            },
+            cancelOnError: true,
+          );
+    } catch (_) {
+      // TOCTOU race (e.g., Win32 STATUS_DELETE_PENDING errno 5 or ENOENT
+      // between existsSync and watch): keep `commonSub` alive without throwing.
+      handle.detachWorktreesSub();
+    }
+  }
+
+  /// Probes [dirPath] with three-state semantics so callers can distinguish a
+  /// confirmed missing directory from a transient [FileSystemException] (such
+  /// as Win32 `STATUS_DELETE_PENDING` / `OS Error: Access is denied, errno 5`).
+  static _DirectoryProbeState _probeDirectorySync(String dirPath) {
+    try {
+      return Directory(dirPath).existsSync()
+          ? _DirectoryProbeState.exists
+          : _DirectoryProbeState.missing;
+    } on FileSystemException {
+      return _DirectoryProbeState.probeFailed;
+    }
+  }
+
+  /// Safely checks whether [dirPath] currently exists as a directory.
+  ///
+  /// For read-only display/watcher probing, treats transient
+  /// [FileSystemException]s as absent so watcher reconciliation releases stale
+  /// handles cleanly and never throws uncaught exceptions out of stream
+  /// callbacks. Callers performing destructive or persistent mutations (such as
+  /// `rootPath` auto-healing) must use [_probeDirectorySync] directly.
+  static bool _directoryExistsSyncSafe(String dirPath) =>
+      _probeDirectorySync(dirPath) == _DirectoryProbeState.exists;
 
   void _scheduleWorktreeRefresh(String projectId) {
     if (_disposed) return;
@@ -1050,21 +1156,40 @@ final class WorkspaceService extends ChangeNotifier {
   }
 }
 
+enum _DirectoryProbeState { exists, missing, probeFailed }
+
 final class _ProjectWorktreeWatchHandle {
-  const _ProjectWorktreeWatchHandle({
-    required this.gitCommonDir,
-    required this.watchingWorktreesDir,
-    required this.commonSub,
-    this.worktreesSub,
-  });
+  _ProjectWorktreeWatchHandle({required this.gitCommonDir});
 
   final String gitCommonDir;
-  final bool watchingWorktreesDir;
-  final StreamSubscription<FileSystemEvent> commonSub;
-  final StreamSubscription<FileSystemEvent>? worktreesSub;
+  StreamSubscription<FileSystemEvent>? commonSub;
+  StreamSubscription<FileSystemEvent>? worktreesSub;
+  int worktreesEpoch = 0;
+
+  /// Latched when `worktreesSub` terminates with a stream error/close so
+  /// `_syncWorktreeWatchers` does not enter an unbounded detach -> refresh ->
+  /// re-attach loop while the directory remains unreadable. Cleared only when
+  /// `<gitCommonDir>` observes a `worktrees` event or the directory is
+  /// confirmed absent ([_DirectoryProbeState.missing]).
+  bool worktreesWatchFailed = false;
+
+  bool get watchingWorktreesDir => worktreesSub != null;
+
+  void detachWorktreesSub() {
+    worktreesEpoch++;
+    final sub = worktreesSub;
+    worktreesSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+  }
 
   void dispose() {
-    unawaited(commonSub.cancel());
-    unawaited(worktreesSub?.cancel());
+    detachWorktreesSub();
+    final sub = commonSub;
+    commonSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
   }
 }
