@@ -29,7 +29,7 @@ const List<String> _forbiddenPubspecDeps = <String>[
 ];
 
 void main() {
-  test('polyglot_ui_kit enforces desktop/FFI-free imports, pubspec, and 1,500 LOC ceiling', () {
+  test('polyglot_ui_kit enforces desktop/FFI-free imports and pubspec deps', () {
     final violations = collectDesktopFreeBoundaryViolations(
       packageName: 'polyglot_ui_kit',
       forbiddenImportPatterns: _forbiddenImports,

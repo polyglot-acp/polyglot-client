@@ -3,13 +3,19 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-/// ADR 0003 & ADR 0010 automated architecture boundary guardrails.
+/// ADR 0003, ADR 0010, ADR 0015 & ADR 0016 automated architecture boundary guardrails.
 ///
 /// Enforces:
 /// 1. Strict downward-only layer imports (`infra` / `agents` -> `session` -> `services` -> `ui`).
 /// 2. Zero Flutter widget/material/cupertino (`flutter/*`, `material_ui/*`, `cupertino_ui/*`) imports outside `ui/` (shrink-only legacy baseline).
 /// 3. Zero direct `ui/` imports of `polyglot_db.dart` (`session/polyglot_db.dart`).
-/// 4. Shrink-only monolith file-size ratchet (`<= 1,500` LOC for all non-baseline files).
+/// 4. ADR 0015 host memory governance (bounded static caches, Composition Root registry coverage, cold-read isolation).
+/// 5. ADR 0016 `knowledge/` decoupling from `polyglot_db.dart`, `ui/`, and Flutter widget packages.
+///
+/// Structural decomposition health (acyclicity, anti-fake-split `part` checks,
+/// and advisory fan-out/complexity signals) is enforced by org-wide
+/// `polyglot_guard` (`polyglot-acp/.github` `reusable-guard.yml`) rather than
+/// mechanical per-file line ceilings.
 ///
 /// Legacy entries listed below are **shrink-only baselines**:
 /// - Adding new violations fails CI immediately.
@@ -24,8 +30,6 @@ const Map<String, int> _layerRank = <String, int>{
   'ui': 4,
 };
 
-const int _defaultMaxHandwrittenLines = 1500;
-
 /// Legacy ADR 0003 upward layer imports (Phase 1 completed: 0).
 const Set<String> _legacyUpwardImportBaseline = <String>{};
 
@@ -39,49 +43,6 @@ const Set<String> _legacyUiDbImportBaseline = <String>{};
 /// this entry to reach zero.
 const Set<String> _legacyNonUiWidgetImportBaseline = <String>{
   'infra/cef_browser_engine.dart -> package:material_ui/material_ui.dart',
-};
-
-/// Shrink-only line ceilings for legacy files that already exceeded 1,500 LOC when ADR 0010 landed.
-///
-/// Each ceiling includes a small bugfix grace margin above the initial baseline; when a file
-/// is decomposed below 1,500 LOC, remove it from this map.
-const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
-  'agents/agent_adapter.dart': 1850,
-  'infra/computer_use_engine.dart': 2350,
-  'infra/managed_cdp_browser.dart': 2300,
-  'infra/polyglot_local_api_server.dart': 2450,
-  'services/app_settings.dart': 3350,
-  'services/built_in_browser_service.dart': 2150,
-  'services/computer_use_service.dart': 1950,
-  'services/local_api_service.dart': 1900,
-  'services/relay/relay_host_handler.dart': 1950,
-  'services/shell_assistant_service.dart': 2000,
-  'services/web_chip_actions.dart': 1700,
-  'services/web_chip_yaml_plugin.dart': 3500,
-  'session/hub_session_mapper.dart': 2100,
-  'session/polyglot_db.dart': 2400,
-  'session/transcript_models.dart': 3200,
-  'ui/design/astrodynamics_plate.dart': 1800,
-  'ui/design/atmosphere_backdrop.dart': 3400,
-  'ui/design/web_chip_presets.dart': 2900,
-  'ui/design/web_chip_site_theme.dart': 2750,
-  'ui/features/browser/docked_browser_tab.dart': 2150,
-  'ui/features/composer/composer_focus_dialog.dart': 1800,
-  'ui/features/composer/composer_overlays.dart': 2550,
-  'ui/features/graph/turn_graph_tab.dart': 3550,
-  'ui/features/preview/plugins/code_diff_preview_plugin.dart': 1600,
-  'ui/features/quick_prompt/quick_prompt_panel_app.dart': 1700,
-  'ui/features/review/diff_view.dart': 2000,
-  'ui/features/review/review_tab.dart': 1800,
-  'ui/features/settings/computer_use_settings_tab.dart': 1850,
-  'ui/features/settings/settings_dialog.dart': 3250,
-  'ui/features/settings/web_chips_settings_tab.dart': 2400,
-  'ui/features/transcript/anchor_side_branches_strip.dart': 1600,
-  'ui/features/transcript/markdown_view.dart': 2550,
-  'ui/features/transcript/tool_call_row.dart': 2150,
-  'ui/features/transcript/web_chip_interactive_card.dart': 1900,
-  'ui/features/usage/usage_widgets.dart': 2250,
-  'ui/shell/sidebar_panel.dart': 3200,
 };
 
 /// Shrink-only allowlist of static mutable Map/LinkedHashMap/Set fields in `app/lib/`
@@ -546,48 +507,6 @@ void main() {
         isEmpty,
         reason:
             'Resolved UI -> DB imports must be removed from _legacyUiDbImportBaseline:\n'
-            '${staleBaseline.join('\n')}',
-      );
-    });
-
-    test('enforces shrink-only file-size ratchet for handwritten Dart files', () {
-      final exceeded = <String>[];
-      final staleBaseline = <String>[];
-      final observedFiles = <String, int>{};
-
-      for (final file in sourceFiles) {
-        final rel = _toRelativePosix(libDir, file.path);
-        final lineCount = file.readAsLinesSync().length;
-        observedFiles[rel] = lineCount;
-
-        final ceiling =
-            _legacyMonolithLineCeilings[rel] ?? _defaultMaxHandwrittenLines;
-        if (lineCount > ceiling) {
-          exceeded.add('$rel ($lineCount LOC > ceiling $ceiling)');
-        }
-      }
-
-      for (final entry in _legacyMonolithLineCeilings.entries) {
-        final actual = observedFiles[entry.key];
-        if (actual == null || actual <= _defaultMaxHandwrittenLines) {
-          staleBaseline.add(
-            '${entry.key} (actual: ${actual ?? 'removed'}, ceiling: ${entry.value})',
-          );
-        }
-      }
-
-      expect(
-        exceeded,
-        isEmpty,
-        reason:
-            'Files exceeded the ADR 0010 LOC ceiling; decompose instead of expanding monoliths:\n'
-            '${exceeded.join('\n')}',
-      );
-      expect(
-        staleBaseline,
-        isEmpty,
-        reason:
-            'Decomposed or removed monoliths must be deleted from _legacyMonolithLineCeilings:\n'
             '${staleBaseline.join('\n')}',
       );
     });

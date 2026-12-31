@@ -13,4 +13,4 @@ Platform-agnostic Flutter presentation library shared across Polyglot Desktop (`
 - **Zero desktop native plugins:** Must NOT import `window_manager`, `nativeapi`, `desktop_webview_window`, `webview_cef`, or `file_selector`.
 - **Zero FFI coupling:** Must NOT import `dart:ffi`, `package:ffi/`, or `package:acp/acp.dart` (use `package:acp/models.dart` for pure DTO types).
 - **Zero app coupling:** Must NOT import `package:polyglot/...`.
-- **Line ceiling:** Every Dart library in `lib/` must stay `<= 1,500` LOC ([ADR 0010](../../docs/adr/0010-dart-client-governance-and-ui-decomposition.md)).
+- **Structural governance:** Dependency acyclicity, anti-fake-split Dart `part` gates, and advisory structural health telemetry are enforced by org-wide `polyglot_guard` (`polyglot-acp/.github` `reusable-guard.yml`).

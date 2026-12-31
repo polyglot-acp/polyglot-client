@@ -39,7 +39,7 @@ const List<String> _forbiddenPubspecDeps = <String>[
 
 void main() {
   group('ADR 0011 desktop-free boundary guardrails (polyglot_core)', () {
-    test('enforces forbidden imports, pubspec deps, and 1,500 LOC ceiling', () {
+    test('enforces forbidden imports and pubspec deps', () {
       final violations = collectDesktopFreeBoundaryViolations(
         packageName: 'polyglot_core',
         forbiddenImportPatterns: _forbiddenImports,
