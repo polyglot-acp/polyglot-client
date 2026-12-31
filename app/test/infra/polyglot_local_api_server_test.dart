@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/infra/acpd_ffi_service.dart';
+import 'package:polyglot/infra/local_api/local_api_mcp_tool_schemas.dart';
 import 'package:polyglot/infra/local_mcp_extension.dart';
 import 'package:polyglot/infra/polyglot_local_api_server.dart';
 import 'package:polyglot_core/polyglot_core.dart';
@@ -399,6 +401,8 @@ final class _FakePolyglotLocalApiDelegate implements PolyglotLocalApiDelegate {
 
 final class _FakeMcpExtension implements LocalMcpExtensionProvider {
   _FakeMcpExtension({
+    this.toolName = 'polyglot_ext_echo',
+    this.customToolDefinitions,
     LocalApiResponse? response,
   }) : response =
            response ??
@@ -407,7 +411,8 @@ final class _FakeMcpExtension implements LocalMcpExtensionProvider {
              'fromExtension': true,
            });
 
-  final String toolName = 'polyglot_ext_echo';
+  final String toolName;
+  final List<Map<String, Object?>>? customToolDefinitions;
   final LocalApiResponse response;
   final List<
     ({
@@ -428,18 +433,20 @@ final class _FakeMcpExtension implements LocalMcpExtensionProvider {
       >[];
 
   @override
-  List<Map<String, Object?>> get toolDefinitions => <Map<String, Object?>>[
-    <String, Object?>{
-      'name': toolName,
-      'description': 'Synthetic extension tool for unit tests.',
-      'inputSchema': <String, Object?>{
-        'type': 'object',
-        'properties': <String, Object?>{
-          'value': <String, Object?>{'type': 'string'},
+  List<Map<String, Object?>> get toolDefinitions =>
+      customToolDefinitions ??
+      <Map<String, Object?>>[
+        <String, Object?>{
+          'name': toolName,
+          'description': 'Synthetic extension tool for unit tests.',
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'value': <String, Object?>{'type': 'string'},
+            },
+          },
         },
-      },
-    },
-  ];
+      ];
 
   @override
   bool handlesTool(String name) => name == toolName;
@@ -1209,7 +1216,8 @@ void main() {
           expect(ping.jsonBody['result'], const <String, Object?>{});
         }
 
-        // initialize defaults protocolVersion when omitted and echoes appVersion.
+        // initialize defaults protocolVersion when omitted, echoes appVersion,
+        // and includes canonical instructions from Rust acpd-ffi (ADR 0005).
         final initDefault = await _postMcpRpc(
           client,
           server,
@@ -1234,6 +1242,15 @@ void main() {
                 .cast<String, Object?>();
         expect(serverInfo['name'], PolyglotLocalApiServer.mcpServerName);
         expect(serverInfo['version'], '2.3.4-test');
+        expect(initResult['instructions'], isA<String>());
+        expect(
+          initResult['instructions']! as String,
+          contains('ASYNC-FIRST DISPATCH RULE'),
+        );
+        expect(
+          initResult['instructions']! as String,
+          contains('bypassPermissions'),
+        );
 
         // Unknown RPC method -> -32601.
         final unknownMethod = await _postMcpRpc(
@@ -2008,6 +2025,219 @@ void main() {
             expect(res.body['ok'], isFalse, reason: '$badArgs');
           }
           expect(delegate.calls, isEmpty);
+        },
+      );
+
+      test(
+        'sources core MCP tool schemas and polyglot_set_ui_mode from Rust acpd-ffi while preserving Desktop overlays and custom extension nodeId bounds',
+        () async {
+          final rustSpec = AcpdFfiService.tryLoadSharedMcpProtocolSpec();
+          expect(
+            rustSpec,
+            isNotNull,
+            reason:
+                'Pinned acpd-ffi shared library must be staged for Desktop MCP SoT tests',
+          );
+
+          final customNodeIdExt = _FakeMcpExtension(
+            toolName: 'polyglot_ext_custom_node',
+            customToolDefinitions: const <Map<String, Object?>>[
+              <String, Object?>{
+                'name': 'polyglot_ext_custom_node',
+                'description': 'Extension with custom bounded nodeId.',
+                'inputSchema': <String, Object?>{
+                  'type': 'object',
+                  'properties': <String, Object?>{
+                    'nodeId': <String, Object?>{
+                      'type': 'string',
+                      'maxLength': 128,
+                    },
+                  },
+                },
+              },
+            ],
+          );
+          server.registerMcpExtension(customNodeIdExt);
+
+          final listRpc = await _postMcpRpc(
+            client,
+            server,
+            payload: const <String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 101,
+              'method': 'tools/list',
+            },
+          );
+          expect(listRpc.statusCode, HttpStatus.ok);
+          final tools =
+              ((listRpc.jsonBody['result']! as Map)['tools']! as List<Object?>)
+                  .cast<Map<Object?, Object?>>();
+          final byName = <String, Map<String, Object?>>{
+            for (final t in tools)
+              t['name']! as String: t.cast<String, Object?>(),
+          };
+          expect(byName.length, tools.length, reason: 'No duplicate tool names');
+          expect(
+            byName.length,
+            rustSpec!.coreTools.length + 2,
+            reason:
+                '18 Rust core tools + polyglot_set_ui_mode + 1 registered host extension',
+          );
+          expect(byName.containsKey('polyglot_set_cot_visibility'), isFalse);
+
+          // Rust SoT permission symmetry + Desktop additive orchestration overlay.
+          final createProps =
+              ((byName['polyglot_create_session']!['inputSchema']!
+                      as Map)['properties']!
+                  as Map<Object?, Object?>);
+          expect(
+            createProps.keys,
+            containsAll(<String>[
+              'bypassPermissions',
+              'initialPrompt',
+              'reasoningEffort',
+              'notifyParentOnComplete',
+              'nodeId',
+            ]),
+          );
+          final sendProps =
+              ((byName['polyglot_send_to_session']!['inputSchema']!
+                      as Map)['properties']!
+                  as Map<Object?, Object?>);
+          expect(
+            sendProps.keys,
+            containsAll(<String>[
+              'bypassPermissions',
+              'notifyParentOnComplete',
+              'nodeId',
+            ]),
+          );
+
+          // polyglot_set_ui_mode comes from Rust standardExtensionTools (includes showCot & nodeId).
+          final uiModeProps =
+              ((byName['polyglot_set_ui_mode']!['inputSchema']!
+                      as Map)['properties']!
+                  as Map<Object?, Object?>);
+          expect(
+            uiModeProps.keys,
+            containsAll(<String>['mode', 'force', 'showCot', 'nodeId']),
+          );
+
+          // Extension declaring its own bounded nodeId retains its custom constraints.
+          final extNodeId =
+              (((byName[customNodeIdExt.toolName]!['inputSchema']!
+                              as Map)['properties']!
+                          as Map)['nodeId']!
+                      as Map<Object?, Object?>)
+                  .cast<String, Object?>();
+          expect(extNodeId['maxLength'], 128);
+        },
+      );
+
+      test(
+        'supports stubbed or unavailable mcpProtocolSpecProvider cleanly for initialize and host extensions',
+        () async {
+          final stubSpec = AcpdMcpProtocolSpec(
+            serverName: 'polyglot_app',
+            defaultProtocolVersion: '2026-01-01',
+            instructions: 'Stubbed Rust MCP instructions.',
+            coreTools: const <Map<String, Object?>>[
+              <String, Object?>{
+                'name': 'polyglot_list_nodes',
+                'description': 'Stub list nodes.',
+                'inputSchema': <String, Object?>{
+                  'type': 'object',
+                  'properties': <String, Object?>{},
+                },
+              },
+            ],
+            standardExtensionTools: const <String, Map<String, Object?>>{},
+          );
+
+          final stubServer = PolyglotLocalApiServer(
+            delegate: delegate,
+            mcpProtocolSpecProvider: () => stubSpec,
+          )..registerMcpExtension(_FakeMcpExtension());
+          await stubServer.ensureStarted();
+          addTearDown(stubServer.close);
+
+          final stubInit = await _postMcpRpc(
+            client,
+            stubServer,
+            payload: const <String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 1,
+              'method': 'initialize',
+            },
+          );
+          final stubInitResult =
+              (stubInit.jsonBody['result']! as Map<Object?, Object?>)
+                  .cast<String, Object?>();
+          expect(stubInitResult['protocolVersion'], '2026-01-01');
+          expect(
+            stubInitResult['instructions'],
+            'Stubbed Rust MCP instructions.',
+          );
+
+          final stubList = await _postMcpRpc(
+            client,
+            stubServer,
+            payload: const <String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 2,
+              'method': 'tools/list',
+            },
+          );
+          final stubTools =
+              ((stubList.jsonBody['result']! as Map)['tools']! as List<Object?>)
+                  .cast<Map<Object?, Object?>>();
+          expect(
+            stubTools.map((t) => t['name']),
+            equals(<String>['polyglot_list_nodes', 'polyglot_ext_echo']),
+          );
+
+          // Unavailable FFI (spec == null) falls back cleanly without crashing.
+          final nullSpecServer = PolyglotLocalApiServer(
+            delegate: delegate,
+            mcpProtocolSpecProvider: () => null,
+          )..registerMcpExtension(_FakeMcpExtension());
+          await nullSpecServer.ensureStarted();
+          addTearDown(nullSpecServer.close);
+
+          final nullInit = await _postMcpRpc(
+            client,
+            nullSpecServer,
+            payload: const <String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 3,
+              'method': 'initialize',
+            },
+          );
+          final nullInitResult =
+              (nullInit.jsonBody['result']! as Map<Object?, Object?>)
+                  .cast<String, Object?>();
+          expect(
+            nullInitResult['protocolVersion'],
+            kFallbackLocalApiMcpProtocolVersion,
+          );
+          expect(nullInitResult.containsKey('instructions'), isFalse);
+
+          final nullList = await _postMcpRpc(
+            client,
+            nullSpecServer,
+            payload: const <String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 4,
+              'method': 'tools/list',
+            },
+          );
+          final nullTools =
+              ((nullList.jsonBody['result']! as Map)['tools']! as List<Object?>)
+                  .cast<Map<Object?, Object?>>();
+          expect(
+            nullTools.map((t) => t['name']),
+            equals(<String>['polyglot_ext_echo']),
+          );
         },
       );
     },

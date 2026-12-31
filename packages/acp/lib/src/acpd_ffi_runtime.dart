@@ -5,6 +5,7 @@ import 'dart:ffi';
 import 'package:ffi/ffi.dart';
 
 import 'acpd_ffi_bindings.dart';
+import 'acpd_mcp_spec.dart';
 import 'json_helpers.dart';
 
 /// Exception thrown when an `acpd-ffi` native call fails.
@@ -93,6 +94,22 @@ final class AcpdFfiRuntime {
   /// Stream of outgoing Polyglot Node/Hub Protocol v1 envelopes pushed
   /// asynchronously from the embedded Rust `AcpdEngine` with zero polling.
   Stream<Map<String, Object?>> get engineEvents => _engineEvents.stream;
+
+  /// Loads the canonical `polyglot_app` MCP protocol specification from Rust
+  /// `acpd-core::mcp` (`ADR 0005`).
+  AcpdMcpProtocolSpec loadMcpProtocolSpec() => bindings.loadMcpProtocolSpec();
+
+  /// Validates and canonicalizes a `polyglot_app` MCP `tools/call` invocation
+  /// against Rust `acpd-core::mcp` (`ADR 0005`).
+  AcpdMcpToolValidationResult validateMcpToolCall(
+    String toolName,
+    Map<String, Object?> arguments, {
+    List<String> enabledExtensions = const <String>[],
+  }) => bindings.validateMcpToolCall(
+    toolName,
+    arguments,
+    enabledExtensions: enabledExtensions,
+  );
 
   /// Parses and validates a declarative `spec/providers/*.yaml` manifest via
   /// Rust `acpd-core`.
