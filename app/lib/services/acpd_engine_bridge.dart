@@ -504,6 +504,7 @@ final class AcpdEngineBridge
     int? delegationDepth,
     List<String> delegationChain = const [],
     bool? notifyParentOnComplete,
+    String? dispatchId,
     List<Map<String, Object?>>? mcpServers,
     Object? systemPrompt,
     Map<String, String>? envOverrides,
@@ -532,6 +533,8 @@ final class AcpdEngineBridge
     'delegationDepth': ?delegationDepth,
     if (delegationChain.isNotEmpty) 'delegationChain': delegationChain,
     'notifyParentOnComplete': ?notifyParentOnComplete,
+    if (dispatchId != null && dispatchId.trim().isNotEmpty)
+      'dispatchId': dispatchId.trim(),
     'mcpServers': ?mcpServers,
     'systemPrompt': ?systemPrompt,
     'envOverrides': ?envOverrides,
@@ -559,6 +562,53 @@ final class AcpdEngineBridge
     'sessionId': sessionId,
     'taskId': taskId,
   });
+
+  /// Sends a host-local `orchestration.wakeup.control` RPC (`register`,
+  /// `complete_sync`, or `observe`) to synchronize First-Wins `dispatchId` and
+  /// monotonic child-turn watermarks into embedded `acpd-core` (`PLG-44`).
+  ///
+  /// Awaits the local engine `ack` (with a short bounded timeout) so `register`
+  /// establishes strict happens-before ordering ahead of `prompt.send` /
+  /// `node.mcp.call` on `acpd-ffi`'s multi-threaded Tokio runtime, while
+  /// gracefully swallowing unsupported/unavailable errors on pre-PLG-44 binaries.
+  Future<void> sendWakeupControl({
+    required String action,
+    required String parentSessionId,
+    String? dispatchId,
+    bool waitForTurn = false,
+    bool completed = false,
+    String? childNodeId,
+    String? childSessionId,
+    int? observedMainlineEpoch,
+    int? observedTurnIndex,
+  }) async {
+    if (!isAvailable) return;
+    try {
+      await sendRpc(
+        HubMessageType.orchestrationWakeupControl,
+        <String, Object?>{
+          'action': action,
+          'parentSessionId': parentSessionId,
+          if (dispatchId != null && dispatchId.trim().isNotEmpty)
+            'dispatchId': dispatchId.trim(),
+          if (waitForTurn) 'waitForTurn': true,
+          if (completed) 'completed': true,
+          if (childNodeId != null && childNodeId.trim().isNotEmpty)
+            'childNodeId': childNodeId.trim(),
+          if (childSessionId != null && childSessionId.trim().isNotEmpty)
+            'childSessionId': childSessionId.trim(),
+          if (observedMainlineEpoch != null && observedMainlineEpoch >= 0)
+            'observedMainlineEpoch': observedMainlineEpoch,
+          if (observedTurnIndex != null && observedTurnIndex > 0)
+            'observedTurnIndex': observedTurnIndex,
+        },
+        timeout: const Duration(seconds: 2),
+      );
+    } catch (_) {
+      // Best-effort compatibility with pre-PLG-44 acpd-ffi binaries or
+      // transiently detached parent sessions.
+    }
+  }
 
   @override
   Future<Map<String, Object?>> controlQueue({

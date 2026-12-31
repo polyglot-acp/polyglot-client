@@ -180,7 +180,12 @@ final class LocalApiMcpExecutor {
       ),
       'polyglot_update_session' => _updateSession(delegate, args),
       'polyglot_delete_session' => _deleteSession(delegate, args),
-      'polyglot_read_session' => _readSession(delegate, args),
+      'polyglot_read_session' => _readSession(
+        delegate,
+        args,
+        callerNodeId: callerNodeId,
+        callerSessionId: callerSessionId,
+      ),
       'polyglot_search_sessions' => _searchSessions(delegate, args),
       'polyglot_read_session_diffs' => _readSessionDiffs(delegate, args),
       'polyglot_send_to_session' => _sendToSession(
@@ -268,8 +273,10 @@ final class LocalApiMcpExecutor {
 
   static Future<LocalApiResponse> _readSession(
     PolyglotLocalApiDelegate delegate,
-    Map<String, Object?> args,
-  ) async {
+    Map<String, Object?> args, {
+    String? callerNodeId,
+    String? callerSessionId,
+  }) async {
     final sessionId = args['id'] ?? args['sessionId'];
     if (sessionId is! String || sessionId.trim().isEmpty) {
       return LocalApiResponse.error(
@@ -289,6 +296,8 @@ final class LocalApiMcpExecutor {
       maxCharsPerEntry: _optionalInt(args, 'maxCharsPerEntry'),
       scope: _optionalString(args, 'scope') ?? 'mainline',
       branchId: _optionalString(args, 'branchId'),
+      callerNodeId: callerNodeId,
+      callerSessionId: callerSessionId,
     );
   }
 
@@ -355,6 +364,7 @@ final class LocalApiMcpExecutor {
       callerNodeId: callerNodeId,
       callerSessionId: callerSessionId,
       notifyParentOnComplete: _optionalBool(args, 'notifyParentOnComplete'),
+      dispatchId: _optionalString(args, 'dispatchId'),
       waitForTurn: args['waitForTurn'] == true,
       timeoutSec: _optionalInt(args, 'timeoutSec'),
       queueIfBusy: _optionalBool(args, 'queueIfBusy') ?? true,

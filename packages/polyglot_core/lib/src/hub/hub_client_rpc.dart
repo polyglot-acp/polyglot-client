@@ -1091,11 +1091,13 @@ extension HubClientTransportRpc on HubClientTransport {
     int timeoutSec = 30,
     List<String> delegationChain = const <String>[],
     bool notifyParentOnComplete = false,
+    String? dispatchId,
   }) async {
     final effectiveCaller = (callerNodeId != null && callerNodeId.isNotEmpty)
         ? callerNodeId
         : (_resolveConfig()?.localNodeId ?? '');
     final cleanCallerSessionId = callerSessionId?.trim();
+    final cleanDispatchId = dispatchId?.trim();
     final env = HubEnvelope(
       type: HubMessageType.sendToSession,
       nodeId: targetNodeId,
@@ -1115,6 +1117,8 @@ extension HubClientTransportRpc on HubClientTransport {
         'timeoutSec': timeoutSec,
         if (delegationChain.isNotEmpty) 'delegationChain': delegationChain,
         if (notifyParentOnComplete) 'notifyParentOnComplete': true,
+        if (cleanDispatchId != null && cleanDispatchId.isNotEmpty)
+          'dispatchId': cleanDispatchId,
       },
     );
     return sendDispatchRpc(

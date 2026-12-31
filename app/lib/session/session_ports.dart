@@ -96,6 +96,7 @@ abstract interface class AcpdSessionBridgePort {
     int? delegationDepth,
     List<String> delegationChain = const [],
     bool? notifyParentOnComplete,
+    String? dispatchId,
     List<Map<String, Object?>>? mcpServers,
     Object? systemPrompt,
     Map<String, String>? envOverrides,

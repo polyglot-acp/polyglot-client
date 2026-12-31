@@ -116,6 +116,8 @@ abstract interface class PolyglotLocalApiDelegate {
     int? maxCharsPerEntry,
     String scope = 'mainline',
     String? branchId,
+    String? callerNodeId,
+    String? callerSessionId,
   });
 
   Future<LocalApiResponse> searchSessions({
@@ -142,6 +144,7 @@ abstract interface class PolyglotLocalApiDelegate {
     String? callerNodeId,
     String? callerSessionId,
     bool? notifyParentOnComplete,
+    String? dispatchId,
     bool waitForTurn = false,
     int? timeoutSec,
     bool queueIfBusy = true,

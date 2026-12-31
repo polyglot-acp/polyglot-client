@@ -14,6 +14,7 @@ import '../infra/host_memory_governance.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../session/session_controller.dart';
 import '../session/transcript_models.dart';
+import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
 import 'workspace_service.dart';
 
@@ -79,17 +80,25 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     required this.settingsService,
     required this.agentRegistry,
     required this.getSessionManager,
+    this.acpdEngineBridge,
+    CrossSessionWakeupGate? wakeupGate,
     this.approvalHandler,
     this.onApprovalRequested,
     this.memoryRegistry,
     this.approvalTimeout = const Duration(minutes: 5),
     String? appVersionOverride,
-  }) : _appVersion = appVersionOverride ?? DiagnosticsBundleBuilder.appVersion;
+  }) : wakeupGate = wakeupGate ?? CrossSessionWakeupGate(),
+       _appVersion = appVersionOverride ?? DiagnosticsBundleBuilder.appVersion;
 
   final WorkspaceService workspaceService;
   final SettingsService settingsService;
   final AgentRegistry agentRegistry;
   final SessionManager Function() getSessionManager;
+  final AcpdEngineBridge? acpdEngineBridge;
+
+  /// Caller-side First-Wins `dispatchId` and monotonic child-turn watermark
+  /// deduplication gate shared across local and remote orchestration (`PLG-44`).
+  final CrossSessionWakeupGate wakeupGate;
   final CrossSessionApprovalHandler? approvalHandler;
   final ValueChanged<PendingCrossSessionDispatch>? onApprovalRequested;
   final HostMemoryRegistry? memoryRegistry;
@@ -136,6 +145,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     }
     _pendingDispatches.value = const <PendingCrossSessionDispatch>[];
     _pendingDispatches.dispose();
+    wakeupGate.clear();
   }
 
   @override
@@ -671,6 +681,8 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     int? maxCharsPerEntry,
     String scope = 'mainline',
     String? branchId,
+    String? callerNodeId,
+    String? callerSessionId,
   }) async {
     final controller = _sessions.sessionById(sessionId);
     if (controller == null) {
@@ -701,12 +713,14 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     final effectiveTailTurns = (tailTurns ?? 12).clamp(1, 100);
     final effectiveMaxChars = (maxCharsPerEntry ?? 8000).clamp(256, 32000);
 
-    // Compute 1-based turn index for every entry (incrementing on UserPromptEntry).
+    // Compute 1-based turn index for every entry (incrementing on non-host
+    // UserPromptEntry so turn indices align with `acpd-core`'s watermark).
     final turnIndices = List<int>.filled(allEntries.length, 0);
     final turnStartOffsets = <int>[];
     var currentTurn = 0;
     for (var i = 0; i < allEntries.length; i++) {
-      if (allEntries[i] is UserPromptEntry) {
+      final entry = allEntries[i];
+      if (entry is UserPromptEntry && entry.turnMeta?.isHost != true) {
         currentTurn++;
         turnStartOffsets.add(i);
       }
@@ -741,6 +755,44 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       if (serializedEntries.length >= effectiveMaxEntries) break;
     }
 
+    final hasMore = nextIndex < allEntries.length;
+
+    // Advance the LOCAL caller session's monotonic observed-turn watermark ONLY
+    // when the caller is on this host (`callerNodeId` omitted) and the full
+    // tail was returned (`!hasMore`), so remote `node.mcp.call` readers never
+    // pollute the target host's watermark table and truncated/paginated reads
+    // never swallow unobserved turns (`PLG-44`).
+    final cleanCallerNode = callerNodeId?.trim();
+    final cleanCaller = callerSessionId?.trim();
+    if ((cleanCallerNode == null || cleanCallerNode.isEmpty) &&
+        cleanCaller != null &&
+        cleanCaller.isNotEmpty &&
+        cleanCaller != sessionId &&
+        normalizedScope == 'mainline' &&
+        !hasMore) {
+      final observedCompleted =
+          CrossSessionWakeupGate.computeObservedCompletedTurn(
+            totalTurns: currentTurn,
+            status: st.status.name,
+          );
+      if (observedCompleted > 0) {
+        wakeupGate.recordObservation(
+          parentSessionId: cleanCaller,
+          childNodeId: '',
+          childSessionId: sessionId,
+          observedMainlineEpoch: st.mainlineEpoch,
+          observedTurnIndex: observedCompleted,
+        );
+        await acpdEngineBridge?.sendWakeupControl(
+          action: 'observe',
+          parentSessionId: cleanCaller,
+          childSessionId: sessionId,
+          observedMainlineEpoch: st.mainlineEpoch,
+          observedTurnIndex: observedCompleted,
+        );
+      }
+    }
+
     final payload = <String, Object?>{
       'ok': true,
       'scope': normalizedScope,
@@ -752,9 +804,10 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       ),
       'totalEntries': allEntries.length,
       'totalTurns': currentTurn,
+      'mainlineEpoch': st.mainlineEpoch,
       'returnedFromIndex': startIndex,
       'nextEntryIndex': nextIndex,
-      'hasMore': nextIndex < allEntries.length,
+      'hasMore': hasMore,
       'entries': serializedEntries,
     };
 
@@ -909,6 +962,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? callerNodeId,
     String? callerSessionId,
     bool? notifyParentOnComplete,
+    String? dispatchId,
     bool waitForTurn = false,
     int? timeoutSec,
     bool queueIfBusy = true,
@@ -1146,11 +1200,25 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         (callerNodeId != null && callerNodeId.trim().isNotEmpty)
         ? callerNodeId.trim()
         : null;
+    final cleanDispatchId =
+        (dispatchId != null && dispatchId.trim().isNotEmpty)
+        ? dispatchId.trim()
+        : null;
+    // Always mint a per-dispatch ID for local parented dispatches so First-Wins
+    // dedup protects same-node sync/async handovers too; preserve null for
+    // legacy remote callers that omitted `dispatchId` so `resolveDelegatedNotifyParentOnComplete`
+    // safely keeps `waitForTurn=true` from double-waking them (`PLG-44`).
+    final effectiveDispatchId =
+        cleanDispatchId ??
+        ((effectiveCallerId != null && effectiveCallerNodeId == null)
+            ? CrossSessionWakeupGate.generateDispatchId()
+            : null);
     final effectiveNotifyParent =
         HubChildCompletionRouting.resolveDelegatedNotifyParentOnComplete(
           explicitValue: notifyParentOnComplete,
           callerSessionId: effectiveCallerId,
           waitForTurn: waitForTurn,
+          dispatchId: effectiveDispatchId,
         );
 
     // 4. Resolve or create the target session (only after approval passes).
@@ -1203,7 +1271,55 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         (effectiveCallerId ?? 'Local API');
     targetController.ensureEntriesLoaded();
     final entriesBefore = targetController.state.entries.length;
+    final baseTurnCount = _countMainlineTurns(targetController.state);
     final clampedTimeoutSec = (timeoutSec ?? 120).clamp(5, 600);
+    final isLocalParentDispatch =
+        effectiveCallerId != null &&
+        effectiveCallerNodeId == null &&
+        effectiveDispatchId != null;
+
+    Future<void> registerLocalDispatch() async {
+      if (!isLocalParentDispatch) return;
+      wakeupGate.registerDispatch(
+        dispatchId: effectiveDispatchId,
+        parentSessionId: effectiveCallerId,
+        childNodeId: '',
+        childSessionId: targetController.state.id,
+        waitForTurn: waitForTurn,
+      );
+      await acpdEngineBridge?.sendWakeupControl(
+        action: 'register',
+        parentSessionId: effectiveCallerId,
+        dispatchId: effectiveDispatchId,
+        waitForTurn: waitForTurn,
+        childSessionId: targetController.state.id,
+      );
+    }
+
+    Future<void> settleLocalSyncDispatch({
+      required bool completed,
+      int? observedMainlineEpoch,
+      int? observedTurnIndex,
+    }) async {
+      if (!isLocalParentDispatch) return;
+      wakeupGate.completeSyncDispatch(
+        dispatchId: effectiveDispatchId,
+        completed: completed,
+        childNodeId: '',
+        childSessionId: targetController.state.id,
+        observedMainlineEpoch: observedMainlineEpoch,
+        observedTurnIndex: observedTurnIndex,
+      );
+      await acpdEngineBridge?.sendWakeupControl(
+        action: 'complete_sync',
+        parentSessionId: effectiveCallerId,
+        dispatchId: effectiveDispatchId,
+        completed: completed,
+        childSessionId: targetController.state.id,
+        observedMainlineEpoch: observedMainlineEpoch,
+        observedTurnIndex: observedTurnIndex,
+      );
+    }
 
     // 5. Dispatch or enqueue with full provenance & delegation chain.
     if (targetController.state.isBusy) {
@@ -1217,6 +1333,10 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           },
         );
       }
+      final existingQueueIds = targetController.state.queuedPrompts
+          .map((q) => q.id)
+          .toSet();
+      await registerLocalDispatch();
       final queuedItem = targetController.enqueuePrompt(
         trimmedPrompt,
         sourceNodeId: effectiveCallerNodeId,
@@ -1224,8 +1344,19 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         sourceSessionTitle: sourceTitle,
         delegationChain: nextChain,
         notifyParentOnComplete: effectiveNotifyParent,
+        dispatchId: effectiveDispatchId,
       );
       if (queuedItem == null) {
+        if (isLocalParentDispatch) {
+          wakeupGate.cancelPendingDispatch(effectiveDispatchId);
+          await acpdEngineBridge?.sendWakeupControl(
+            action: 'complete_sync',
+            parentSessionId: effectiveCallerId,
+            dispatchId: effectiveDispatchId,
+            completed: false,
+            childSessionId: targetController.state.id,
+          );
+        }
         return LocalApiResponse.error(
           HttpStatus.internalServerError,
           'Failed to enqueue prompt in target session.',
@@ -1244,6 +1375,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
             'createdSession': willCreateSession,
             'delegationDepth': nextDepth,
             'delegationChain': nextChain,
+            'dispatchId': ?effectiveDispatchId,
             'session': _serializeSession(
               targetController,
               activeSessionId: _sessions.activeSessionId,
@@ -1252,25 +1384,54 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         );
       }
 
-      final settled = await _waitForQueuedItemCompletion(
-        targetController,
-        queuedItem.id,
-        timeout: Duration(seconds: clampedTimeoutSec),
-      );
+      var settled = false;
+      try {
+        settled = await _waitForQueuedItemCompletion(
+          targetController,
+          queuedItem.id,
+          entriesBefore: entriesBefore,
+          baseTurnCount: baseTurnCount,
+          existingQueueIds: existingQueueIds,
+          expectedPromptText: trimmedPrompt,
+          timeout: Duration(seconds: clampedTimeoutSec),
+        );
+      } finally {
+        final currentTurns = _countMainlineTurns(targetController.state);
+        final turnCompleted = settled && currentTurns > baseTurnCount;
+        final childTurnIndex = turnCompleted ? currentTurns : null;
+        final childMainlineEpoch = childTurnIndex != null
+            ? targetController.state.mainlineEpoch
+            : null;
+        await settleLocalSyncDispatch(
+          completed: turnCompleted,
+          observedMainlineEpoch: childMainlineEpoch,
+          observedTurnIndex: childTurnIndex,
+        );
+      }
+      final currentTurns = _countMainlineTurns(targetController.state);
+      final turnCompleted = settled && currentTurns > baseTurnCount;
+      final childTurnIndex = turnCompleted ? currentTurns : null;
+      final childMainlineEpoch = childTurnIndex != null
+          ? targetController.state.mainlineEpoch
+          : null;
       return LocalApiResponse.ok(
         _buildDispatchResultPayload(
           targetController,
           queued: true,
-          completed: settled,
-          timedOut: !settled,
+          completed: turnCompleted,
+          timedOut: !turnCompleted,
           createdSession: willCreateSession,
           delegationDepth: nextDepth,
           delegationChain: nextChain,
           entriesBefore: entriesBefore,
+          dispatchId: effectiveDispatchId,
+          childTurnIndex: childTurnIndex,
+          childMainlineEpoch: childMainlineEpoch,
         ),
       );
     }
 
+    await registerLocalDispatch();
     final turnFuture = targetController.sendPrompt(
       trimmedPrompt,
       sourceNodeId: effectiveCallerNodeId,
@@ -1278,6 +1439,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       sourceSessionTitle: sourceTitle,
       delegationChain: nextChain,
       notifyParentOnComplete: effectiveNotifyParent,
+      dispatchId: effectiveDispatchId,
     );
 
     if (!waitForTurn) {
@@ -1294,6 +1456,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           'createdSession': willCreateSession,
           'delegationDepth': nextDepth,
           'delegationChain': nextChain,
+          'dispatchId': ?effectiveDispatchId,
           'session': _serializeSession(
             targetController,
             activeSessionId: _sessions.activeSessionId,
@@ -1303,22 +1466,47 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     }
 
     var timedOut = false;
+    var turnThrew = false;
     try {
       await turnFuture.timeout(Duration(seconds: clampedTimeoutSec));
     } on TimeoutException {
       timedOut = true;
+    } catch (_) {
+      turnThrew = true;
+      rethrow;
+    } finally {
+      final completed = !timedOut && !turnThrew;
+      final currentTurns = _countMainlineTurns(targetController.state);
+      final childTurnIndex =
+          (completed && currentTurns > baseTurnCount) ? currentTurns : null;
+      final childMainlineEpoch =
+          childTurnIndex != null ? targetController.state.mainlineEpoch : null;
+      await settleLocalSyncDispatch(
+        completed: completed,
+        observedMainlineEpoch: childMainlineEpoch,
+        observedTurnIndex: childTurnIndex,
+      );
     }
+    final completed = !timedOut;
+    final currentTurns = _countMainlineTurns(targetController.state);
+    final childTurnIndex =
+        (completed && currentTurns > baseTurnCount) ? currentTurns : null;
+    final childMainlineEpoch =
+        childTurnIndex != null ? targetController.state.mainlineEpoch : null;
 
     return LocalApiResponse.ok(
       _buildDispatchResultPayload(
         targetController,
         queued: false,
-        completed: !timedOut,
+        completed: completed,
         timedOut: timedOut,
         createdSession: willCreateSession,
         delegationDepth: nextDepth,
         delegationChain: nextChain,
         entriesBefore: entriesBefore,
+        dispatchId: effectiveDispatchId,
+        childTurnIndex: childTurnIndex,
+        childMainlineEpoch: childMainlineEpoch,
       ),
     );
   }
@@ -1347,18 +1535,75 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     }
   }
 
+  /// Waits for a queued prompt item to actually start and finish its turn
+  /// rather than resolving on the prior in-flight turn's completion (`PLG-44`).
+  ///
+  /// Matches either the newly appended mainline [UserPromptEntry] for
+  /// [expectedPromptText] or the Rust-assigned queue item ID transitioning out
+  /// of `queuedPrompts` with observed turn progression (`currentTurns > baseTurnCount`).
   Future<bool> _waitForQueuedItemCompletion(
     SessionController controller,
     String queuedItemId, {
+    required int entriesBefore,
+    required int baseTurnCount,
+    required Set<String> existingQueueIds,
+    required String expectedPromptText,
     required Duration timeout,
   }) async {
     final completer = Completer<bool>();
+    String? trackedRustQueueId;
+    var sawOurTurnStart = false;
+
     void check() {
       if (completer.isCompleted) return;
-      final stillQueued = controller.state.queuedPrompts.any(
-        (q) => q.id == queuedItemId,
-      );
-      if (!stillQueued && !controller.state.isBusy) {
+      final st = controller.state;
+
+      // 1. Detect Rust-assigned queue item ID (differs from Dart's local ID).
+      if (trackedRustQueueId == null) {
+        for (final q in st.queuedPrompts) {
+          if (q.id == queuedItemId ||
+              (!existingQueueIds.contains(q.id) &&
+                  q.text.trim() == expectedPromptText)) {
+            trackedRustQueueId = q.id;
+            break;
+          }
+        }
+      }
+
+      // 2. Detect our prompt actually starting on mainline transcript.
+      if (!sawOurTurnStart && st.entries.length > entriesBefore) {
+        for (var i = entriesBefore; i < st.entries.length; i++) {
+          final e = st.entries[i];
+          if (!e.detached &&
+              e.branchId == null &&
+              e is UserPromptEntry &&
+              e.turnMeta?.isHost != true &&
+              e.text.trim() == expectedPromptText) {
+            sawOurTurnStart = true;
+            break;
+          }
+        }
+      }
+
+      final stillQueued = trackedRustQueueId != null &&
+          st.queuedPrompts.any((q) => q.id == trackedRustQueueId);
+      final currentTurns = _countMainlineTurns(st);
+
+      // If the queue was paused (E-Stop / prior turn failed) before our item
+      // started, do not falsely claim completion.
+      if (st.isQueuePaused && !sawOurTurnStart && !st.isBusy) {
+        completer.complete(false);
+        return;
+      }
+
+      if (sawOurTurnStart && !st.isBusy) {
+        completer.complete(true);
+        return;
+      }
+      if (trackedRustQueueId != null &&
+          !stillQueued &&
+          currentTurns > baseTurnCount &&
+          !st.isBusy) {
         completer.complete(true);
       }
     }
@@ -1374,6 +1619,19 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     }
   }
 
+  static int _countMainlineTurns(SessionSnapshot st) {
+    var count = 0;
+    for (final entry in st.entries) {
+      if (!entry.detached &&
+          entry.branchId == null &&
+          entry is UserPromptEntry &&
+          entry.turnMeta?.isHost != true) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   Map<String, Object?> _buildDispatchResultPayload(
     SessionController targetController, {
     required bool queued,
@@ -1383,6 +1641,9 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     required int delegationDepth,
     required List<String> delegationChain,
     required int entriesBefore,
+    String? dispatchId,
+    int? childTurnIndex,
+    int? childMainlineEpoch,
   }) {
     final st = targetController.state;
     String? assistantReply;
@@ -1407,6 +1668,11 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       'createdSession': createdSession,
       'delegationDepth': delegationDepth,
       'delegationChain': delegationChain,
+      'dispatchId': ?dispatchId,
+      if (childTurnIndex != null && childTurnIndex > 0)
+        'childTurnIndex': childTurnIndex,
+      if (childMainlineEpoch != null && childMainlineEpoch >= 0)
+        'childMainlineEpoch': childMainlineEpoch,
       'session': _serializeSession(
         targetController,
         activeSessionId: _sessions.activeSessionId,

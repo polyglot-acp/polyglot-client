@@ -5,6 +5,7 @@ import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart'
     show
+        CrossSessionWakeupGate,
         HubClientConnectionConfig,
         HubClientTransport,
         HubClientTransportRpc,
@@ -292,6 +293,16 @@ final class HubRelayService extends ChangeNotifier
     HostMemoryBudget(
       metric: 'remoteSkillsInFlight',
       current: _remoteSkillsInFlight.length,
+    ),
+    HostMemoryBudget(
+      metric: 'wakeupGateDispatches',
+      current: _hostHandler.wakeupGate.trackedDispatchCount,
+      maxAllowed: _hostHandler.wakeupGate.maxTrackedDispatches,
+    ),
+    HostMemoryBudget(
+      metric: 'wakeupGateWatermarks',
+      current: _hostHandler.wakeupGate.trackedWatermarkCount,
+      maxAllowed: _hostHandler.wakeupGate.maxTrackedWatermarks,
     ),
   ];
 
@@ -1131,8 +1142,38 @@ final class HubRelayService extends ChangeNotifier
     ];
     final waitForTurn =
         toolName == 'polyglot_send_to_session' && args['waitForTurn'] == true;
-    final requestedTimeoutSec = args['timeoutSec'] is num
-        ? (args['timeoutSec']! as num).toInt()
+    final cleanCallerSessionId = callerSessionId?.trim();
+    final hasCallerSession =
+        cleanCallerSessionId != null && cleanCallerSessionId.isNotEmpty;
+    final effectiveArgs = Map<String, Object?>.of(args);
+    String? dispatchId;
+    if (toolName == 'polyglot_send_to_session' && hasCallerSession) {
+      final rawDid = effectiveArgs['dispatchId'];
+      dispatchId = (rawDid is String && rawDid.trim().isNotEmpty)
+          ? rawDid.trim()
+          : CrossSessionWakeupGate.generateDispatchId();
+      effectiveArgs['dispatchId'] = dispatchId;
+      final targetSid =
+          (effectiveArgs['sessionId'] ?? effectiveArgs['id']) as String?;
+      _hostHandler.wakeupGate.registerDispatch(
+        dispatchId: dispatchId,
+        parentSessionId: cleanCallerSessionId,
+        childNodeId: nodeId,
+        childSessionId: targetSid,
+        waitForTurn: waitForTurn,
+      );
+      await acpdEngineBridge?.sendWakeupControl(
+        action: 'register',
+        parentSessionId: cleanCallerSessionId,
+        dispatchId: dispatchId,
+        waitForTurn: waitForTurn,
+        childNodeId: nodeId,
+        childSessionId: targetSid,
+      );
+    }
+
+    final requestedTimeoutSec = effectiveArgs['timeoutSec'] is num
+        ? (effectiveArgs['timeoutSec']! as num).toInt()
         : 120;
     final timeout = waitForTurn
         ? Duration(seconds: (requestedTimeoutSec + 15).clamp(20, 620))
@@ -1144,13 +1185,13 @@ final class HubRelayService extends ChangeNotifier
       payload: <String, Object?>{
         'nodeId': nodeId,
         'toolName': toolName,
-        'args': args,
+        'args': effectiveArgs,
         if (localNodeId.isNotEmpty) 'callerNodeId': localNodeId,
-        if (callerSessionId != null && callerSessionId.isNotEmpty)
-          'callerSessionId': callerSessionId,
+        if (hasCallerSession) 'callerSessionId': cleanCallerSessionId,
         if (nextChain.isNotEmpty) 'delegationChain': nextChain,
       },
     );
+    var settledRemoteDispatch = false;
     try {
       final ack = await _transport.sendCorrelatedRpc(
         env,
@@ -1167,12 +1208,177 @@ final class HubRelayService extends ChangeNotifier
       final body = rawBody is Map
           ? rawBody.map((k, v) => MapEntry(k.toString(), v))
           : Map<String, Object?>.of(ack);
+      if (hasCallerSession) {
+        settledRemoteDispatch = true;
+        await _recordRemoteMcpWakeupOutcome(
+          toolName: toolName,
+          nodeId: nodeId,
+          callerSessionId: cleanCallerSessionId,
+          args: effectiveArgs,
+          dispatchId: dispatchId,
+          waitForTurn: waitForTurn,
+          statusCode: statusCode,
+          body: body,
+        );
+      }
       return LocalApiResponse(statusCode: statusCode, body: body);
     } on HubRelayException catch (err) {
+      if (waitForTurn && dispatchId != null && hasCallerSession) {
+        settledRemoteDispatch = true;
+        await _completeRemoteSyncDispatch(
+          callerSessionId: cleanCallerSessionId,
+          dispatchId: dispatchId,
+          nodeId: nodeId,
+          completed: false,
+        );
+      }
       final status = err.code == 'node_offline'
           ? HttpStatus.serviceUnavailable
           : HttpStatus.badGateway;
       return LocalApiResponse.error(status, err.message);
+    } finally {
+      if (!settledRemoteDispatch &&
+          waitForTurn &&
+          dispatchId != null &&
+          hasCallerSession) {
+        await _completeRemoteSyncDispatch(
+          callerSessionId: cleanCallerSessionId,
+          dispatchId: dispatchId,
+          nodeId: nodeId,
+          completed: false,
+        );
+      }
+    }
+  }
+
+  Future<void> _recordRemoteMcpWakeupOutcome({
+    required String toolName,
+    required String nodeId,
+    required String callerSessionId,
+    required Map<String, Object?> args,
+    required String? dispatchId,
+    required bool waitForTurn,
+    required int statusCode,
+    required Map<String, Object?> body,
+  }) async {
+    if (toolName == 'polyglot_send_to_session' && dispatchId != null) {
+      final isOk = statusCode >= 200 && statusCode < 300;
+      if (!isOk && body['dispatched'] != true) {
+        _hostHandler.wakeupGate.cancelPendingDispatch(dispatchId);
+        // Also release any `SyncWaiting` slot in local `acpd-core` so a retry
+        // with the same caller-supplied `dispatchId` is never parked forever.
+        await acpdEngineBridge?.sendWakeupControl(
+          action: 'complete_sync',
+          parentSessionId: callerSessionId,
+          dispatchId: dispatchId,
+          completed: false,
+          childNodeId: nodeId,
+        );
+        return;
+      }
+      if (!waitForTurn) return;
+      final completed = isOk && body['completed'] == true;
+      final sessionMap = body['session'] is Map
+          ? body['session']! as Map
+          : null;
+      final childSid =
+          (body['sessionId'] as String?) ??
+          (sessionMap?['id'] as String?) ??
+          ((args['sessionId'] ?? args['id']) as String?);
+      final rawTurnIdx = body['childTurnIndex'];
+      final turnIdx = rawTurnIdx is num ? rawTurnIdx.toInt() : null;
+      final rawEpoch =
+          body['childMainlineEpoch'] ??
+          body['mainlineEpoch'] ??
+          sessionMap?['mainlineEpoch'];
+      final epoch = rawEpoch is num ? rawEpoch.toInt() : null;
+      await _completeRemoteSyncDispatch(
+        callerSessionId: callerSessionId,
+        dispatchId: dispatchId,
+        nodeId: nodeId,
+        childSessionId: childSid,
+        completed: completed,
+        observedMainlineEpoch: completed ? epoch : null,
+        observedTurnIndex: completed ? turnIdx : null,
+      );
+      return;
+    }
+
+    if (toolName == 'polyglot_read_session' &&
+        statusCode >= 200 &&
+        statusCode < 300) {
+      final scope = (args['scope'] as String?)?.trim().toLowerCase();
+      if (scope != null && scope.isNotEmpty && scope != 'mainline') return;
+      // Never advance watermark on paginated/truncated slices where the caller
+      // did not receive the latest entries (`PLG-44`).
+      if (body['hasMore'] == true) return;
+      final sessionMap = body['session'] is Map
+          ? body['session']! as Map
+          : null;
+      final childSid =
+          (sessionMap?['id'] as String?) ??
+          ((args['id'] ?? args['sessionId']) as String?) ??
+          '';
+      final rawTotalTurns = body['totalTurns'];
+      final totalTurns = rawTotalTurns is num ? rawTotalTurns.toInt() : 0;
+      final rawEpoch = body['mainlineEpoch'] ?? sessionMap?['mainlineEpoch'];
+      final epoch = rawEpoch is num && rawEpoch.toInt() >= 0
+          ? rawEpoch.toInt()
+          : 0;
+      final status = sessionMap?['status'] as String?;
+      final observed = CrossSessionWakeupGate.computeObservedCompletedTurn(
+        totalTurns: totalTurns,
+        status: status,
+      );
+      if (childSid.trim().isNotEmpty && observed > 0) {
+        _hostHandler.wakeupGate.recordObservation(
+          parentSessionId: callerSessionId,
+          childNodeId: nodeId,
+          childSessionId: childSid,
+          observedMainlineEpoch: epoch,
+          observedTurnIndex: observed,
+        );
+        await acpdEngineBridge?.sendWakeupControl(
+          action: 'observe',
+          parentSessionId: callerSessionId,
+          childNodeId: nodeId,
+          childSessionId: childSid,
+          observedMainlineEpoch: epoch,
+          observedTurnIndex: observed,
+        );
+      }
+    }
+  }
+
+  Future<void> _completeRemoteSyncDispatch({
+    required String callerSessionId,
+    required String dispatchId,
+    required String nodeId,
+    String? childSessionId,
+    required bool completed,
+    int? observedMainlineEpoch,
+    int? observedTurnIndex,
+  }) async {
+    final parked = _hostHandler.wakeupGate.completeSyncDispatch(
+      dispatchId: dispatchId,
+      completed: completed,
+      childNodeId: nodeId,
+      childSessionId: childSessionId,
+      observedMainlineEpoch: observedMainlineEpoch,
+      observedTurnIndex: observedTurnIndex,
+    );
+    await acpdEngineBridge?.sendWakeupControl(
+      action: 'complete_sync',
+      parentSessionId: callerSessionId,
+      dispatchId: dispatchId,
+      completed: completed,
+      childNodeId: nodeId,
+      childSessionId: childSessionId,
+      observedMainlineEpoch: observedMainlineEpoch,
+      observedTurnIndex: observedTurnIndex,
+    );
+    if (parked != null) {
+      await _hostHandler.deliverParkedChildCompleted(parked);
     }
   }
 

@@ -329,6 +329,15 @@ void main() {
           callerSessionId: 'sess-parent-1',
           waitForTurn: true,
         ),
+        isFalse,
+      );
+      expect(
+        HubChildCompletionRouting.resolveDelegatedNotifyParentOnComplete(
+          explicitValue: true,
+          callerSessionId: 'sess-parent-1',
+          waitForTurn: true,
+          dispatchId: 'disp_first_wins',
+        ),
         isTrue,
       );
       expect(
