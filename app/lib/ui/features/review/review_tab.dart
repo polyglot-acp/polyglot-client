@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../../../infra/desktop_window.dart';
 import '../../../infra/file_preview_loader.dart';
+import '../../../infra/safe_uri.dart';
 import '../../../services/app_settings.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
@@ -1169,8 +1170,9 @@ final class _UnifiedReviewTab {
     }
     if (PolyglotImageCodec.isRemoteUrl(raw)) {
       final uri = Uri.tryParse(raw);
-      if (uri != null && uri.pathSegments.isNotEmpty) {
-        final seg = uri.pathSegments.lastWhere(
+      final segments = uri != null ? safeUriPathSegments(uri) : const <String>[];
+      if (segments.isNotEmpty) {
+        final seg = segments.lastWhere(
           (s) => s.trim().isNotEmpty,
           orElse: () => '',
         );

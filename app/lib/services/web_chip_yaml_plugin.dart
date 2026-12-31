@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:yaml/yaml.dart';
 
+import '../infra/safe_uri.dart';
 import 'web_chip_actions.dart';
 import 'web_chip_css_extractor.dart';
 
@@ -850,7 +851,7 @@ final class WebChipYamlPlugin {
     RegExpMatch? urlMatch,
   }) {
     final host = WebChipYamlMatchSpec.normalizeDomainPattern(uri.host);
-    final segs = uri.pathSegments
+    final segs = safeUriPathSegments(uri)
         .where((s) => s.isNotEmpty)
         .toList(growable: false);
     final last = segs.isNotEmpty ? segs.last : '';
@@ -903,11 +904,12 @@ final class WebChipYamlPlugin {
     }
 
     if (out.contains('{q:')) {
+      final queryParams = safeUriQueryParameters(uri);
       out = out.replaceAllMapped(
         RegExp(r'\{q:([a-zA-Z0-9_.-]+)\}'),
         (m) {
           final key = m.group(1)!;
-          return uri.queryParameters[key] ?? fragQueryParams?[key] ?? '';
+          return queryParams[key] ?? fragQueryParams?[key] ?? '';
         },
       );
     }
@@ -926,7 +928,7 @@ final class WebChipYamlPlugin {
   }
 
   static String _humanizeSlug(String raw) {
-    final decoded = Uri.decodeComponent(raw);
+    final decoded = safeUriDecodeComponent(raw);
     final cleaned = decoded
         .replaceAll(RegExp(r'\.(html?|md|php|aspx?)$', caseSensitive: false), '')
         .replaceAll(RegExp(r'[-_]+'), ' ')

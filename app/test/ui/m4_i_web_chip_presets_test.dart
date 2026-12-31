@@ -756,5 +756,55 @@ chip:
         );
       },
     );
+
+    testWidgets(
+      'PolyglotMarkdownView renders mid-stream and static malformed UTF-8 URLs without throwing or showing ErrorWidget (PLG-21)',
+      (tester) async {
+        final registry = WebChipPresetRegistry();
+        const streamingUrl =
+            'https://linear.app/acme/project/%E6%A1%8C%E9%9D%A2-c7fc4202563b';
+
+        // 1. Streaming every single byte prefix through a multi-byte UTF-8 escape.
+        for (var i = 'https://linear.app/acme/project/%'.length;
+            i <= streamingUrl.length;
+            i++) {
+          final md =
+              '- [Project](${streamingUrl.substring(0, i)}) and `${streamingUrl.substring(0, i)}`';
+          await tester.pumpWidget(
+            _wrap(
+              PolyglotMarkdownView(
+                data: md,
+                isStreaming: true,
+                preferIncrementalView: true,
+              ),
+              registry: registry,
+            ),
+          );
+          expect(tester.takeException(), isNull, reason: 'prefix len=$i');
+          expect(find.byType(ErrorWidget), findsNothing, reason: 'prefix len=$i');
+        }
+
+        // 2. Settled message permanently containing malformed percent-encoded
+        //    URLs in inline code, bare links, and titled links (all site presets).
+        const staticMalformed = '''
+- Inline code: `https://linear.app/acme/project/%E6` and `https://en.wikipedia.org/wiki/%E6%A1`
+- Bare link: https://www.notion.so/page-%E6%A1
+- Titled link: [Broken query](https://news.ycombinator.com/item?id=%E6)
+- News slug: [Story](https://www.reuters.com/world/story-%E6%A1-2026)
+''';
+        await tester.pumpWidget(
+          _wrap(
+            const PolyglotMarkdownView(
+              data: staticMalformed,
+              isStreaming: false,
+            ),
+            registry: registry,
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(ErrorWidget), findsNothing);
+      },
+    );
   });
 }
