@@ -141,6 +141,7 @@ final class HubRelayService extends ChangeNotifier
       findKnownRemoteAgent: _transport.findKnownRemoteAgent,
       onSendPrompt: sendRemotePrompt,
       onCancelTurn: cancelRemoteTurn,
+      onCancelBackgroundTask: cancelRemoteBackgroundTask,
       onDecideApproval: decideRemoteApproval,
       onSetSessionConfig: setRemoteSessionConfig,
       onSwitchProvider: switchRemoteSessionProvider,
@@ -541,6 +542,18 @@ final class HubRelayService extends ChangeNotifier
   /// Cancels the active turn on a remote session.
   void cancelRemoteTurn({required String nodeId, required String sessionId}) =>
       _transport.cancelRemoteTurn(nodeId: nodeId, sessionId: sessionId);
+
+  /// Cancels a single detached background task on a remote session without
+  /// disturbing the active foreground turn (`TD-002b`).
+  Future<void> cancelRemoteBackgroundTask({
+    required String nodeId,
+    required String sessionId,
+    required String taskId,
+  }) => _transport.cancelRemoteBackgroundTask(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    taskId: taskId,
+  );
 
   /// Sends a `prompt.queue.control` RPC (`pause`, `resume`, `clear`, `remove`,
   /// `update`) for a remote session on [nodeId].
@@ -1272,6 +1285,8 @@ final class HubRelayService extends ChangeNotifier
         _hostHandler.handlePromptCancel(env);
       case HubMessageType.promptQueueControl:
         unawaited(_hostHandler.handlePromptQueueControl(env));
+      case HubMessageType.sessionBackgroundTaskCancel:
+        unawaited(_hostHandler.handleSessionBackgroundTaskCancel(env));
       case HubMessageType.approvalDecide ||
           HubMessageType.approvalDecisionAlias:
         _hostHandler.handleApprovalDecide(env);

@@ -101,6 +101,8 @@ abstract final class HubMessageType {
   static const String promptSend = 'prompt.send';
   static const String promptCancel = 'prompt.cancel';
   static const String promptQueueControl = 'prompt.queue.control';
+  static const String sessionBackgroundTaskCancel =
+      'session.background_task.cancel';
   static const String sessionPromptAlias = 'session.prompt';
 
   static const String approvalRequested = 'approval.requested';

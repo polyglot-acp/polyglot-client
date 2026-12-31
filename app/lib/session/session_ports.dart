@@ -107,6 +107,11 @@ abstract interface class AcpdSessionBridgePort {
 
   void cancelTurn(String sessionId);
 
+  Future<Map<String, Object?>> cancelBackgroundTask({
+    required String sessionId,
+    required String taskId,
+  });
+
   Future<Map<String, Object?>> controlQueue({
     required String sessionId,
     required String action,

@@ -1704,9 +1704,47 @@ final class RelayHostHandler implements HostMemoryParticipant {
     }
     try {
       await _prepareSessionForRustRpc(controller);
+      if (_disposed || !_hasEngine) return;
       _forwardRemoteToRust(env);
     } catch (err) {
       _sendError(corr, 'queue_control_failed', err.toString());
+    }
+  }
+
+  /// Forwards `session.background_task.cancel` from a remote Hub peer directly
+  /// into embedded Rust `acpd-core` so a single detached background task can be
+  /// stopped without disturbing the active foreground turn (`TD-002b`).
+  Future<void> handleSessionBackgroundTaskCancel(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    final taskId = (env.payload['taskId'] as String?)?.trim() ?? '';
+    if (sessionId.isEmpty || taskId.isEmpty) {
+      _sendError(
+        corr,
+        'invalid_payload',
+        'session.background_task.cancel requires sessionId and taskId.',
+      );
+      return;
+    }
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+      return;
+    }
+    if (!controller.isRustEngineBacked || !_hasEngine) {
+      _sendError(
+        corr,
+        'engine_unavailable',
+        'Embedded Rust ACP engine is unavailable on this host.',
+      );
+      return;
+    }
+    try {
+      await _prepareSessionForRustRpc(controller);
+      if (_disposed || !_hasEngine) return;
+      _forwardRemoteToRust(env);
+    } catch (err) {
+      _sendError(corr, 'background_task_cancel_failed', err.toString());
     }
   }
 

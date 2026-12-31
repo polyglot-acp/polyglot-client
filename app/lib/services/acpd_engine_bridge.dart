@@ -545,6 +545,15 @@ final class AcpdEngineBridge
   }
 
   @override
+  Future<Map<String, Object?>> cancelBackgroundTask({
+    required String sessionId,
+    required String taskId,
+  }) => sendRpc(HubMessageType.sessionBackgroundTaskCancel, <String, Object?>{
+    'sessionId': sessionId,
+    'taskId': taskId,
+  });
+
+  @override
   Future<Map<String, Object?>> controlQueue({
     required String sessionId,
     required String action,

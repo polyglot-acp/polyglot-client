@@ -482,6 +482,7 @@ final class ComposerStatusTrays extends StatelessWidget {
     required this.showUnsupportedBanner,
     required this.onSwitchUnsupportedProvider,
     required this.backgroundTasks,
+    this.onCancelBackgroundTask,
     required this.steerPhase,
     required this.steerBuffer,
     required this.onForceInterruptSteer,
@@ -505,6 +506,7 @@ final class ComposerStatusTrays extends StatelessWidget {
   final bool showUnsupportedBanner;
   final VoidCallback onSwitchUnsupportedProvider;
   final List<BackgroundTaskItem> backgroundTasks;
+  final ValueChanged<String>? onCancelBackgroundTask;
   final SteerPhase steerPhase;
   final List<QueuedPromptItem> steerBuffer;
   final VoidCallback? onForceInterruptSteer;
@@ -537,7 +539,10 @@ final class ComposerStatusTrays extends StatelessWidget {
             onSwitchProvider: onSwitchUnsupportedProvider,
           ),
         if (!heroMode && backgroundTasks.isNotEmpty)
-          BackgroundTasksStrip(tasks: backgroundTasks),
+          BackgroundTasksStrip(
+            tasks: backgroundTasks,
+            onCancelTask: onCancelBackgroundTask,
+          ),
         if (!heroMode &&
             (steerPhase != SteerPhase.idle || steerBuffer.isNotEmpty))
           SteerBufferStrip(

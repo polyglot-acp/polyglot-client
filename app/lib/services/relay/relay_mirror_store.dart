@@ -32,6 +32,7 @@ final class RelayMirrorStore {
     this.findKnownRemoteAgent,
     required this.onSendPrompt,
     required this.onCancelTurn,
+    this.onCancelBackgroundTask,
     required this.onDecideApproval,
     required this.onSetSessionConfig,
     this.onSwitchProvider,
@@ -96,6 +97,12 @@ final class RelayMirrorStore {
   onSendPrompt;
   final void Function({required String nodeId, required String sessionId})
   onCancelTurn;
+  final Future<void> Function({
+    required String nodeId,
+    required String sessionId,
+    required String taskId,
+  })?
+  onCancelBackgroundTask;
   final void Function({
     required String approvalId,
     required HubApprovalOutcome outcome,
@@ -372,6 +379,13 @@ final class RelayMirrorStore {
         onCancelTurn: () {
           onCancelTurn(nodeId: nodeId, sessionId: sessionId);
         },
+        onCancelBackgroundTask: onCancelBackgroundTask == null
+            ? null
+            : (taskId) => onCancelBackgroundTask!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                taskId: taskId,
+              ),
         onRespondToPermission: (outcome) {
           final current = _remoteMirrors[key];
           if (current == null || current.pendingApprovals.isEmpty) return;

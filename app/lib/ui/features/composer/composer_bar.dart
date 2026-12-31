@@ -112,6 +112,7 @@ final class ComposerBar extends StatefulWidget {
     this.steerPhase = SteerPhase.idle,
     this.steerBuffer = const [],
     this.backgroundTasks = const [],
+    this.onCancelBackgroundTask,
     this.busySubmitBehavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers,
     this.supportsNativeSteer = false,
     this.onQueuePrompt,
@@ -270,6 +271,7 @@ final class ComposerBar extends StatefulWidget {
   final SteerPhase steerPhase;
   final List<QueuedPromptItem> steerBuffer;
   final List<BackgroundTaskItem> backgroundTasks;
+  final ValueChanged<String>? onCancelBackgroundTask;
   final BusySubmitBehavior busySubmitBehavior;
   final bool supportsNativeSteer;
   final void Function(
@@ -1433,6 +1435,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             widget.focusNode.requestFocus();
           },
           backgroundTasks: widget.backgroundTasks,
+          onCancelBackgroundTask: widget.onCancelBackgroundTask,
           steerPhase: widget.steerPhase,
           steerBuffer: widget.steerBuffer,
           onForceInterruptSteer: widget.onForceInterruptSteer,
