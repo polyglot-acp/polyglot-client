@@ -1,5 +1,6 @@
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart' show WorkspacePathCatalog;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
     show PolyglotSessionPortalTarget;
 
@@ -48,6 +49,7 @@ final class SideBranchEntriesView extends StatelessWidget {
     required this.branch,
     required this.entries,
     required this.workspacePath,
+    this.workspacePathCatalog = WorkspacePathCatalog.empty,
     required this.agentNameResolver,
     required this.expandedThoughtIds,
     required this.expandedToolIds,
@@ -68,6 +70,7 @@ final class SideBranchEntriesView extends StatelessWidget {
   final SideBranch branch;
   final List<TranscriptEntry> entries;
   final String workspacePath;
+  final WorkspacePathCatalog workspacePathCatalog;
   final String Function(String agentId) agentNameResolver;
   final Set<String> expandedThoughtIds;
   final Set<String> expandedToolIds;
@@ -177,6 +180,7 @@ final class SideBranchEntriesView extends StatelessWidget {
           key: ValueKey<String>('$keyPrefix-tool-${entry.id}'),
           entry: entry,
           workspacePath: workspacePath,
+          workspacePathCatalog: workspacePathCatalog,
           initialExpanded: expandedToolIds.contains(entry.id),
           onExpandedChanged: (expanded) {
             if (expanded) {
@@ -528,6 +532,7 @@ final class LandedTraceView extends StatelessWidget {
     super.key,
     required this.entries,
     required this.workspacePath,
+    this.workspacePathCatalog = WorkspacePathCatalog.empty,
     required this.expandedThoughtIds,
     required this.expandedToolIds,
     required this.keyPrefix,
@@ -548,6 +553,7 @@ final class LandedTraceView extends StatelessWidget {
 
   final List<TranscriptEntry> entries;
   final String workspacePath;
+  final WorkspacePathCatalog workspacePathCatalog;
   final Set<String> expandedThoughtIds;
   final Set<String> expandedToolIds;
   final String keyPrefix;
@@ -622,6 +628,7 @@ final class LandedTraceView extends StatelessWidget {
           key: ValueKey<String>('$keyPrefix-tool-${entry.id}'),
           entry: entry,
           workspacePath: workspacePath,
+          workspacePathCatalog: workspacePathCatalog,
           remoteCatalog: remoteCatalogForTrace?.call(entry.id),
           initialExpanded: expandedToolIds.contains(entry.id),
           onExpandedChanged: (expanded) {

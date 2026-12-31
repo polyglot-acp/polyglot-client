@@ -5,6 +5,7 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart' show WorkspacePathCatalog;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
     show PolyglotSessionPortalTarget;
 
@@ -52,6 +53,7 @@ final class ContextPanel extends StatefulWidget {
     this.buildDiagnosticsBundle,
     this.agentRegistry,
     this.activeSession,
+    this.workspacePathCatalog = WorkspacePathCatalog.empty,
     this.focusedReviewToolCallId,
     this.reviewFocusRevision = 0,
     this.focusedBranchId,
@@ -96,6 +98,7 @@ final class ContextPanel extends StatefulWidget {
   final String Function()? buildDiagnosticsBundle;
   final AgentRegistry? agentRegistry;
   final SessionController? activeSession;
+  final WorkspacePathCatalog workspacePathCatalog;
   final String? focusedReviewToolCallId;
   final int reviewFocusRevision;
   final String? focusedBranchId;
@@ -923,6 +926,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                         'turn-graph-${widget.activeSession?.state.id ?? 'none'}',
                       ),
                       session: widget.activeSession,
+                      workspacePathCatalog: widget.workspacePathCatalog,
                       agentRegistry: widget.agentRegistry,
                       remoteAgents: widget.remoteAgents,
                       settings: widget.settings,

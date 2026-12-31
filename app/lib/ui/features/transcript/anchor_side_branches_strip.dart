@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart' show WorkspacePathCatalog;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
     show PolyglotSessionPortalTarget;
 
@@ -43,6 +44,7 @@ final class AnchorSideBranchesStrip extends StatefulWidget {
     required this.branches,
     required this.allEntries,
     this.workspacePath = '',
+    this.workspacePathCatalog = WorkspacePathCatalog.empty,
     this.agentRegistry,
     this.showChainOfThought = true,
     this.onAdopt,
@@ -66,6 +68,7 @@ final class AnchorSideBranchesStrip extends StatefulWidget {
   final List<SideBranch> branches;
   final List<TranscriptEntry> allEntries;
   final String workspacePath;
+  final WorkspacePathCatalog workspacePathCatalog;
   final AgentRegistry? agentRegistry;
   final bool showChainOfThought;
   final FutureOr<void> Function(String branchId, {required bool switchAdopted})?
@@ -1007,6 +1010,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                     branch: branch,
                     entries: entries,
                     workspacePath: widget.workspacePath,
+                    workspacePathCatalog: widget.workspacePathCatalog,
                     agentNameResolver: _agentDisplayName,
                     expandedThoughtIds: _expandedThoughtIds,
                     expandedToolIds: _expandedToolIds,
