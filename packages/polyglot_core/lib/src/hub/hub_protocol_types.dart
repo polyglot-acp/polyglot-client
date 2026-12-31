@@ -123,6 +123,11 @@ abstract final class HubMessageType {
   static const String orchestrationChildCompleted =
       'orchestration.child_completed';
 
+  /// Host-local control envelope synchronizing First-Wins `dispatchId` and
+  /// monotonic child-turn watermarks into embedded `acpd-core` (`PLG-44`).
+  static const String orchestrationWakeupControl =
+      'orchestration.wakeup.control';
+
   static const String hostHookInvoke = 'host.hook.invoke';
   static const String hostHookResult = 'host.hook.result';
 }

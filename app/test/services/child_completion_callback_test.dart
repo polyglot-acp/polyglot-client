@@ -565,5 +565,236 @@ void main() {
         }
       },
     );
+
+    test(
+      'PLG-44 caller-host gate: First-Wins waitForTurn parks racing child_completed, and read_session watermark suppresses stale turns without blocking active turns or post-reset epochs',
+      () async {
+        final parentController = remotePeer.sessionManager.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: remotePeer.projectDir.path,
+          initialTitle: 'PLG-44 Parent',
+        );
+        final parentSessionId = parentController.state.id;
+
+        // Create a remote child session on desktopHost.
+        final childController = desktopHost.sessionManager.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: desktopHost.projectDir.path,
+          initialTitle: 'PLG-44 Child',
+        );
+        final childSessionId = childController.state.id;
+
+        // 1. Register an in-flight waitForTurn=true dispatch on remotePeer's
+        // wakeupGate and verify racing orchestration.child_completed is parked
+        // (forwarded with notifyParentOnComplete: false for backgroundTasks UI).
+        remotePeer.fakeEngine.sentEnvelopes.clear();
+        const raceDispatchId = 'disp_race_sync_1';
+        remotePeer.localApiService.wakeupGate.registerDispatch(
+          dispatchId: raceDispatchId,
+          parentSessionId: parentSessionId,
+          childNodeId: desktopHost.deviceId,
+          childSessionId: childSessionId,
+          waitForTurn: true,
+        );
+
+        desktopHost.fakeEngine.emit(<String, Object?>{
+          'version': kHubProtocolVersion,
+          'id': generateHubMessageId(),
+          'type': HubMessageType.orchestrationChildCompleted,
+          'payload': <String, Object?>{
+            'parentNodeId': remotePeer.deviceId,
+            'parentSessionId': parentSessionId,
+            'childSessionId': childSessionId,
+            'sourceNodeId': kDesktopLocalEngineNodeId,
+            'sourceSessionId': childSessionId,
+            'status': 'completed',
+            'summary': 'Completed synchronously',
+            'completedAt': '2027-01-01T00:00:10Z',
+            'notifyParentOnComplete': true,
+            'dispatchId': raceDispatchId,
+            'childTurnIndex': 1,
+            'childMainlineEpoch': 0,
+          },
+        });
+
+        await _waitUntil(
+          () => remotePeer.fakeEngine.sentEnvelopes.any(
+            (e) =>
+                e['type'] == HubMessageType.orchestrationChildCompleted &&
+                (e['payload'] as Map)['dispatchId'] == raceDispatchId,
+          ),
+        );
+        final parkedEnv = remotePeer.fakeEngine.sentEnvelopes.lastWhere(
+          (e) =>
+              e['type'] == HubMessageType.orchestrationChildCompleted &&
+              (e['payload'] as Map)['dispatchId'] == raceDispatchId,
+        );
+        expect(
+          (parkedEnv['payload']! as Map)['notifyParentOnComplete'],
+          isFalse,
+        );
+
+        // Sync reply completes -> consumes dispatchId and discards parked wakeup.
+        final releasedOnSuccess = remotePeer.localApiService.wakeupGate
+            .completeSyncDispatch(
+              dispatchId: raceDispatchId,
+              completed: true,
+              childNodeId: desktopHost.deviceId,
+              childSessionId: childSessionId,
+              observedMainlineEpoch: 0,
+              observedTurnIndex: 1,
+            );
+        expect(releasedOnSuccess, isNull);
+
+        // 2. polyglot_read_session advances the monotonic watermark across the Hub.
+        // Populate 2 settled mainline UserPrompts on desktopHost child session.
+        desktopHost.fakeEngine.emit(<String, Object?>{
+          'version': kHubProtocolVersion,
+          'id': generateHubMessageId(),
+          'type': HubMessageType.sessionDelta,
+          'payload': <String, Object?>{
+            'sessionId': childSessionId,
+            'seq': 1,
+            'ops': <Map<String, Object?>>[
+              <String, Object?>{
+                'op': 'entry_append',
+                'entry': <String, Object?>{
+                  'type': 'user_prompt',
+                  'id': 'u-1',
+                  'timestamp': '2027-01-01T00:00:01Z',
+                  'text': 'Turn 1',
+                },
+              },
+              <String, Object?>{
+                'op': 'entry_append',
+                'entry': <String, Object?>{
+                  'type': 'user_prompt',
+                  'id': 'u-2',
+                  'timestamp': '2027-01-01T00:00:02Z',
+                  'text': 'Turn 2',
+                },
+              },
+            ],
+          },
+        });
+        await _waitUntil(() => childController.state.entries.length >= 2);
+
+        // 2a. Paginated read (hasMore: true) must NOT advance watermark on
+        // remotePeer and must NOT pollute desktopHost's local watermark table.
+        final targetWatermarksBefore =
+            desktopHost.localApiService.wakeupGate.trackedWatermarkCount;
+        final pagedRes = await remotePeer.relayService.callRemoteMcpTool(
+          nodeId: desktopHost.deviceId,
+          toolName: 'polyglot_read_session',
+          args: <String, Object?>{
+            'id': childSessionId,
+            'fromEntry': 0,
+            'maxEntries': 1,
+          },
+          callerSessionId: parentSessionId,
+        );
+        expect(pagedRes.statusCode, HttpStatus.ok);
+        expect(pagedRes.body['hasMore'], isTrue);
+        expect(
+          desktopHost.localApiService.wakeupGate.trackedWatermarkCount,
+          targetWatermarksBefore,
+        );
+        expect(
+          remotePeer.localApiService.wakeupGate.trackedWatermarkCount,
+          1, // Only the Turn 1 sync completion from Step 1, NOT Turn 2!
+        );
+
+        // 2b. Full tail polyglot_read_session (hasMore: false) advances watermark
+        // on remotePeer ONLY (target desktopHost remains untouched).
+        final readRes = await remotePeer.relayService.callRemoteMcpTool(
+          nodeId: desktopHost.deviceId,
+          toolName: 'polyglot_read_session',
+          args: <String, Object?>{'id': childSessionId},
+          callerSessionId: parentSessionId,
+        );
+        expect(readRes.statusCode, HttpStatus.ok);
+        expect(readRes.body['hasMore'], isFalse);
+        expect(readRes.body['totalTurns'], 2);
+        expect(
+          desktopHost.localApiService.wakeupGate.trackedWatermarkCount,
+          targetWatermarksBefore,
+        );
+
+        // Delayed Turn 2 completion is suppressed by the observed watermark.
+        remotePeer.fakeEngine.sentEnvelopes.clear();
+        desktopHost.fakeEngine.emit(<String, Object?>{
+          'version': kHubProtocolVersion,
+          'id': generateHubMessageId(),
+          'type': HubMessageType.orchestrationChildCompleted,
+          'payload': <String, Object?>{
+            'parentNodeId': remotePeer.deviceId,
+            'parentSessionId': parentSessionId,
+            'childSessionId': childSessionId,
+            'sourceNodeId': kDesktopLocalEngineNodeId,
+            'sourceSessionId': childSessionId,
+            'status': 'completed',
+            'summary': 'Stale Turn 2',
+            'completedAt': '2027-01-01T00:00:20Z',
+            'notifyParentOnComplete': true,
+            'dispatchId': 'disp_stale_t2',
+            'childTurnIndex': 2,
+            'childMainlineEpoch': 0,
+          },
+        });
+        await _waitUntil(
+          () => remotePeer.fakeEngine.sentEnvelopes.any(
+            (e) =>
+                e['type'] == HubMessageType.orchestrationChildCompleted &&
+                (e['payload'] as Map)['dispatchId'] == 'disp_stale_t2',
+          ),
+        );
+        final staleEnv = remotePeer.fakeEngine.sentEnvelopes.lastWhere(
+          (e) =>
+              e['type'] == HubMessageType.orchestrationChildCompleted &&
+              (e['payload'] as Map)['dispatchId'] == 'disp_stale_t2',
+        );
+        expect(
+          (staleEnv['payload']! as Map)['notifyParentOnComplete'],
+          isFalse,
+        );
+
+        // Post-mainline-reset Turn 1 at epoch 1 is NOT suppressed!
+        desktopHost.fakeEngine.emit(<String, Object?>{
+          'version': kHubProtocolVersion,
+          'id': generateHubMessageId(),
+          'type': HubMessageType.orchestrationChildCompleted,
+          'payload': <String, Object?>{
+            'parentNodeId': remotePeer.deviceId,
+            'parentSessionId': parentSessionId,
+            'childSessionId': childSessionId,
+            'sourceNodeId': kDesktopLocalEngineNodeId,
+            'sourceSessionId': childSessionId,
+            'status': 'completed',
+            'summary': 'Fresh Epoch 1 Turn 1',
+            'completedAt': '2027-01-01T00:00:30Z',
+            'notifyParentOnComplete': true,
+            'dispatchId': 'disp_fresh_e1_t1',
+            'childTurnIndex': 1,
+            'childMainlineEpoch': 1,
+          },
+        });
+        await _waitUntil(
+          () => remotePeer.fakeEngine.sentEnvelopes.any(
+            (e) =>
+                e['type'] == HubMessageType.orchestrationChildCompleted &&
+                (e['payload'] as Map)['dispatchId'] == 'disp_fresh_e1_t1',
+          ),
+        );
+        final freshEnv = remotePeer.fakeEngine.sentEnvelopes.lastWhere(
+          (e) =>
+              e['type'] == HubMessageType.orchestrationChildCompleted &&
+              (e['payload'] as Map)['dispatchId'] == 'disp_fresh_e1_t1',
+        );
+        expect(
+          (freshEnv['payload']! as Map)['notifyParentOnComplete'],
+          isTrue,
+        );
+      },
+    );
   });
 }

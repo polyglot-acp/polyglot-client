@@ -40,19 +40,32 @@ abstract final class HubChildCompletionRouting {
   /// Resolves whether a delegated turn opts in to parent session auto-wakeup
   /// via `orchestration.child_completed`.
   ///
-  /// Explicit boolean arguments take precedence; otherwise async delegations
-  /// carrying a non-empty [callerSessionId] (`waitForTurn == false`) default to
-  /// `true`, while synchronous `waitForTurn == true` or unparented calls
-  /// default to `false`.
+  /// For synchronous `waitForTurn == true` dispatches (`PLG-44`):
+  /// - Without a caller-supplied [dispatchId] for First-Wins deduplication,
+  ///   always returns `false` so legacy callers cannot trigger dual sync+async
+  ///   wakeups even if an agent explicitly passed `notifyParentOnComplete=true`.
+  /// - With a [dispatchId], defaults to `true` (unless explicitly `false`) so
+  ///   synchronous timeouts seamlessly hand over to asynchronous wakeup while
+  ///   fast synchronous completions are deduplicated at the caller host.
+  ///
+  /// For asynchronous dispatches (`waitForTurn == false`), explicit boolean
+  /// arguments take precedence and parented calls default to `true`.
   static bool resolveDelegatedNotifyParentOnComplete({
     Object? explicitValue,
     String? callerSessionId,
     bool waitForTurn = false,
+    String? dispatchId,
   }) {
-    if (explicitValue is bool) return explicitValue;
     final hasCaller =
         callerSessionId != null && callerSessionId.trim().isNotEmpty;
-    return hasCaller && !waitForTurn;
+    if (!hasCaller) return false;
+    final hasDispatchId = dispatchId != null && dispatchId.trim().isNotEmpty;
+    if (waitForTurn) {
+      if (!hasDispatchId) return false;
+      return explicitValue is bool ? explicitValue : true;
+    }
+    if (explicitValue is bool) return explicitValue;
+    return true;
   }
 
   /// Approves and normalizes an outbound `orchestration.child_completed`

@@ -118,6 +118,7 @@ final class SessionPromptDispatcher {
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
     bool? notifyParentOnComplete,
+    String? dispatchId,
     String? senderDeviceName,
     HostTurnMeta? turnMeta,
   }) async {
@@ -185,6 +186,7 @@ final class SessionPromptDispatcher {
       sourceSessionTitle: sourceSessionTitle,
       delegationChain: delegationChain,
       notifyParentOnComplete: notifyParentOnComplete,
+      dispatchId: dispatchId,
       senderDeviceName: senderDeviceName,
       turnMeta: turnMeta,
     );
@@ -202,6 +204,7 @@ final class SessionPromptDispatcher {
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
     bool? notifyParentOnComplete,
+    String? dispatchId,
     String? senderDeviceName,
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
@@ -220,6 +223,7 @@ final class SessionPromptDispatcher {
       sourceSessionTitle: sourceSessionTitle,
       delegationChain: delegationChain,
       notifyParentOnComplete: notifyParentOnComplete,
+      dispatchId: dispatchId,
       senderDeviceName: senderDeviceName,
       configOverrides: configOverrides,
       restoreConfigAfterTurn: restoreConfigAfterTurn,
@@ -240,6 +244,7 @@ final class SessionPromptDispatcher {
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
     bool? notifyParentOnComplete,
+    String? dispatchId,
     String? senderDeviceName,
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
@@ -542,6 +547,7 @@ final class SessionPromptDispatcher {
         delegationDepth: effectiveDelegationDepth,
         delegationChain: normalizedDelegationChain,
         notifyParentOnComplete: notifyParentOnComplete,
+        dispatchId: dispatchId,
         mcpServers: runtime.mcpServers,
         systemPrompt: runtime.systemPrompt,
         envOverrides: runtime.envOverrides,
@@ -614,6 +620,7 @@ final class SessionPromptDispatcher {
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
     bool? notifyParentOnComplete,
+    String? dispatchId,
   }) {
     if (_host.isDisposed) return null;
     final trimmed = text.trim();
@@ -681,6 +688,7 @@ final class SessionPromptDispatcher {
         sourceSessionTitle: item.sourceSessionTitle,
         delegationChain: item.delegationChain,
         notifyParentOnComplete: notifyParentOnComplete,
+        dispatchId: dispatchId,
       ),
     );
     return item;

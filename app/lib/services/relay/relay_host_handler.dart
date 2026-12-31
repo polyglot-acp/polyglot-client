@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
+import 'package:polyglot_core/polyglot_core.dart' show CrossSessionWakeupGate;
 
 import '../../agents/agent_adapter.dart';
 import '../../agents/agent_profile.dart';
@@ -55,7 +56,10 @@ final class RelayHostHandler implements HostMemoryParticipant {
     this.shellAssistant,
     this.skillsRegistry,
     this.acpdEngineBridge,
-  }) : localEngineNodeId =
+    CrossSessionWakeupGate? wakeupGate,
+  }) : wakeupGate =
+           wakeupGate ?? localApiService?.wakeupGate ?? CrossSessionWakeupGate(),
+       localEngineNodeId =
            (localEngineNodeId ??
                    acpdEngineBridge?.localEngineNodeId ??
                    kDesktopLocalEngineNodeId)
@@ -97,6 +101,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
   final ShellAssistantService? shellAssistant;
   final SkillsRegistry? skillsRegistry;
   final AcpdEngineBridge? acpdEngineBridge;
+  final CrossSessionWakeupGate wakeupGate;
   final String appVersion;
   final bool Function() isConnected;
   final bool Function() isRegisteredAsNode;
@@ -1759,7 +1764,8 @@ final class RelayHostHandler implements HostMemoryParticipant {
 
   /// Routes an inbound cross-node `orchestration.child_completed` push event
   /// into embedded Rust `acpd-core` when this Desktop node owns the target
-  /// parent session, rejecting self-echoes and foreign-node events (`TD-002a`).
+  /// parent session, rejecting self-echoes, foreign-node events (`TD-002a`),
+  /// duplicate `dispatchId`s, and stale child-turn watermarks (`PLG-44`).
   Future<bool> handleChildCompleted(HubEnvelope env) async {
     if (_disposed || !_hasEngine) return false;
     final mgr = getSessionManager();
@@ -1770,8 +1776,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
     );
     if (localPayload == null) return false;
 
+    final evaluation = wakeupGate.evaluateIncomingChildCompleted(localPayload);
+    final gatedPayload = evaluation.payload;
+
     final parentSessionId =
-        (localPayload['parentSessionId'] as String?)?.trim() ?? '';
+        (gatedPayload['parentSessionId'] as String?)?.trim() ?? '';
     final parentController = mgr.sessionById(parentSessionId);
     if (parentController != null && parentController.isRustEngineBacked) {
       await _prepareSessionForRustRpc(parentController);
@@ -1783,10 +1792,32 @@ final class RelayHostHandler implements HostMemoryParticipant {
         id: env.id,
         type: HubMessageType.orchestrationChildCompleted,
         correlationId: env.correlationId,
-        payload: localPayload,
+        payload: gatedPayload,
       ),
     );
     return true;
+  }
+
+  /// Delivers a previously parked `orchestration.child_completed` payload
+  /// released when a synchronous `waitForTurn=true` call times out (`PLG-44`).
+  Future<void> deliverParkedChildCompleted(
+    Map<String, Object?> parkedPayload,
+  ) async {
+    if (_disposed || !_hasEngine) return;
+    final mgr = getSessionManager();
+    final parentSessionId =
+        (parkedPayload['parentSessionId'] as String?)?.trim() ?? '';
+    final parentController = mgr.sessionById(parentSessionId);
+    if (parentController != null && parentController.isRustEngineBacked) {
+      await _prepareSessionForRustRpc(parentController);
+    }
+    if (_disposed || !_hasEngine) return;
+    acpdEngineBridge!.forwardHubEnvelope(
+      HubEnvelope(
+        type: HubMessageType.orchestrationChildCompleted,
+        payload: parkedPayload,
+      ),
+    );
   }
 
   Future<void> handleSendToSession(HubEnvelope env) async {
@@ -1816,6 +1847,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
         notifyParentOnComplete: env.payload['notifyParentOnComplete'] is bool
             ? env.payload['notifyParentOnComplete']! as bool
             : null,
+        dispatchId: env.payload['dispatchId'] as String?,
         waitForTurn: env.payload['waitForTurn'] == true,
         timeoutSec: env.payload['timeoutSec'] is num
             ? (env.payload['timeoutSec']! as num).toInt()

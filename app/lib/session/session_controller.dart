@@ -909,6 +909,7 @@ final class SessionController extends ChangeNotifier {
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
     bool? notifyParentOnComplete,
+    String? dispatchId,
     String? senderDeviceName,
     HostTurnMeta? turnMeta,
   }) => _promptDispatcher.sendPrompt(
@@ -922,6 +923,7 @@ final class SessionController extends ChangeNotifier {
     sourceSessionTitle: sourceSessionTitle,
     delegationChain: delegationChain,
     notifyParentOnComplete: notifyParentOnComplete,
+    dispatchId: dispatchId,
     senderDeviceName: senderDeviceName,
     turnMeta: turnMeta,
   );
@@ -938,6 +940,7 @@ final class SessionController extends ChangeNotifier {
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
     bool? notifyParentOnComplete,
+    String? dispatchId,
   }) => _promptDispatcher.enqueuePrompt(
     text,
     attachments: attachments,
@@ -948,6 +951,7 @@ final class SessionController extends ChangeNotifier {
     sourceSessionTitle: sourceSessionTitle,
     delegationChain: delegationChain,
     notifyParentOnComplete: notifyParentOnComplete,
+    dispatchId: dispatchId,
   );
 
   /// Updates an existing queued prompt in place.

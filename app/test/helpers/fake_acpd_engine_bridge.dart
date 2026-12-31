@@ -84,6 +84,7 @@ final class _WireParityRegistry {
     HubMessageType.sendToSession,
     HubMessageType.sendToSessionResult,
     HubMessageType.orchestrationChildCompleted,
+    HubMessageType.orchestrationWakeupControl,
     HubMessageType.hostHookInvoke,
     HubMessageType.hostHookResult,
     'providers.upsert',
@@ -955,6 +956,8 @@ final class FakeAcpdEngineBridge {
             'taskId': taskId,
           });
         }
+      case HubMessageType.orchestrationWakeupControl:
+        emitAck(corrId, <String, Object?>{'detail': 'wakeup_control_ok'});
       case 'prompt.queue.control':
         final sid = payload['sessionId'] as String? ?? '';
         final sess = sessions[sid];

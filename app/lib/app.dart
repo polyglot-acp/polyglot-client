@@ -249,6 +249,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       settingsService: _settingsService,
       agentRegistry: _agentRegistry,
       getSessionManager: () => _sessionManager,
+      acpdEngineBridge: _acpdEngineBridge,
       memoryRegistry: _hostMemoryRegistry,
     );
     _localApiServer = PolyglotLocalApiServer(

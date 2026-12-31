@@ -213,6 +213,8 @@ final class _FakePolyglotLocalApiDelegate implements PolyglotLocalApiDelegate {
     int? maxCharsPerEntry,
     String scope = 'mainline',
     String? branchId,
+    String? callerNodeId,
+    String? callerSessionId,
   }) => _record(
     'readSession',
     <String, Object?>{
@@ -227,6 +229,8 @@ final class _FakePolyglotLocalApiDelegate implements PolyglotLocalApiDelegate {
       'maxCharsPerEntry': maxCharsPerEntry,
       'scope': scope,
       'branchId': branchId,
+      'callerNodeId': callerNodeId,
+      'callerSessionId': callerSessionId,
     },
     defaultResponse: LocalApiResponse.ok(<String, Object?>{
       'ok': true,
@@ -279,6 +283,7 @@ final class _FakePolyglotLocalApiDelegate implements PolyglotLocalApiDelegate {
     String? callerNodeId,
     String? callerSessionId,
     bool? notifyParentOnComplete,
+    String? dispatchId,
     bool waitForTurn = false,
     int? timeoutSec,
     bool queueIfBusy = true,
