@@ -668,7 +668,7 @@ void main() {
       // Click Undo on the compaction patch -> restores pre-compaction state cleanly.
       final compactionPatch = knowledgeService.store
           .listPatchesAfter(0)
-          .lastWhere((p) => p.reason == 'counter_triggered_compaction');
+          .lastWhere((p) => p.reason == 'on_demand_compaction');
       await tester.tap(
         find.byKey(ValueKey<String>('patch-undo-${compactionPatch.patchId}')),
       );

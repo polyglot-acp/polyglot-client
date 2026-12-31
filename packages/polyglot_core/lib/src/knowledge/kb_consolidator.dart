@@ -299,6 +299,96 @@ class KbConsolidator {
     );
   }
 
+  /// Finds the single best existing compatible non-tombstoned active MOC for
+  /// [card] using the same folder-isolation, canonical-tag overlap, and
+  /// tombstone non-resurrection invariants as [evaluate] — enabling instant
+  /// write-time attachment without waiting for batch consolidation counters.
+  ///
+  /// Returns `null` when [card] is already a MOC, is `userPinned`, is deleted,
+  /// belongs to an archived folder, already has an active `belongs_to_moc`
+  /// edge to an active MOC, or has no compatible non-tombstoned MOC.
+  KnowledgeCard? findCompatibleExistingMoc(
+    KnowledgeStore store,
+    KnowledgeCard card,
+  ) {
+    if (card.isMoc || card.userPinned || card.isDeleted) return null;
+    final foldersById = _loadFoldersById(store);
+    if (card.folderId != null &&
+        (foldersById[card.folderId!]?.isArchived ?? false)) {
+      return null;
+    }
+
+    final resolver = AliasResolver(
+      tags: store.listTags(includePruned: true),
+      aliases: store.listAliases(),
+    );
+    final canonicalTags = resolver.resolveAndCap(card.topicTags);
+    if (canonicalTags.isEmpty) return null;
+
+    final targetBucket = _folderBucketKey(card.folderId);
+    final activeMocsById = <String, KnowledgeCard>{};
+    final mocsByFolderAndTag = <String, List<KnowledgeCard>>{};
+
+    for (final existing in store.listCards(includeDeleted: false)) {
+      if (!existing.isMoc || existing.id == card.id) continue;
+      if (_folderBucketKey(existing.folderId) != targetBucket) continue;
+      if (existing.folderId != null &&
+          (foldersById[existing.folderId!]?.isArchived ?? false)) {
+        continue;
+      }
+      activeMocsById[existing.id] = existing;
+      for (final rawTag in existing.topicTags) {
+        final canonical = resolver.resolveToCanonicalTagId(rawTag);
+        if (canonical.isEmpty) continue;
+        mocsByFolderAndTag
+            .putIfAbsent('$targetBucket::$canonical', () => <KnowledgeCard>[])
+            .add(existing);
+      }
+    }
+    if (activeMocsById.isEmpty) return null;
+
+    final tombstonedMocPairs = <String>{};
+    for (final edge in store.listEdgesForCard(
+      card.id,
+      kind: KnowledgeEdgeKind.belongsToMoc,
+      includeDeleted: true,
+    )) {
+      if (edge.fromId != card.id) continue;
+      if (edge.isDeleted) {
+        tombstonedMocPairs.add('${edge.fromId}::${edge.toId}');
+      } else {
+        final linkedMoc = store.getCard(edge.toId);
+        final linkedMocActive = linkedMoc != null &&
+            !linkedMoc.isDeleted &&
+            linkedMoc.isMoc &&
+            !(linkedMoc.folderId != null &&
+                (foldersById[linkedMoc.folderId!]?.isArchived ?? false));
+        if (linkedMocActive) {
+          // Card is already attached to an active MOC (even in another folder).
+          return null;
+        }
+      }
+    }
+
+    return _findBestExistingMoc(
+      card: card,
+      canonicalTags: canonicalTags,
+      mocsByFolderAndTag: mocsByFolderAndTag,
+      foldersById: foldersById,
+      tombstonedMocPairs: tombstonedMocPairs,
+    );
+  }
+
+  /// Builds the canonical deterministic `belongs_to_moc` [CurationOp] linking
+  /// [card] to [mocId] so both instant write-time attachment and batch
+  /// consolidation share identical edge IDs and undo semantics.
+  CurationOp buildBelongsToMocEdgeOp(
+    KnowledgeCard card,
+    String mocId,
+    int createdAtMs,
+  ) =>
+      _buildBelongsToMocEdgeOp(card, mocId, createdAtMs);
+
   /// Stage B dry-run consolidation planner (zero mutation to [store]).
   ///
   /// 1. Attaches unclustered non-pinned atomic cards to existing compatible

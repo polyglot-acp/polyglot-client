@@ -701,5 +701,179 @@ void main() {
         );
       },
     );
+
+    test(
+      'defaults autoCompactEnabled to false (no silent magic-counter compaction)',
+      () {
+        var localClock = 1766800000000;
+        final defaultService = KnowledgeService(
+          store: KnowledgeSqliteStore.inMemory(authorityNodeId: 'desktop-def'),
+          ownsStore: true,
+          clock: () => localClock,
+        );
+        addTearDown(defaultService.dispose);
+
+        expect(defaultService.autoCompactEnabled, isFalse);
+
+        for (var i = 1; i <= 16; i++) {
+          localClock += 1000;
+          defaultService.fileSession(
+            sessionId: 'sess-astro-$i',
+            tags: const <Object?>['astronomy'],
+            actor: CurationActor.agent,
+            reason: 'test_seed',
+          );
+        }
+
+        // No silent auto-compaction fired after 16 writes.
+        expect(defaultService.lastAutoCompactionPatchId, isNull);
+        expect(defaultService.currentRev, 16);
+        expect(
+          defaultService.store.getFolder('fld-auto-astronomy'),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'crystallizeCard immediately attaches non-pinned atomic card to existing compatible MOC and undoes atomically',
+      () {
+        service.upsertFolder(
+          folderId: 'fld-sports',
+          name: 'Sports',
+          scope: 'personalMesh',
+          radarEligible: true,
+          actor: CurationActor.user,
+          reason: 'seed_folder',
+        );
+        final seedCard = service.crystallizeCard(
+          cardId: 'card-seed-tt',
+          title: 'Fan A Blade Weight',
+          summary: 'Selected 87.7g Fan A blade.',
+          topicTags: const <String>['table-tennis'],
+          updateFolder: true,
+          folderId: 'fld-sports',
+          anchors: const <SourceAnchor>[
+            SourceAnchor(nodeId: 'desktop-primary', sessionId: 'sess-tt-1'),
+          ],
+          actor: CurationActor.user,
+          reason: 'seed_card',
+        );
+        expect(seedCard.result.ok, isTrue);
+
+        final mocRes = service.crystallizeCard(
+          cardId: 'moc-sports-tt',
+          kind: KnowledgeCardKind.moc,
+          title: 'Table Tennis Hub',
+          summary: '- Fan A blade specs [#card-seed-tt]',
+          topicTags: const <String>['table-tennis'],
+          updateFolder: true,
+          folderId: 'fld-sports',
+          actor: CurationActor.user,
+          reason: 'seed_moc',
+        );
+        expect(mocRes.result.ok, isTrue);
+
+        // New non-pinned atomic card immediately receives belongs_to_moc edge in the same patch!
+        final attached = service.crystallizeCard(
+          cardId: 'card-d09c',
+          title: 'D09C Forehand Rubber',
+          summary: 'Use 75810 foam cleaner after sessions.',
+          topicTags: const <String>['table-tennis'],
+          updateFolder: true,
+          folderId: 'fld-sports',
+          anchors: const <SourceAnchor>[
+            SourceAnchor(nodeId: 'desktop-primary', sessionId: 'sess-tt-2'),
+          ],
+          actor: CurationActor.agent,
+          reason: 'agent_crystallize',
+        );
+        expect(attached.result.ok, isTrue);
+        expect(attached.result.appliedOpCount, 2);
+
+        final edges = service.store.listEdgesForCard(
+          'card-d09c',
+          kind: KnowledgeEdgeKind.belongsToMoc,
+        );
+        expect(edges, hasLength(1));
+        expect(edges.single.toId, 'moc-sports-tt');
+
+        // Single undo reverts BOTH the card and its instant belongs_to_moc edge cleanly.
+        final undone = service.undoPatch(attached.patchId);
+        expect(undone.ok, isTrue);
+        expect(service.store.getCard('card-d09c'), isNull);
+        expect(
+          service.store.listEdgesForCard(
+            'card-d09c',
+            kind: KnowledgeEdgeKind.belongsToMoc,
+          ),
+          isEmpty,
+        );
+
+        // Pinned atomic card is NOT auto-attached.
+        final pinned = service.crystallizeCard(
+          cardId: 'card-pinned-tt',
+          title: 'Pinned Personal Note',
+          summary: 'Keep standalone.',
+          topicTags: const <String>['table-tennis'],
+          updateFolder: true,
+          folderId: 'fld-sports',
+          userPinned: true,
+          anchors: const <SourceAnchor>[
+            SourceAnchor(nodeId: 'desktop-primary', sessionId: 'sess-tt-3'),
+          ],
+          actor: CurationActor.user,
+          reason: 'user_pinned_card',
+        );
+        expect(pinned.result.ok, isTrue);
+        expect(pinned.result.appliedOpCount, 1);
+        expect(
+          service.store.listEdgesForCard(
+            'card-pinned-tt',
+            kind: KnowledgeEdgeKind.belongsToMoc,
+          ),
+          isEmpty,
+        );
+
+        // Rejected atomic card write (empty anchors) MUST fail with no_effective_ops
+        // and create ZERO ghost belongs_to_moc edges.
+        final emptyAnchorRes = service.crystallizeCard(
+          cardId: 'card-ghost-empty-anchors',
+          title: 'Ghost Card',
+          summary: 'Should not create dangling edge.',
+          topicTags: const <String>['table-tennis'],
+          updateFolder: true,
+          folderId: 'fld-sports',
+          anchors: const <SourceAnchor>[],
+          actor: CurationActor.agent,
+          reason: 'invalid_empty_anchors',
+        );
+        expect(emptyAnchorRes.result.ok, isFalse);
+        expect(emptyAnchorRes.result.conflictCode, 'no_effective_ops');
+        expect(service.store.getCard('card-ghost-empty-anchors'), isNull);
+        expect(
+          service.store.listEdgesForCard(
+            'card-ghost-empty-anchors',
+            kind: KnowledgeEdgeKind.belongsToMoc,
+          ),
+          isEmpty,
+        );
+
+        // Unknown/dangling folderId on overlay fails closed in buildContextRadar.
+        service.fileSession(
+          sessionId: 'sess-dangling-folder',
+          updateFolder: true,
+          folderId: 'fld-nonexistent',
+          actor: CurationActor.user,
+          reason: 'seed_dangling',
+        );
+        final danglingRadar = service.buildContextRadar(
+          sessionId: 'sess-dangling-folder',
+          forceIsolatedIfUnfiled: false,
+        );
+        expect(danglingRadar.isolated, isTrue);
+        expect(danglingRadar.promptText, isEmpty);
+      },
+    );
   });
 }

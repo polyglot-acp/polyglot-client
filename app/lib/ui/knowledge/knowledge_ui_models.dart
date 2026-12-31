@@ -392,7 +392,8 @@ String formatCurationPatchHeadline(
   if (patch.revertsPatchId != null && patch.revertsPatchId!.isNotEmpty) {
     return 'Reverted prior curation';
   }
-  if (patch.reason == 'counter_triggered_compaction') {
+  if (patch.reason == 'on_demand_compaction' ||
+      patch.reason == 'counter_triggered_compaction') {
     final count = patch.ops.length;
     return 'Taxonomy compaction ($count ${count == 1 ? 'change' : 'changes'})';
   }

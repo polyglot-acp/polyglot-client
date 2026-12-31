@@ -2,11 +2,11 @@ import 'knowledge_models.dart';
 import 'knowledge_ports.dart';
 import 'tag_normalizer.dart';
 
-/// Deterministic counter-triggered taxonomy compaction planner (`ADR 0016 §3.6`).
+/// Deterministic taxonomy compaction planner (`ADR 0016 §3.6`).
 ///
-/// Zero background timers or polling: hosts invoke [shouldTrigger] on write/session
-/// milestones and run [evaluate] in `dryRun` or `autoWithUndo` mode guarded by
-/// `expectedRev` CAS.
+/// Zero background timers or polling: designed for explicit on-demand
+/// `dryRun` preview or `autoWithUndo` apply guarded by `expectedRev` CAS.
+/// Hosts may also opt into milestone-driven triggers via [shouldTrigger].
 class CompactionPlanner {
   const CompactionPlanner();
 
@@ -189,6 +189,7 @@ class CompactionPlanner {
     required String deviceId,
     required int createdAtMs,
     CurationActor actor = CurationActor.agent,
+    String reason = 'on_demand_compaction',
   }) {
     return CurationPatch(
       patchId: patchId,
@@ -198,7 +199,7 @@ class CompactionPlanner {
       actor: actor,
       deviceId: deviceId,
       ops: report.proposedOps,
-      reason: 'counter_triggered_compaction',
+      reason: reason,
       createdAtMs: createdAtMs,
     );
   }

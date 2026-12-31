@@ -19,6 +19,7 @@ import 'infra/polyglot_plan_mcp_server.dart';
 import 'infra/process_runner.dart';
 import 'infra/rolling_log_sink.dart';
 import 'knowledge/knowledge_context_radar_hook.dart';
+import 'knowledge/knowledge_distillation_service.dart';
 import 'knowledge/knowledge_mcp_handler.dart';
 import 'knowledge/knowledge_service.dart';
 import 'knowledge/knowledge_sqlite_store.dart';
@@ -29,6 +30,7 @@ import 'services/built_in_browser_service.dart';
 import 'services/command_registry.dart';
 import 'services/composer_history_service.dart';
 import 'services/computer_use_service.dart';
+import 'services/desktop_knowledge_distillation_adapter.dart';
 import 'services/hooks_config_service.dart';
 import 'services/hub_relay_service.dart';
 import 'services/local_api_service.dart';
@@ -90,6 +92,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final PolyglotLocalApiServer _localApiServer;
   late final KnowledgeService _knowledgeService;
   late final KnowledgeMcpHandler _knowledgeMcpHandler;
+  late final DesktopKnowledgeDistillationAdapter _knowledgeDistillationAdapter;
   late final PetRuntimeService _petRuntimeService;
   late final HubRelayService _hubRelayService;
   late final SessionManager _sessionManager;
@@ -316,6 +319,22 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       shouldPersistQueue: () => _settingsService.settings.persistPromptQueue,
       defaultSkillsRegistry: _skillsRegistry,
       shellAssistant: _shellAssistantService,
+    );
+    _knowledgeDistillationAdapter = DesktopKnowledgeDistillationAdapter(
+      acpdEngineBridge: _acpdEngineBridge,
+      getSessionManager: () => _sessionManager,
+      database: _database,
+      agentRegistry: _agentRegistry,
+      scratchWorkspacePath: _paths.scratchWorkspaceDirPath,
+    );
+    _knowledgeService.attachDistillationService(
+      KnowledgeDistillationService(
+        knowledgeService: _knowledgeService,
+        forkPort: _knowledgeDistillationAdapter,
+        fallbackPort: _knowledgeDistillationAdapter,
+        transcriptExcerptLoader:
+            _knowledgeDistillationAdapter.loadBoundedTranscriptExcerpt,
+      ),
     );
     _hooksConfigService = HooksConfigService(
       userConfigFilePath: _paths.hooksConfigFilePath,

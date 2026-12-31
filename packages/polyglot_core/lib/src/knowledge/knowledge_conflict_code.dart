@@ -46,6 +46,11 @@ enum KnowledgeConflictCode {
     isPermanentRejection: true,
     httpStatus: 403,
   ),
+  autoFileDisallowed(
+    'auto_file_disallowed',
+    isPermanentRejection: true,
+    httpStatus: 403,
+  ),
   cloudEmbeddingIsolatedForbidden(
     'cloud_embedding_isolated_forbidden',
     isPermanentRejection: true,

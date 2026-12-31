@@ -1360,5 +1360,140 @@ void main() {
         expect(store.getCard(createdId), isNull);
       }
     });
+
+    test('findCompatibleExistingMoc matches active MOC while respecting userPinned, tombstones, and isolation', () {
+      var now = 30000;
+      final store = InMemoryKnowledgeStore();
+      final engine = KnowledgeEngine(store, clock: () => now);
+      const consolidator = KbConsolidator();
+
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'fc-seed',
+          clientOpId: 'op-fc-seed',
+          baseRev: 0,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-mesh',
+                'name': 'Mesh',
+                'scope': 'personalMesh',
+              },
+            ),
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-iso',
+                'name': 'Isolated',
+                'scope': 'isolated',
+              },
+            ),
+            CurationOp(
+              op: 'upsert_card',
+              fields: <String, Object?>{
+                'id': 'card-base',
+                'folderId': 'fld-mesh',
+                'title': 'Base Card',
+                'summary': 'Base fact.',
+                'topicTags': <String>['sqlite'],
+                'anchors': <Object?>[
+                  <String, Object?>{'nodeId': 'desktop', 'sessionId': 's-base'},
+                ],
+              },
+            ),
+            CurationOp(
+              op: 'upsert_card',
+              fields: <String, Object?>{
+                'id': 'moc-sqlite',
+                'folderId': 'fld-mesh',
+                'kind': 'moc',
+                'title': 'SQLite Hub',
+                'summary': '- Base fact [#card-base]',
+                'topicTags': <String>['sqlite'],
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+
+      // 1. Unpinned matching atomic card in same folder finds moc-sqlite immediately.
+      final freshCard = KnowledgeCard(
+        id: 'card-new',
+        folderId: 'fld-mesh',
+        title: 'WAL Checkpoint Note',
+        summary: 'Use TRUNCATE mode.',
+        topicTags: const <String>['sqlite'],
+        anchors: const <SourceAnchor>[
+          SourceAnchor(nodeId: 'desktop', sessionId: 's-new'),
+        ],
+        createdAtMs: now,
+        updatedAtMs: now,
+      );
+      expect(
+        consolidator.findCompatibleExistingMoc(store, freshCard)?.id,
+        'moc-sqlite',
+      );
+
+      // 2. userPinned atomic card is never auto-attached.
+      expect(
+        consolidator.findCompatibleExistingMoc(
+          store,
+          freshCard.copyWith(userPinned: true),
+        ),
+        isNull,
+      );
+
+      // 3. Isolated card in a different folder never matches a personalMesh MOC.
+      expect(
+        consolidator.findCompatibleExistingMoc(
+          store,
+          freshCard.copyWith(folderId: 'fld-iso'),
+        ),
+        isNull,
+      );
+
+      // 4. Deleted belongs_to_moc tombstone prevents re-attaching card-new -> moc-sqlite.
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'fc-attach-and-del',
+          clientOpId: 'op-fc-attach-and-del',
+          baseRev: store.currentRev,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: <CurationOp>[
+            CurationOp(op: 'upsert_card', fields: freshCard.toJson()),
+            consolidator.buildBelongsToMocEdgeOp(freshCard, 'moc-sqlite', now),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      // Already attached -> returns null (no duplicate edge).
+      expect(consolidator.findCompatibleExistingMoc(store, freshCard), isNull);
+
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'fc-unlink',
+          clientOpId: 'op-fc-unlink',
+          baseRev: store.currentRev,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'delete_edge',
+              fields: <String, Object?>{'edgeId': 'edge-moc-card-new--moc-sqlite'},
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      // Tombstoned -> MUST NOT resurrect.
+      expect(consolidator.findCompatibleExistingMoc(store, freshCard), isNull);
+    });
   });
 }
