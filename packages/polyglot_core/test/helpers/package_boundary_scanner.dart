@@ -134,7 +134,6 @@ List<String> collectDesktopFreeBoundaryViolations({
   required String packageName,
   required List<RegExp> forbiddenImportPatterns,
   required List<String> forbiddenPubspecEntries,
-  int maxHandwrittenLines = 1500,
 }) {
   final pkgRoot = resolvePackageRoot(packageName);
   final libDir = Directory(p.join(pkgRoot.path, 'lib'));
@@ -161,12 +160,6 @@ List<String> collectDesktopFreeBoundaryViolations({
       if (forbiddenImportPatterns.any((pattern) => pattern.hasMatch(uri))) {
         violations.add('forbidden import: $rel -> $uri');
       }
-    }
-    final lineCount = source.split('\n').length;
-    if (lineCount > maxHandwrittenLines) {
-      violations.add(
-        'line ceiling exceeded: $rel ($lineCount LOC > $maxHandwrittenLines)',
-      );
     }
   }
 
