@@ -66,8 +66,8 @@ Deliver this substrate strictly in **two progressive stages**:
 
 3. **Low-Cardinality Tag Catalog (`TagEntry` + `TagAlias`) & Grounded FTS5 Split:**
    - **Strict responsibility split:** Policy rules live on `FolderPolicy` enums; high-cardinality entities (venue names, dates, error codes, symbol names, hardware specs) stay out of tags and rely on existing **SQLite FTS5** plus Stage 1 `digestSummary` (<= 140 chars) / Stage 2 verbatim `entities[]`.
-   - **Budgets (configurable defaults):** Active `TopicFolder`s target **8–15** (hard cap **24**); active canonical `TagEntry`s target **30–50** (soft compaction threshold **48**); max **5** tags per session or card.
-   - **Write-time guardrails & alias folding:** `TagNormalizer` trims, strips `#`, normalizes case, and transparently resolves `TagAlias` on every write so retired synonyms never recur. Write contracts separate `tags` (canonical reuse) from `proposeNewTags` (capped at `<= 2` per call with short rationale), and session filing never implicitly creates folders.
+   - **Budgets (physical bandwidth & cardinality caps):** Active `TopicFolder`s target **8–15** (hard cap **24**); max **5** tags per session or card; max **2** new tag proposals per call; `digestSummary <= 140` chars; Active Context Radar `<= 1.5 KB` UTF-8.
+   - **Write-time guardrails, `autoFile` enforcement & alias folding:** `TagNormalizer` trims, strips `#`, normalizes case, and transparently resolves `TagAlias` on every write so retired synonyms never recur. `KnowledgeEngine` enforces `FolderPolicy.autoFile` at commit time: non-human actors moving/filing a session into an `autoFile: false` folder are rejected fail-closed (`403 auto_file_disallowed`), while unfiled non-locked sessions matching exactly one active `autoFile: true` folder's `anchorTags` are deterministically auto-filed immediately (ambiguous multi-folder matches remain safely in Inbox). Write contracts separate `tags` (canonical reuse) from `proposeNewTags` (capped at `<= 2` per call with short rationale), and session filing never implicitly creates folders.
 
 4. **Event-Sourced Reversible Curation Patch Log (`curation_patch_log`):**
    - Append-only log of typed curation patches carrying `patchId`, `actor: user | agent | librarian`, `operations`, `undoSnapshot`, and `createdAtMs`.
@@ -106,16 +106,18 @@ TagEntry & TagAlias
   TagAlias: { aliasNormalized -> canonicalTagId, createdAtMs, reason }
 ```
 
-### 2. Autonomous Event-Driven Compaction (Zero Human Cognitive Load)
+### 2. Explicit On-Demand Compaction & Deterministic Write-Time Organization (No Magic Counters)
 
-- **Trigger:** Counter-driven—fires when `newlyTaggedSessionsSinceCompaction >= 15`, or `activeTagCount > 48`, or on explicit invocation.
-- **Three lossless operations:**
+- **Trigger Policy (Zero Arbitrary Counters, Zero Silent Background Tokens):**
+  - Routine organization happens **deterministically at write time** with zero arbitrary session/tag counter thresholds: unambiguous `anchorTags` auto-filing for `autoFile: true` folders in `KnowledgeEngine`, and instant `belongs_to_moc` attachment to existing compatible non-tombstoned MOCs inside `KnowledgeService.crystallizeCard`.
+  - Batch taxonomy compaction (`CompactionPlanner`) defaults to **explicit on-demand invocation** (`autoCompactEnabled = false`) via Desktop/Mobile UI or `polyglot_taxonomy_compact` rather than silently firing after arbitrary counters (`15 / 10 / 48`). Hosts may still opt into milestone triggers via `autoCompactEnabled: true` where desired.
+- **Three lossless operations (when explicitly invoked):**
   1. **Synonym Merge + Alias:** Fold duplicate/near-duplicate tags into one canonical tag and persist the retired name in `TagAlias`.
-  2. **Cold Orphan Prune:** Mark single-use tags idle `> 30 days` as `status: pruned`, removing them from the active catalog and Radar budget while keeping all sessions and FTS5 search 100% intact.
-  3. **Capped Inbox Promotion:** When a tag accumulates `>= 4` distinct sessions in `Inbox` (and active folders `< hardCap`), promote it into a `TopicFolder` with stable UUID.
+  2. **Cold Orphan Prune:** Mark single-use tags idle `> 30 days` (configurable) as `status: pruned`, removing them from the active catalog and Radar budget while keeping all sessions and FTS5 search 100% intact.
+  3. **Capped Inbox Promotion:** Promote dense unfiled tag clusters (`>= 4` sessions, configurable) into a `TopicFolder` with stable UUID strictly bounded by `activeFolderSoftCap (24)`.
 - **Execution Modes:**
-  - `autoWithUndo` (**default**): Executes autonomously with zero day-to-day user approval prompts; every pass writes a reversible `undoSnapshot` to `curation_patch_log` (archiving/merging folders re-homes sessions losslessly and never deletes transcripts).
-  - `dryRun` (testing & model evaluation): Evaluates a compaction pass without mutating state and emits a structured benchmark report (duplicate reduction, synonym merge accuracy, folder-cap adherence, token/latency cost).
+  - `apply` (`autoWithUndo`): Commits an atomic CAS-guarded (`expectedRev`) patch with a full `undoSnapshot` in `curation_patch_log` (archiving/merging folders re-homes sessions losslessly and never deletes transcripts).
+  - `dryRun`: Evaluates proposals without mutating state and emits a structured preview report.
 
 ### 3. Dedicated Agent MCP Surface (`polyglot_taxonomy_*`)
 
@@ -132,7 +134,7 @@ Expose a cohesive, decoupled `polyglot_taxonomy_*` tool family (mirroring `polyg
 Register built-in `KnowledgeContextRadarHookPlugin` on `SessionStart` (mainline only, `< 5 ms` local/mirror read):
 
 - **Hard Isolation (`scope: isolated`):** Work repositories and isolated coding folders receive **only** same-folder / same-workspace context (zero personal-life leakage, preserving full parity with `RecentSessionDigestHookPlugin`).
-- **Personal Mesh Radar (`scope: personalMesh` or unfiled personal chat):** Injects a strictly bounded **`<= 1.5 KB` Active Context Radar** containing active `radarEligible` folders (`name` + `anchorTags`) and top recent cross-node 1-line summaries (`[Folder] Title · digestSummary · node · tags`).
+- **Personal Mesh Radar (`scope: personalMesh` or unfiled personal chat):** Injects a strictly bounded **`<= 1.5 KB` Active Context Radar** containing active `radarEligible` folders (`name` + `anchorTags`), a concise 1-line operational curation hint (`polyglot_taxonomy_file_session` / `polyglot_kb_crystallize`, strictly omitted in `isolated` and strictly inside the 1.5 KB budget), and top recent cross-node 1-line summaries (`[Folder] digestSummary`).
 - **Pull-on-Demand Recall:** Full transcripts remain closed in their drawers. On mid-conversation topic shifts, the Radar supplies exact drawer labels and `SourceAnchor` coordinates so the agent immediately invokes `polyglot_read_session` or `polyglot_search_sessions` instead of guessing blind.
 
 ---
@@ -145,9 +147,10 @@ Stage 2 layers directly onto Stage 1's `TopicFolder`s, `TagEntry`/`TagAlias` cat
 
 Rather than relying on a heavy, cold-start shadow Librarian to guess context from detached logs—or requiring the user to manually remember to save every insight—Stage 2 unifies all knowledge capture around **one execution & MCP contract**:
 
-1. **Originating Session Does Distillation (Warm KV Cache + Full Fidelity):**
-   - Whenever distillation is triggered from a single session (user taps Black Hole `◉ N` "Crystallize", peels a card into KB, or requests a summary), execution runs **in-situ on the originating session**—preferring [ADR 0007 §3.4](./0007-linear-mainline-side-branches-and-turn-graph.md) native `session/fork` (ephemeral `curation` side branch) when supported so it reuses the warm upstream prompt cache with **zero foreground chat blocking** and **zero mainline context pollution**.
-   - Only **cross-session synthesis** (fusing cards peeled from multiple distinct sessions in the Black Hole) or **global cross-session Compaction / Auto-MOC consolidation** spawns a lightweight ephemeral curation session fed strictly with the selected anchors/catalog.
+1. **Originating Session Does Distillation (Warm KV Cache + Cold-Read Fallback, Explicit Trigger Only):**
+   - Whenever distillation is explicitly triggered from a single session (user taps Desktop "Distill Session → KB", Mobile Black Hole `◉ N` "Crystallize", or invokes MCP), Desktop executes through `DesktopKnowledgeDistillationAdapter` wired into `KnowledgeService` in `app/lib/app.dart`—preferring **Path A** ([ADR 0007 §3.4](./0007-linear-mainline-side-branches-and-turn-graph.md) native `session.branch.fork` ephemeral `curation` branch on warm locally connected Rust `acpd-core` sessions with guaranteed `pruneBranch` disposal) and degrading cleanly to **Path B** (ephemeral read-only Rust session fed by an `ADR 0015`-compliant cold-read SQLite excerpt with guaranteed `disconnectSession(evict: true)` + `deleteSession` teardown).
+   - Zero silent idle LLM sweeps: distillation runs strictly on explicit user/agent invocation, while non-isolated Radar reminds live agents they may call `polyglot_taxonomy_file_session` / `polyglot_kb_crystallize` opportunistically during normal conversation.
+   - Only **cross-session synthesis** (fusing cards peeled from multiple distinct sessions in the Black Hole) or explicit **global cross-session Compaction / Auto-MOC consolidation** spawns an ephemeral curation session fed strictly with the selected anchors/catalog.
 2. **Symmetric Human + Agent Capture (Never Forgotten):**
    - Every UI spatial capture gesture (peel, fuse, crystallize, file, link) is mirrored 1:1 as an explicit `polyglot_kb_*` / `polyglot_taxonomy_*` MCP tool exposed to the live agent inside the session.
    - Users never have to remember manual filing: the active agent can proactively file the session or crystallize high-signal conclusions (verified root causes, architecture decisions, durable specs/preferences) directly via MCP during normal flow.
@@ -159,7 +162,7 @@ Rather than relying on a heavy, cold-start shadow Librarian to guess context fro
 
 - **L0/L1 (Ephemeral Spatial Workbench — [ADR 0014](./0014-sky-islands-spatial-design-system.md)):** Peeled 2D floating capsules, gravity-fused stacks (`<= 6`), and the off-screen Singularity Black Hole (`◉ N`) acting as the zero-friction **Crystallize → KB** gateway (zero mandatory folder/tag modal prompts at capture time).
 - **L2 (Persistent Knowledge Layer — 2.5 Tiers, No Deep Nesting):**
-  - **Spaces / `TopicFolder`s + Auto-MOC (`TopicHubCard`):** Reuses Stage 1 `TopicFolder`s as top-level isolation Spaces and anchors dynamic **Maps of Content** synthesized once a topic accumulates `>= 4–5` Atomic Cards.
+  - **Spaces / `TopicFolder`s + Auto-MOC (`TopicHubCard`):** Reuses Stage 1 `TopicFolder`s as top-level isolation Spaces. Newly crystallized non-pinned atomic cards immediately attach (`belongs_to_moc`) to an existing compatible non-tombstoned active MOC inside the same atomic `CurationPatch`, while new Auto-MOC hubs are synthesized on explicit `consolidate` passes once a topic accumulates a cluster of unclustered cards.
   - **Atomic Knowledge Cards (`KnowledgeCard`):** Distilled conclusions/decisions/root causes containing `title`, `summary`, `entities[]` (verbatim code symbols, error codes, commands, paths for FTS5), `topicTags` (same canonical catalog), `anchors: List<SourceAnchor>` (precise `nodeId + sessionId + entryId`), `scope`, and `userPinned`.
   - **Typed Reversible Graph Edges (`KnowledgeEdge`):** `belongs_to_moc`, `related_to`, `supersedes`, and `contradicts`—never deleting or overwriting superseded cards.
 - **L3 (Immutable Raw Archives):** Original session transcripts remain untouched ground-truth evidence reachable in one tap via `SourceAnchor`.

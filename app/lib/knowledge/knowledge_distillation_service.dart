@@ -150,6 +150,12 @@ final class DistillationOutcome {
   final String? error;
 }
 
+/// Optional cold-read loader supplying a bounded transcript excerpt when a
+/// caller omits [DistillationRequest.transcriptExcerpt] and Path A degrades
+/// to Path B (`ADR 0016 Stage 2` + `ADR 0015` cold-read isolation).
+typedef DistillationTranscriptExcerptLoader =
+    Future<String> Function(String sessionId, {required int maxChars});
+
 /// Injectable in-situ distillation & consolidation orchestrator (`ADR 0016 Stage 2`,
 /// `ADR 0007 §3.4`).
 ///
@@ -173,12 +179,14 @@ final class KnowledgeDistillationService {
     this.forkPort,
     this.fallbackPort,
     this.embeddingProvider,
+    this.transcriptExcerptLoader,
   });
 
   final KnowledgeService knowledgeService;
   final DistillationSessionForkPort? forkPort;
   final DistillationFallbackPort? fallbackPort;
   final KnowledgeEmbeddingProvider? embeddingProvider;
+  final DistillationTranscriptExcerptLoader? transcriptExcerptLoader;
 
   static const String _curationBranchPurpose = 'curation';
 
@@ -396,8 +404,19 @@ final class KnowledgeDistillationService {
               : 'Neither native session/fork nor bounded excerpt fallback is available.',
         );
       }
+      var rawExcerpt = request.transcriptExcerpt;
+      if (rawExcerpt.trim().isEmpty && transcriptExcerptLoader != null) {
+        try {
+          rawExcerpt = await transcriptExcerptLoader!(
+            sessionId,
+            maxChars: request.maxFallbackExcerptChars,
+          ).timeout(request.timeout);
+        } catch (err) {
+          lastError ??= err;
+        }
+      }
       final boundedExcerpt = boundTranscriptExcerpt(
-        request.transcriptExcerpt,
+        rawExcerpt,
         maxChars: request.maxFallbackExcerptChars,
       );
       if (boundedExcerpt.isEmpty) {

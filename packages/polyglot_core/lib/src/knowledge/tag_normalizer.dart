@@ -1,22 +1,26 @@
 import 'knowledge_models.dart';
 
-/// ADR 0016 taxonomy cardinality & budget guardrails.
+/// ADR 0016 taxonomy cardinality, physical bandwidth caps, and explicit
+/// on-demand maintenance defaults.
 abstract final class KnowledgeGuardrails {
+  // --- Physical bandwidth & cardinality caps (structural invariants) ---
   static const int maxTagsPerItem = 5;
   static const int maxNewTagProposalsPerCall = 2;
   static const int activeFolderSoftCap = 24;
   static const int maxDigestSummaryChars = 140;
   static const int maxRadarUtf8Bytes = 1536;
-  static const int coldOrphanPruneDays = 30;
-  static const int inboxPromotionThreshold = 4;
-
-  // Stage 2 Wave 4B O(1) Funnel & Auto-MOC guardrails.
   static const int maxStageARelatedCards = 5;
   static const int maxStageACandidateMocs = 3;
   static const int maxStageATokens = 2500;
   static const int maxStageAUtf8Bytes = 8192;
-  static const int autoMocClusterThreshold = 4;
   static const int maxAutoMocsPerPass = 5;
+
+  // --- Explicit on-demand compaction / consolidation defaults ---
+  // Used only when a human or agent explicitly invokes CompactionPlanner or
+  // KbConsolidator (never used as silent background auto-trigger gates).
+  static const int coldOrphanPruneDays = 30;
+  static const int inboxPromotionThreshold = 4;
+  static const int autoMocClusterThreshold = 4;
 }
 
 final RegExp _asciiTokenPattern = RegExp(r'[A-Za-z0-9][A-Za-z0-9_.:/-]*');

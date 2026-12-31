@@ -14,6 +14,12 @@ import 'tag_normalizer.dart';
 class ContextRadarBuilder {
   const ContextRadarBuilder();
 
+  /// Concise operational hint appended to non-isolated `personalMesh` radar
+  /// blocks so agents know they can actively curate taxonomy & KB cards on
+  /// demand without burning background LLM tokens. Never emitted in `isolated`.
+  static const String curationHintLine =
+      'Curation: reuse existing folders/tags via polyglot_taxonomy_file_session; crystallize durable takeaways via polyglot_kb_crystallize.\n';
+
   ActiveContextRadar build(
     KnowledgeStore store, {
     TopicFolder? activeFolder,
@@ -44,8 +50,17 @@ class ContextRadarBuilder {
     };
 
     final header = '[Polyglot Context Radar | rev=${store.currentRev}]\n';
+    final headerBytes = utf8.encode(header).length;
+    if (headerBytes > maxUtf8Bytes) {
+      return ActiveContextRadar(
+        rev: store.currentRev,
+        isolated: false,
+        promptText: '',
+        utf8ByteLength: 0,
+      );
+    }
     final buffer = StringBuffer(header);
-    var currentBytes = utf8.encode(header).length;
+    var currentBytes = headerBytes;
 
     final includedFolderNames = <String>[];
     if (eligibleFolders.isNotEmpty) {
@@ -72,6 +87,12 @@ class ContextRadarBuilder {
           includedFolderNames.add(folder.name);
         }
       }
+    }
+
+    final hintBytes = utf8.encode(curationHintLine).length;
+    if (currentBytes + hintBytes <= maxUtf8Bytes) {
+      buffer.write(curationHintLine);
+      currentBytes += hintBytes;
     }
 
     final overlays = store.listRadarOverlays(

@@ -37,8 +37,9 @@ final class KnowledgeCompactionOutcome {
 ///   (`knowledge.snapshot.req`, `knowledge.patches.req`,
 ///   `knowledge.patch.commit.req`) and emitting `knowledge.changed` whenever
 ///   `rev` advances.
-/// - Zero background polling or periodic timers: autonomous `autoWithUndo`
-///   compaction is strictly counter/event-triggered on commit milestones.
+/// - Zero background polling or periodic timers: batch taxonomy compaction
+///   defaults to explicit on-demand invocation (`autoCompactEnabled = false`),
+///   with optional opt-in milestone triggers when `autoCompactEnabled = true`.
 /// - Participates in `ADR 0015` [HostMemoryParticipant] diagnostics and
 ///   releases its owned [KnowledgeSqliteStore] cleanly on [dispose].
 final class KnowledgeService extends ChangeNotifier
@@ -56,7 +57,7 @@ final class KnowledgeService extends ChangeNotifier
     String Function()? getLocalNodeId,
     void Function(HubEnvelope envelope)? sendHubEnvelope,
     bool Function()? isHubConnected,
-    this.autoCompactEnabled = true,
+    this.autoCompactEnabled = false,
     this.compactionSessionThreshold = defaultCompactionSessionThreshold,
     this.compactionTagThreshold = defaultCompactionTagThreshold,
     this.activeTagSoftThreshold = defaultActiveTagSoftThreshold,
@@ -97,7 +98,7 @@ final class KnowledgeService extends ChangeNotifier
     String Function()? getLocalNodeId,
     void Function(HubEnvelope envelope)? sendHubEnvelope,
     bool Function()? isHubConnected,
-    bool autoCompactEnabled = true,
+    bool autoCompactEnabled = false,
   }) {
     final sqliteStore = KnowledgeSqliteStore.openForTenant(
       baseDir: baseDir,
@@ -144,16 +145,16 @@ final class KnowledgeService extends ChangeNotifier
         '${h2.toRadixString(16).padLeft(8, '0')}';
   }
 
-  /// ADR 0016 §3.2 counter threshold for newly filed/tagged sessions between
-  /// autonomous `autoWithUndo` compaction passes.
+  /// Opt-in session milestone threshold used only when
+  /// [autoCompactEnabled] is explicitly enabled.
   static const int defaultCompactionSessionThreshold = 15;
 
-  /// Counter threshold for newly introduced canonical tags between compaction
-  /// passes.
+  /// Opt-in new canonical tag milestone threshold used only when
+  /// [autoCompactEnabled] is explicitly enabled.
   static const int defaultCompactionTagThreshold = 10;
 
-  /// ADR 0016 §2.3 soft ceiling on active canonical tags that immediately
-  /// triggers an `autoWithUndo` compaction pass on commit.
+  /// Opt-in active canonical tag soft ceiling used only when
+  /// [autoCompactEnabled] is explicitly enabled.
   static const int defaultActiveTagSoftThreshold = 48;
 
   /// Maximum patch gap served incrementally over `knowledge.patches.req` before
@@ -460,7 +461,8 @@ final class KnowledgeService extends ChangeNotifier
         autoCompactEnabled &&
         !_compactionInProgress &&
         patch.revertsPatchId == null &&
-        patch.reason != 'counter_triggered_compaction') {
+        patch.reason != 'counter_triggered_compaction' &&
+        patch.reason != 'on_demand_compaction') {
       final activeTagsAfter = store.listTags(includePruned: false).length;
       final addedTags = activeTagsAfter > activeTagsBefore
           ? activeTagsAfter - activeTagsBefore
@@ -531,6 +533,7 @@ final class KnowledgeService extends ChangeNotifier
     List<TagAlias> proposedSynonymMerges = const <TagAlias>[],
     CurationActor actor = CurationActor.agent,
     String? deviceId,
+    String reason = 'on_demand_compaction',
   }) {
     _ensureAlive();
     final now = _clock();
@@ -578,6 +581,7 @@ final class KnowledgeService extends ChangeNotifier
           : authorityNodeId,
       createdAtMs: now,
       actor: actor,
+      reason: reason,
     );
 
     _compactionInProgress = true;
@@ -814,10 +818,19 @@ final class KnowledgeService extends ChangeNotifier
     _ensureAlive();
     final overlay = findOverlayForSession(sessionId, nodeId: nodeId);
     TopicFolder? activeFolder = activeFolderOverride;
-    if (activeFolder == null &&
-        overlay?.folderId != null &&
-        overlay!.folderId!.isNotEmpty) {
-      activeFolder = store.getFolder(overlay.folderId!);
+    final hasExplicitOverlayFolder =
+        overlay != null && !isInboxFolderId(overlay.folderId);
+    if (activeFolder == null && hasExplicitOverlayFolder) {
+      activeFolder = store.getFolder(overlay.folderId!.trim());
+      if (activeFolder == null) {
+        // Fail closed when a session references an unknown/unresolvable folder.
+        return ActiveContextRadar(
+          rev: store.currentRev,
+          isolated: true,
+          promptText: '',
+          utf8ByteLength: 0,
+        );
+      }
     }
 
     if (activeFolder == null && forceIsolatedIfUnfiled) {
@@ -850,6 +863,11 @@ final class KnowledgeService extends ChangeNotifier
 
   /// Captures or updates an atomic [KnowledgeCard] or grounded Auto-MOC card
   /// atomically via [KnowledgeEngine] (`ADR 0016 Stage 2`).
+  ///
+  /// When crystallizing a non-pinned `atomic` card that matches an existing
+  /// compatible active non-tombstoned MOC in the same folder & tag namespace,
+  /// attaches the deterministic `belongs_to_moc` edge inside the same atomic
+  /// [CurationPatch] so topic hubs update immediately and undo cleanly.
   ({KnowledgeCommitResult result, String patchId, KnowledgeCard? card})
   crystallizeCard({
     String? cardId,
@@ -869,12 +887,28 @@ final class KnowledgeService extends ChangeNotifier
     required String reason,
   }) {
     _ensureAlive();
+    final now = _clock();
     final resolvedCardId = (cardId != null && cardId.trim().isNotEmpty)
         ? cardId.trim()
         : generateId(kind == KnowledgeCardKind.moc ? 'moc' : 'card');
     final normalizedFolderId = KnowledgeKbOperations.normalizeWriteFolderId(
       folderId,
     );
+    final existingCard = _store.getCard(resolvedCardId);
+    final isLockedByUser = (existingCard?.userPinned ?? false) && !actor.isHuman;
+    final effectiveFolderId = (!isLockedByUser && updateFolder)
+        ? normalizedFolderId
+        : existingCard?.folderId;
+    final effectivePinned = actor.isHuman
+        ? (userPinned ?? existingCard?.userPinned ?? false)
+        : (existingCard?.userPinned ?? false);
+    final effectiveScope = (scope != null && scope.trim().isNotEmpty)
+        ? scope.trim()
+        : (existingCard?.scope ?? defaultKnowledgeScope);
+    final effectiveTags = (actor.isHuman && replaceTags)
+        ? topicTags
+        : <String>[...?existingCard?.topicTags, ...topicTags];
+
     final fields = <String, Object?>{
       'id': resolvedCardId,
       'kind': kind.wireValue,
@@ -890,6 +924,48 @@ final class KnowledgeService extends ChangeNotifier
       if (replaceTags) 'replaceTags': true,
     };
 
+    final effectiveAnchors = <SourceAnchor>[
+      ...?existingCard?.anchors,
+      ...?anchors,
+    ];
+    final canUpsertAtomicCard =
+        kind == KnowledgeCardKind.atomic &&
+        title.trim().isNotEmpty &&
+        effectiveAnchors.isNotEmpty &&
+        !(existingCard != null && existingCard.isDeleted && !actor.isHuman) &&
+        !(existingCard != null && existingCard.kind != kind && !actor.isHuman);
+
+    final ops = <CurationOp>[CurationOp(op: 'upsert_card', fields: fields)];
+    if (canUpsertAtomicCard && !effectivePinned) {
+      final candidateCard = KnowledgeCard(
+        id: resolvedCardId,
+        folderId: effectiveFolderId,
+        kind: KnowledgeCardKind.atomic,
+        title: title.trim(),
+        summary: summary.trim(),
+        entities: entities ?? existingCard?.entities ?? const <String>[],
+        topicTags: effectiveTags,
+        anchors: effectiveAnchors,
+        scope: effectiveScope,
+        userPinned: false,
+        createdAtMs: existingCard?.createdAtMs ?? now,
+        updatedAtMs: now,
+      );
+      final compatibleMoc = kbConsolidator.findCompatibleExistingMoc(
+        _store,
+        candidateCard,
+      );
+      if (compatibleMoc != null) {
+        ops.add(
+          kbConsolidator.buildBelongsToMocEdgeOp(
+            candidateCard,
+            compatibleMoc.id,
+            now,
+          ),
+        );
+      }
+    }
+
     final patchId = generateId('patch-card');
     final patch = CurationPatch(
       patchId: patchId,
@@ -899,9 +975,9 @@ final class KnowledgeService extends ChangeNotifier
       baseRev: currentRev,
       actor: actor,
       deviceId: authorityNodeId,
-      ops: <CurationOp>[CurationOp(op: 'upsert_card', fields: fields)],
+      ops: ops,
       reason: reason,
-      createdAtMs: _clock(),
+      createdAtMs: now,
     );
     final result = commitPatch(patch);
     return (
@@ -1397,6 +1473,7 @@ final class KnowledgeService extends ChangeNotifier
       expectedRev: store.currentRev,
       actor: CurationActor.agent,
       deviceId: authorityNodeId,
+      reason: 'counter_triggered_compaction',
     );
     if (outcome.applied) {
       _lastAutoCompactionPatchId = outcome.patchId;

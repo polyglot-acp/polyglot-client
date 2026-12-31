@@ -556,10 +556,28 @@ class KnowledgeEngine {
     final existing = store.getOverlay(anchor.sessionKey);
     final isLockedByUser = (existing?.userPinned ?? false) && !actor.isHuman;
 
+    final hasExplicitFolderField = fields.containsKey('folderId');
+    final rawRequestedFolder =
+        hasExplicitFolderField ? (fields['folderId'] as String?)?.trim() : null;
+    final explicitlyUnfiled =
+        hasExplicitFolderField && isInboxFolderId(rawRequestedFolder);
+
     String? nextFolderId = existing?.folderId;
-    if (!isLockedByUser && fields.containsKey('folderId')) {
-      final candidate = (fields['folderId'] as String?)?.trim();
-      nextFolderId = (candidate == null || candidate.isEmpty) ? null : candidate;
+    if (!isLockedByUser && hasExplicitFolderField) {
+      final requestedFolderId =
+          isInboxFolderId(rawRequestedFolder) ? null : rawRequestedFolder;
+      if (!actor.isHuman &&
+          requestedFolderId != null &&
+          requestedFolderId != existing?.folderId) {
+        final targetFolder = store.getFolder(requestedFolderId);
+        if (targetFolder != null && !targetFolder.policy.autoFile) {
+          throw _PatchAbortException(
+            KnowledgeConflictCode.autoFileDisallowed,
+            'Folder "${targetFolder.name}" (${targetFolder.id}) has autoFile=false; only human actions may file sessions into it.',
+          );
+        }
+      }
+      nextFolderId = requestedFolderId;
     }
 
     final rawTags = ((fields['tags'] as List<Object?>?) ??
@@ -605,6 +623,19 @@ class KnowledgeEngine {
       }
     }
 
+    // Deterministic structural auto-filing: when a non-pinned session remains
+    // unfiled (and was not explicitly returned to Inbox) and matches a single
+    // active `autoFile=true` folder via `anchorTags`, assign it immediately
+    // without waiting on arbitrary compaction counters.
+    if (!isLockedByUser &&
+        !(existing?.userPinned ?? false) &&
+        !nextPinned &&
+        !explicitlyUnfiled &&
+        nextFolderId == null &&
+        nextTags.isNotEmpty) {
+      nextFolderId = _resolveUnambiguousAutoFileFolderId(nextTags);
+    }
+
     store.upsertOverlay(
       SessionOverlay(
         anchor: anchor,
@@ -639,6 +670,12 @@ class KnowledgeEngine {
       nowMs: nowMs,
       maxCount: KnowledgeGuardrails.maxTagsPerItem,
     );
+    var nextFolderId = existing?.folderId;
+    if (!(existing?.userPinned ?? false) &&
+        nextFolderId == null &&
+        merged.isNotEmpty) {
+      nextFolderId = _resolveUnambiguousAutoFileFolderId(merged);
+    }
 
     store.upsertOverlay(
       (existing ??
@@ -648,11 +685,40 @@ class KnowledgeEngine {
                 updatedAtMs: nowMs,
               ))
           .copyWith(
+        folderId: nextFolderId,
         topicTags: merged,
         updatedAtMs: nowMs,
       ),
     );
     return true;
+  }
+
+  /// Resolves a unique `RetentionState.active` + `autoFile=true` folder whose
+  /// `anchorTags` intersect [canonicalTags]. Returns `null` when zero or
+  /// multiple active folders match so ambiguous sessions stay safely in Inbox.
+  String? _resolveUnambiguousAutoFileFolderId(List<String> canonicalTags) {
+    if (canonicalTags.isEmpty) return null;
+    final tagSet = canonicalTags.toSet();
+    final resolver = aliasResolver;
+    String? matchedFolderId;
+    for (final folder in store.listFolders(includeArchived: false)) {
+      if (folder.policy.retention != RetentionState.active ||
+          !folder.policy.autoFile ||
+          folder.anchorTags.isEmpty) {
+        continue;
+      }
+      final matches = folder.anchorTags.any((rawAnchor) {
+        final canonicalAnchor = resolver.resolveToCanonicalTagId(rawAnchor);
+        return canonicalAnchor.isNotEmpty && tagSet.contains(canonicalAnchor);
+      });
+      if (matches) {
+        if (matchedFolderId != null) {
+          return null;
+        }
+        matchedFolderId = folder.id;
+      }
+    }
+    return matchedFolderId;
   }
 
   bool _applyRemoveSessionTags(
@@ -920,11 +986,15 @@ class KnowledgeEngine {
 
     final fromCard = store.getCard(incoming.fromId);
     final toCard = store.getCard(incoming.toId);
-    // Preserve userPinned atomic cards' MOC membership against autonomous writes.
-    if (incoming.kind == KnowledgeEdgeKind.belongsToMoc &&
-        !actor.isHuman &&
-        (fromCard?.userPinned ?? false)) {
-      return false;
+    // belongs_to_moc requires a live atomic source card and must preserve
+    // userPinned atomic cards' MOC membership against autonomous writes.
+    if (incoming.kind == KnowledgeEdgeKind.belongsToMoc) {
+      if (fromCard == null || fromCard.isDeleted || fromCard.isMoc) {
+        return false;
+      }
+      if (!actor.isHuman && fromCard.userPinned) {
+        return false;
+      }
     }
     if (fromCard != null && toCard != null) {
       final foldersById = <String, TopicFolder>{

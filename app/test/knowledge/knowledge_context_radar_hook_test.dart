@@ -192,6 +192,8 @@ void main() {
       expect(radarText, endsWith('\n</polyglot_context_radar>'));
       expect(radarText, contains('[Polyglot Context Radar | rev=1]'));
       expect(radarText, contains('Travel & Photo'));
+      expect(radarText, contains('polyglot_taxonomy_file_session'));
+      expect(radarText, contains('polyglot_kb_crystallize'));
       expect(radarText, contains('Booked Kyoto hotel near Kamogawa river.'));
       expect(radarText, isNot(contains('SECRET_WORK_TOKEN_ROTATION_PLAN_999')));
       expect(radarText, isNot(contains('Confidential Work Repo')));

@@ -895,6 +895,444 @@ void main() {
       expect(followerStore.getOverlay('desktop::sess-page-3'), isNotNull);
     });
 
+    test('FolderPolicy.autoFile enforces non-human denial and unambiguous anchorTags auto-routing', () {
+      var now = 1798344000000;
+      final store = InMemoryKnowledgeStore(authorityNodeId: 'desktop');
+      final engine = KnowledgeEngine(store, clock: () => now);
+
+      // Seed:
+      // 1) fld-tt (autoFile: true, anchorTags: [table-tennis])
+      // 2) fld-life (autoFile: false, anchorTags: [career])
+      // 3) fld-gear (autoFile: true, anchorTags: [equipment, shared-tag])
+      // 4) fld-craft (autoFile: true, anchorTags: [shared-tag])
+      final seed = engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-seed',
+          clientOpId: 'op-af-seed',
+          baseRev: 0,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-tt',
+                'name': 'Table Tennis',
+                'scope': 'personalMesh',
+                'autoFile': true,
+                'radarEligible': true,
+                'anchorTags': <String>['table-tennis'],
+              },
+            ),
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-life',
+                'name': 'Life Planning',
+                'scope': 'personalMesh',
+                'autoFile': false,
+                'radarEligible': true,
+                'anchorTags': <String>['career'],
+              },
+            ),
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-gear',
+                'name': 'Gear',
+                'scope': 'personalMesh',
+                'autoFile': true,
+                'anchorTags': <String>['equipment', 'shared-tag'],
+              },
+            ),
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-craft',
+                'name': 'Craft',
+                'scope': 'personalMesh',
+                'autoFile': true,
+                'anchorTags': <String>['shared-tag'],
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(seed.ok, isTrue);
+
+      // 1. Agent trying to explicitly file into autoFile=false folder fails closed with auto_file_disallowed.
+      now += 1000;
+      final denied = engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-deny',
+          clientOpId: 'op-af-deny',
+          baseRev: store.currentRev,
+          actor: CurationActor.agent,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'desktop', 'sessionId': 'sess-life-1'},
+                'folderId': 'fld-life',
+                'tags': <String>['career'],
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(denied.ok, isFalse);
+      expect(denied.conflictCode, KnowledgeConflictCode.autoFileDisallowed.wireName);
+      expect(denied.conflictKind, KnowledgeConflictCode.autoFileDisallowed);
+      expect(store.getOverlay('desktop::sess-life-1'), isNull);
+
+      // 2. Human CAN explicitly file into autoFile=false folder; afterwards agent may still enrich tags/digest in place.
+      now += 1000;
+      final humanFiled = engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-human',
+          clientOpId: 'op-af-human',
+          baseRev: store.currentRev,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'desktop', 'sessionId': 'sess-life-1'},
+                'folderId': 'fld-life',
+                'tags': <String>['career'],
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(humanFiled.ok, isTrue);
+      expect(store.getOverlay('desktop::sess-life-1')?.folderId, 'fld-life');
+
+      now += 1000;
+      final agentEnrich = engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-enrich',
+          clientOpId: 'op-af-enrich',
+          baseRev: store.currentRev,
+          actor: CurationActor.agent,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'desktop', 'sessionId': 'sess-life-1'},
+                'folderId': 'fld-life',
+                'digestSummary': 'Reviewed Q2 career roadmap.',
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(agentEnrich.ok, isTrue);
+      expect(store.getOverlay('desktop::sess-life-1')?.digestSummary, 'Reviewed Q2 career roadmap.');
+
+      // 3. Unfiled session tagged with an autoFile=false folder's anchorTag stays in Inbox.
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-no-auto-false',
+          clientOpId: 'op-af-no-auto-false',
+          baseRev: store.currentRev,
+          actor: CurationActor.agent,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'desktop', 'sessionId': 'sess-career-unfiled'},
+                'tags': <String>['career'],
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(store.getOverlay('desktop::sess-career-unfiled')?.folderId, isNull);
+
+      // 4. Unfiled session matching a unique autoFile=true anchorTag is auto-filed immediately!
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-auto-match',
+          clientOpId: 'op-af-auto-match',
+          baseRev: store.currentRev,
+          actor: CurationActor.agent,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'pda', 'sessionId': 'sess-tt-new'},
+                'tags': <String>['table-tennis'],
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(store.getOverlay('pda::sess-tt-new')?.folderId, 'fld-tt');
+
+      // 5. Explicitly unfiling back to Inbox (folderId: null) is NOT overridden by auto-routing.
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-explicit-unfile',
+          clientOpId: 'op-af-explicit-unfile',
+          baseRev: store.currentRev,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'pda', 'sessionId': 'sess-tt-new'},
+                'folderId': null,
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(store.getOverlay('pda::sess-tt-new')?.folderId, isNull);
+
+      // 6. Ambiguous tag matching multiple autoFile=true folders stays safely in Inbox.
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-ambiguous',
+          clientOpId: 'op-af-ambiguous',
+          baseRev: store.currentRev,
+          actor: CurationActor.agent,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'add_session_tags',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'pda', 'sessionId': 'sess-ambig'},
+                'tags': <String>['shared-tag'],
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(store.getOverlay('pda::sess-ambig')?.folderId, isNull);
+
+      // 7. add_session_tags with unambiguous tag also auto-files immediately.
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-add-tags-match',
+          clientOpId: 'op-af-add-tags-match',
+          baseRev: store.currentRev,
+          actor: CurationActor.agent,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'add_session_tags',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'pda', 'sessionId': 'sess-gear-1'},
+                'tags': <String>['equipment'],
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(store.getOverlay('pda::sess-gear-1')?.folderId, 'fld-gear');
+
+      // 8. Parked autoFile=true folder neither hijacks Inbox sessions nor collides with active folder.
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-parked',
+          clientOpId: 'op-af-parked',
+          baseRev: store.currentRev,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-tt-parked',
+                'name': 'Old Table Tennis Archive',
+                'scope': 'personalMesh',
+                'retention': 'parked',
+                'autoFile': true,
+                'anchorTags': <String>['table-tennis', 'parked-only'],
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-parked-check',
+          clientOpId: 'op-af-parked-check',
+          baseRev: store.currentRev,
+          actor: CurationActor.agent,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'pda', 'sessionId': 'sess-parked-only'},
+                'tags': <String>['parked-only'],
+              },
+            ),
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'pda', 'sessionId': 'sess-tt-active-wins'},
+                'tags': <String>['table-tennis'],
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(store.getOverlay('pda::sess-parked-only')?.folderId, isNull);
+      expect(store.getOverlay('pda::sess-tt-active-wins')?.folderId, 'fld-tt');
+
+      // 9. '__inbox__' sentinel cleanly unfiles to null without auto-filing back.
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-inbox-sentinel',
+          clientOpId: 'op-af-inbox-sentinel',
+          baseRev: store.currentRev,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'pda', 'sessionId': 'sess-tt-active-wins'},
+                'folderId': '__inbox__',
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(store.getOverlay('pda::sess-tt-active-wins')?.folderId, isNull);
+
+      // 10. userPinned Inbox session stays in Inbox even on human digest/tag edits.
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-pin-inbox',
+          clientOpId: 'op-af-pin-inbox',
+          baseRev: store.currentRev,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'pda', 'sessionId': 'sess-pinned-inbox'},
+                'tags': <String>['table-tennis'],
+                'userPinned': true,
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(store.getOverlay('pda::sess-pinned-inbox')?.folderId, isNull);
+      now += 1000;
+      engine.commitPatch(
+        CurationPatch(
+          patchId: 'af-pin-inbox-edit',
+          clientOpId: 'op-af-pin-inbox-edit',
+          baseRev: store.currentRev,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{'nodeId': 'pda', 'sessionId': 'sess-pinned-inbox'},
+                'digestSummary': 'Human edited digest on pinned Inbox session.',
+              },
+            ),
+          ],
+          createdAtMs: now,
+        ),
+      );
+      expect(store.getOverlay('pda::sess-pinned-inbox')?.folderId, isNull);
+    });
+
+    test('Active Context Radar includes curation hint only in non-isolated personalMesh within 1.5 KB cap', () {
+      final store = InMemoryKnowledgeStore(authorityNodeId: 'desktop');
+      final engine = KnowledgeEngine(store);
+      const radarBuilder = ContextRadarBuilder();
+
+      engine.commitPatch(
+        const CurationPatch(
+          patchId: 'hint-seed',
+          clientOpId: 'op-hint-seed',
+          baseRev: 0,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: <CurationOp>[
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-mesh',
+                'name': 'Hobbies',
+                'scope': 'personalMesh',
+                'radarEligible': true,
+                'anchorTags': <String>['coffee'],
+              },
+            ),
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-iso',
+                'name': 'Work',
+                'scope': 'isolated',
+                'radarEligible': false,
+              },
+            ),
+          ],
+          createdAtMs: 1798344000000,
+        ),
+      );
+
+      final mesh = radarBuilder.build(store, activeFolder: store.getFolder('fld-mesh'));
+      expect(mesh.isolated, isFalse);
+      expect(mesh.promptText, contains('polyglot_taxonomy_file_session'));
+      expect(mesh.promptText, contains('polyglot_kb_crystallize'));
+      expect(mesh.utf8ByteLength, lessThanOrEqualTo(KnowledgeGuardrails.maxRadarUtf8Bytes));
+
+      final iso = radarBuilder.build(store, activeFolder: store.getFolder('fld-iso'));
+      expect(iso.isolated, isTrue);
+      expect(iso.promptText, isEmpty);
+
+      // Tiny custom byte cap never exceeds maxUtf8Bytes (even below header length).
+      final tiny = radarBuilder.build(
+        store,
+        activeFolder: store.getFolder('fld-mesh'),
+        maxUtf8Bytes: 12,
+      );
+      expect(tiny.utf8ByteLength, lessThanOrEqualTo(12));
+      expect(tiny.promptText, isEmpty);
+    });
+
     test('pure-Dart boundary: knowledge/ has zero Flutter, SQLite, or FFI imports', () {
       final dir = Directory('lib/src/knowledge');
       expect(dir.existsSync(), isTrue);
