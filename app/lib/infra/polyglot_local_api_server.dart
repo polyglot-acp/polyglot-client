@@ -18,9 +18,9 @@ export 'local_api/local_api_contracts.dart';
 
 /// Unified local loopback control server (`127.0.0.1:0`) exposing:
 /// 1. Authenticated HTTP+JSON REST endpoints (`/v1/health`, `/v1/projects`,
-///    `/v1/projects/{id}/worktrees`, `/v1/sessions`, plus legacy `/v1/folders`
-///    aliases) discoverable by external scripts and agents via a user-only
-///    (`0600`) `api.json` file in Polyglot's app data directory.
+///    `/v1/projects/{id}/worktrees`, `/v1/sessions`) discoverable by external
+///    scripts and agents via a user-only (`0600`) `api.json` file in
+///    Polyglot's app data directory.
 /// 2. Streamable HTTP MCP endpoint (`/mcp`, server name `polyglot_app`)
 ///    attached directly to ACP sessions running inside Polyglot.
 ///

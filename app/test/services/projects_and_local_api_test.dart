@@ -211,7 +211,7 @@ void main() {
     });
 
     test(
-      'writes discovery api.json, enforces Bearer auth, and serves folders & sessions REST CRUD',
+      'writes discovery api.json, enforces Bearer auth, and serves projects & sessions REST CRUD',
       () async {
         // 1. Discovery file written with host/port/token/endpoints.
         final discoveryFile = File(discoveryPath);
@@ -247,12 +247,12 @@ void main() {
         expect(health.body['ok'], isTrue);
         expect(health.body['version'], '1.0.0-test');
 
-        // 4. POST /v1/folders creates disk directory & registers folder.
+        // 4. POST /v1/projects creates disk directory & registers project.
         final folderPath = p.join(tempRoot.path, 'workspace_a');
         final createdFolder = await _sendJson(
           client,
           'POST',
-          '$baseUrl/v1/folders',
+          '$baseUrl/v1/projects',
           bearerToken: token,
           payload: <String, Object?>{
             'path': folderPath,
@@ -292,11 +292,11 @@ void main() {
         expect(sessionObj['workspacePath'], p.normalize(folderPath));
         expect(sessionManager.activeSessionId, sessionId);
 
-        // 6. GET /v1/folders reflects sessionCount == 1.
+        // 6. GET /v1/projects reflects sessionCount == 1.
         final listedFolders = await _sendJson(
           client,
           'GET',
-          '$baseUrl/v1/folders',
+          '$baseUrl/v1/projects',
           bearerToken: token,
         );
         expect(listedFolders.statusCode, HttpStatus.ok);
@@ -333,11 +333,11 @@ void main() {
         expect(filtered.statusCode, HttpStatus.ok);
         expect((filtered.body['sessions']! as List<Object?>).length, 1);
 
-        // 9. PATCH /v1/folders/<id> renames folder & DELETE removes it cleanly.
+        // 9. PATCH /v1/projects/<id> renames project & DELETE removes it cleanly.
         final patchedFolder = await _sendJson(
           client,
           'PATCH',
-          '$baseUrl/v1/folders/${Uri.encodeComponent(folderId)}',
+          '$baseUrl/v1/projects/${Uri.encodeComponent(folderId)}',
           bearerToken: token,
           payload: const <String, Object?>{'name': 'Renamed WS', 'pinned': true},
         );
@@ -359,7 +359,7 @@ void main() {
         final deletedFolder = await _sendJson(
           client,
           'DELETE',
-          '$baseUrl/v1/folders/${Uri.encodeComponent(folderId)}',
+          '$baseUrl/v1/projects/${Uri.encodeComponent(folderId)}',
           bearerToken: token,
         );
         expect(deletedFolder.statusCode, HttpStatus.ok);

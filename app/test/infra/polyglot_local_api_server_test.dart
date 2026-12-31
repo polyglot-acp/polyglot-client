@@ -1026,6 +1026,64 @@ void main() {
         });
       },
     );
+
+    test(
+      'rejects removed deprecated REST aliases and ignores legacy fromSessionId',
+      () async {
+        final auth = 'Bearer ${server.authToken!}';
+
+        // Removed /v1/folders resource and copy-paste project subroutes return 404.
+        const removedNotFound = <({String method, String path, String? body})>[
+          (method: 'GET', path: '/v1/folders', body: null),
+          (method: 'GET', path: '/v1/folders/proj-1/worktrees', body: null),
+          (method: 'GET', path: '/v1/projects/proj-1/workspaces', body: null),
+          (method: 'POST', path: '/v1/projects/proj-1/workspaces', body: '{}'),
+          (method: 'GET', path: '/v1/projects/proj-1/transcript', body: null),
+          (method: 'GET', path: '/v1/projects/proj-1/diffs', body: null),
+        ];
+        for (final req in removedNotFound) {
+          final resp = await _sendRaw(
+            client,
+            req.method,
+            '${server.baseUrl!}${req.path}',
+            authHeader: auth,
+            rawBody: req.body,
+          );
+          expect(
+            resp.statusCode,
+            HttpStatus.notFound,
+            reason: '${req.method} ${req.path}',
+          );
+          expect(resp.jsonBody?['ok'], isFalse);
+        }
+
+        // GET /v1/projects/search no longer aliases session search; it falls
+        // through to /v1/projects/{id} where GET is 405 Method Not Allowed.
+        final projectSearch = await _sendRaw(
+          client,
+          'GET',
+          '${server.baseUrl!}/v1/projects/search?q=hello',
+          authHeader: auth,
+        );
+        expect(projectSearch.statusCode, HttpStatus.methodNotAllowed);
+        expect(projectSearch.jsonBody?['ok'], isFalse);
+        expect(delegate.calls, isEmpty);
+
+        // Legacy fromSessionId is ignored on REST POST /v1/sessions/{id}/messages.
+        await _sendRaw(
+          client,
+          'POST',
+          '${server.baseUrl!}/v1/sessions/sess-target/messages',
+          authHeader: auth,
+          rawBody: jsonEncode(const <String, Object?>{
+            'prompt': 'legacy field ignored',
+            'fromSessionId': 'sess-legacy',
+          }),
+        );
+        expect(delegate.calls.last.method, 'sendToSession');
+        expect(delegate.calls.last.args['callerSessionId'], isNull);
+      },
+    );
   });
 
   group('PolyglotLocalApiServer MCP Streamable HTTP & JSON-RPC 2.0 matrix', () {
@@ -1330,7 +1388,8 @@ void main() {
         expect(ext.calls.single.callerSessionId, 'sess-hdr-only');
         expect(ext.calls.single.callerBranchId, 'br-hdr-only');
 
-        // On polyglot_send_to_session, URL-verified callerSessionId overrides spoofed args.fromSessionId.
+        // On polyglot_send_to_session, URL-verified callerSessionId overrides
+        // spoofed headers and legacy args.fromSessionId is ignored everywhere.
         delegate.calls.clear();
         await _callMcpTool(
           client,
@@ -1348,6 +1407,21 @@ void main() {
         );
         expect(delegate.calls.single.method, 'sendToSession');
         expect(delegate.calls.single.args['callerSessionId'], 'sess-verified');
+
+        delegate.calls.clear();
+        await _callMcpTool(
+          client,
+          server,
+          path: '/mcp',
+          name: 'polyglot_send_to_session',
+          arguments: const <String, Object?>{
+            'sessionId': 'sess-target',
+            'prompt': 'unscoped without header',
+            'fromSessionId': 'sess-legacy-ignored',
+          },
+        );
+        expect(delegate.calls.single.method, 'sendToSession');
+        expect(delegate.calls.single.args['callerSessionId'], isNull);
       },
     );
   });
