@@ -24,6 +24,7 @@ Concise working conventions for coding agents operating in this repository.
 - **Entity provenance & field docs:** Domain, protocol, and state entities (`packages/acp`, `session/models/*`, `session_ports.dart`, `infra/hub/*`, `services/relay/*`, `AppSettings`, UI `*_coordinator.dart` state models) should carry `///` comments stating origin (ADR/requirement) and invariant/purpose, plus docs on non-obvious fields. Pure presentational UI widgets stay lightweight.
 - **Constants & determinism:** Name and rationalize runtime/protocol/IO timeouts, retries, debounce intervals, and buffer limits in `infra/`, `session/`, and `services/` (visual layout tokens live in `ui/design/`; local UI spacing/micro-durations do not require config structs). Never write wall-clock `Future.delayed` race tests—use `FakeAsync`, `WidgetTester.pump(duration)`, or deterministic streams.
 - **No manual enumeration by default (如非必要切勿穷举):** Never introduce hand-maintained field/op/keyword enumeration lists, blacklists, or exhaustive key maps when a structural invariant, single positive trigger source, schema validation, or compiler/type check solves the problem cleanly.
+- **No arbitrary magic constants by default (如非必要切勿常量):** Never introduce arbitrary heuristic thresholds or counter-driven magic gates when an event-driven, explicit-trigger, or structural invariant solves the problem cleanly; retain only constants grounded in real physical, protocol, memory, or token-bandwidth constraints with documented rationale.
 
 ## Git Workflow & Hooks
 
