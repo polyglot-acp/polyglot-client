@@ -623,8 +623,8 @@ final class SessionPromptDispatcher {
       if (prepared.prompt.trim().isNotEmpty ||
           prepared.attachments.isNotEmpty ||
           (effectiveWorkflowMode != null && effectiveWorkflowMode.isNotEmpty)) {
-        _serializeEnqueue(
-          () => remote.onSendPrompt(
+        unawaited(
+          remote.onSendPrompt(
             prepared.prompt,
             dispatchMode: 'enqueue',
             attachments: prepared.attachments,
