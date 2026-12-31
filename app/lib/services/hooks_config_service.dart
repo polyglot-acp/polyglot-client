@@ -13,6 +13,7 @@ import '../session/hooks/hook_config_models.dart';
 import '../session/hooks/hook_hmac.dart';
 import '../session/hooks/hook_models.dart';
 import '../session/hooks/session_hook_pipeline.dart';
+import 'hooks_config_watcher.dart';
 
 /// Maximum number of recent redacted hook execution traces retained in memory
 /// for the Settings Hooks diagnostics viewer.
@@ -21,6 +22,16 @@ const int maxRetainedHookDiagnostics = 100;
 /// Maximum `hooks.json` file size read from disk (`1 MiB`) to prevent OOM when
 /// opening an untrusted repository containing an oversized `.polyglot/hooks.json`.
 const int maxHooksConfigFileBytes = 1024 * 1024;
+
+/// Bounded automatic retry count when reading `hooks.json` encounters a
+/// transient [FileSystemException] (e.g., Win32 `ERROR_SHARING_VIOLATION`
+/// errno 32 or `ERROR_ACCESS_DENIED` errno 5 during an editor's atomic
+/// temp-file rename). Never refilled on failure.
+const int maxHooksConfigReadRetries = 1;
+
+/// Delay before the single bounded retry on transient [FileSystemException]
+/// during atomic editor writes on Windows.
+const Duration hooksConfigReadRetryDelay = Duration(milliseconds: 120);
 
 /// Snapshot of a discovered workspace-local `.polyglot/hooks.json` file and
 /// its SHA-256 trust state (`ADR 0008 §4`).
@@ -64,8 +75,16 @@ final class HooksConfigService extends ChangeNotifier {
     this.allowedHttpHosts = const <String>[],
     this.httpClientFactory,
     this.onPipelineSynced,
+    this.enableFileWatching = true,
+    @visibleForTesting Duration? watchDebounce,
+    @visibleForTesting Duration? readRetryDelay,
+    @visibleForTesting this.watchDirectoryFactory,
+    @visibleForTesting Future<String> Function(File file)? readFileAsString,
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now {
+  }) : _watchDebounce = watchDebounce ?? hooksConfigWatchDebounce,
+       _readRetryDelay = readRetryDelay ?? hooksConfigReadRetryDelay,
+       _readFileAsString = readFileAsString ?? _defaultReadFileAsString,
+       _clock = clock ?? DateTime.now {
     pipeline.onExecution = _handleExecutionRecord;
   }
 
@@ -79,24 +98,49 @@ final class HooksConfigService extends ChangeNotifier {
   final HttpClient Function()? httpClientFactory;
 
   /// Invoked whenever the effective [pipeline] runner list is rebuilt (startup
-  /// load, workspace switch, rule edit, trust change) so live Rust sessions
-  /// immediately receive updated `hookSubscriptions` (`ADR 0008 M3`).
+  /// load, workspace switch, rule edit, trust change, hot-watch reload) so live
+  /// Rust sessions immediately receive updated `hookSubscriptions`
+  /// (`ADR 0008 M3`).
   final VoidCallback? onPipelineSynced;
 
+  /// Enables event-driven OS filesystem watching for both user `hooks.json`
+  /// and active workspace `.polyglot/hooks.json` (`PLG-5`).
+  final bool enableFileWatching;
+
+  final Duration _watchDebounce;
+  final Duration _readRetryDelay;
+  @visibleForTesting
+  final DirectoryWatchStreamFactory? watchDirectoryFactory;
+  final Future<String> Function(File file) _readFileAsString;
   final DateTime Function() _clock;
 
   HookConfigDocument _userDocument = HookConfigDocument.empty;
   List<String> _userWarnings = const <String>[];
+  String? _userDiskStateKey;
   final Map<String, WorkspaceHookTrustEntry> _trustByNormalizedPath =
       <String, WorkspaceHookTrustEntry>{};
   String? _activeWorkspacePath;
   bool _workspaceLoaded = false;
   WorkspaceHooksSnapshot? _workspaceSnapshot;
+  String? _workspaceDiskStateKey;
+  HooksConfigFileWatcher? _userWatcher;
+  HooksConfigFileWatcher? _workspaceWatcher;
+  String? _watchedWorkspacePath;
   final ListQueue<HookExecutionRecord> _recentExecutions =
       ListQueue<HookExecutionRecord>();
   Future<void> _ioChain = Future<void>.value();
   int _tempWriteCounter = 0;
   bool _disposed = false;
+
+  /// True when the user `hooks.json` file watcher currently holds an active OS
+  /// subscription.
+  @visibleForTesting
+  bool get isWatchingUserConfig => _userWatcher?.isWatching ?? false;
+
+  /// True when the active workspace `.polyglot/hooks.json` file watcher
+  /// currently holds an active OS subscription.
+  @visibleForTesting
+  bool get isWatchingWorkspaceConfig => _workspaceWatcher?.isWatching ?? false;
 
   List<HookRuleConfig> get userRules => _userDocument.hooks;
   List<String> get userWarnings => _userWarnings;
@@ -126,10 +170,125 @@ final class HooksConfigService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _disposeWatchers();
     if (pipeline.onExecution == _handleExecutionRecord) {
       pipeline.onExecution = null;
     }
     super.dispose();
+  }
+
+  void _disposeWatchers() {
+    _userWatcher?.dispose();
+    _userWatcher = null;
+    _workspaceWatcher?.dispose();
+    _workspaceWatcher = null;
+    _watchedWorkspacePath = null;
+  }
+
+  void _syncUserWatcher({bool resetFailureLatch = false}) {
+    if (_disposed || !enableFileWatching) return;
+    final existing = _userWatcher;
+    if (existing != null) {
+      existing.reconcile(resetFailureLatch: resetFailureLatch);
+      return;
+    }
+    _userWatcher = HooksConfigFileWatcher(
+      filePath: userConfigFilePath,
+      onChange: _handleUserConfigWatchEvent,
+      debounce: _watchDebounce,
+      keepAncestorWatchWhenTargetExists: false,
+      onWatchError: (_, error) => _logWatchDegraded('user hooks.json', error),
+      watchDirectory: watchDirectoryFactory,
+    )..start();
+  }
+
+  void _syncWorkspaceWatcher({bool resetFailureLatch = false}) {
+    if (_disposed || !enableFileWatching) return;
+    final ws = _activeWorkspacePath;
+    if (ws == null || ws.isEmpty) {
+      _workspaceWatcher?.dispose();
+      _workspaceWatcher = null;
+      _watchedWorkspacePath = null;
+      return;
+    }
+    final existing = _workspaceWatcher;
+    if (existing != null && _watchedWorkspacePath == ws) {
+      existing.reconcile(resetFailureLatch: resetFailureLatch);
+      return;
+    }
+    existing?.dispose();
+    _watchedWorkspacePath = ws;
+    _workspaceWatcher = HooksConfigFileWatcher(
+      filePath: p.join(ws, '.polyglot', 'hooks.json'),
+      onChange: () => _handleWorkspaceConfigWatchEvent(ws),
+      debounce: _watchDebounce,
+      keepAncestorWatchWhenTargetExists: true,
+      onWatchError: (_, error) =>
+          _logWatchDegraded('workspace .polyglot/hooks.json', error),
+      watchDirectory: watchDirectoryFactory,
+    )..start();
+  }
+
+  void _logWatchDegraded(String label, Object error) {
+    if (_disposed) return;
+    logBuffer?.add(
+      LogSource.app,
+      'Hooks hot-watch paused for $label ($error); use manual Reload to re-arm.',
+      tag: 'hook',
+      timestamp: _clock(),
+    );
+  }
+
+  void _handleUserConfigWatchEvent() {
+    if (_disposed) return;
+    unawaited(
+      _enqueueIo<void>(
+        () async {
+          final changed = await _loadUserConfig();
+          if (_disposed) return;
+          _userWatcher?.reconcile();
+          if (!changed) return;
+          logBuffer?.add(
+            LogSource.app,
+            'Hot-reloaded user hooks.json (${_userDocument.hooks.length} rules)',
+            tag: 'hook',
+            timestamp: _clock(),
+          );
+          _syncPipeline();
+          _safeNotifyListeners();
+        },
+        ignoreIfDisposed: true,
+      ),
+    );
+  }
+
+  void _handleWorkspaceConfigWatchEvent(String expectedWorkspacePath) {
+    if (_disposed) return;
+    unawaited(
+      _enqueueIo<void>(
+        () async {
+          if (_activeWorkspacePath != expectedWorkspacePath) return;
+          final changed = await _loadActiveWorkspaceConfig();
+          if (_disposed || _activeWorkspacePath != expectedWorkspacePath) {
+            return;
+          }
+          _workspaceWatcher?.reconcile();
+          if (!changed) return;
+          final snap = _workspaceSnapshot;
+          logBuffer?.add(
+            LogSource.app,
+            snap == null
+                ? 'Hot-reloaded workspace .polyglot/hooks.json (removed)'
+                : 'Hot-reloaded workspace .polyglot/hooks.json (${snap.rules.length} rules, trusted=${snap.isTrusted})',
+            tag: 'hook',
+            timestamp: _clock(),
+          );
+          _syncPipeline();
+          _safeNotifyListeners();
+        },
+        ignoreIfDisposed: true,
+      ),
+    );
   }
 
   void _safeNotifyListeners() {
@@ -165,7 +324,8 @@ final class HooksConfigService extends ChangeNotifier {
   }
 
   /// Loads user `hooks.json`, persisted trust entries, and optional active
-  /// workspace hooks, then synchronizes [pipeline].
+  /// workspace hooks, then synchronizes [pipeline] and attaches OS file
+  /// watchers when [enableFileWatching] is enabled.
   Future<void> load({String? workspacePath}) => _enqueueIo<void>(
     () async {
       if (workspacePath != null) {
@@ -174,7 +334,10 @@ final class HooksConfigService extends ChangeNotifier {
       await _loadTrustStore();
       await _loadUserConfig();
       await _loadActiveWorkspaceConfig();
+      if (_disposed) return;
       _workspaceLoaded = true;
+      _syncUserWatcher(resetFailureLatch: true);
+      _syncWorkspaceWatcher(resetFailureLatch: true);
       _syncPipeline();
       _safeNotifyListeners();
     },
@@ -191,7 +354,9 @@ final class HooksConfigService extends ChangeNotifier {
           }
           _activeWorkspacePath = normalized;
           await _loadActiveWorkspaceConfig();
+          if (_disposed) return;
           _workspaceLoaded = true;
+          _syncWorkspaceWatcher(resetFailureLatch: true);
           _syncPipeline();
           _safeNotifyListeners();
         },
@@ -259,8 +424,11 @@ final class HooksConfigService extends ChangeNotifier {
     final file = File(userConfigFilePath);
     if (!await file.exists()) {
       await file.parent.create(recursive: true);
-      await file.writeAsString('${_userDocument.toPrettyJson()}\n');
+      final content = '${_userDocument.toPrettyJson()}\n';
+      await file.writeAsString(content);
+      _userDiskStateKey = 'sha256:${HookCrypto.sha256Hex(content)}';
     }
+    _syncUserWatcher(resetFailureLatch: true);
     return file;
   });
 
@@ -284,6 +452,11 @@ final class HooksConfigService extends ChangeNotifier {
       isTrusted: true,
       warnings: snap.warnings,
     );
+    _workspaceDiskStateKey = _workspaceDigestStateKey(
+      snap.workspacePath,
+      snap.contentSha256,
+      isTrusted: true,
+    );
     _syncPipeline();
     _safeNotifyListeners();
   });
@@ -301,6 +474,11 @@ final class HooksConfigService extends ChangeNotifier {
       rules: snap.rules,
       isTrusted: false,
       warnings: snap.warnings,
+    );
+    _workspaceDiskStateKey = _workspaceDigestStateKey(
+      snap.workspacePath,
+      snap.contentSha256,
+      isTrusted: false,
     );
     _syncPipeline();
     _safeNotifyListeners();
@@ -482,55 +660,122 @@ final class HooksConfigService extends ChangeNotifier {
     return out;
   }
 
-  Future<void> _loadUserConfig() async {
-    final file = File(userConfigFilePath);
+  Future<_ConfigFileReadResult> _readConfigFileOnce(File file) async {
     if (!await file.exists()) {
-      _userDocument = HookConfigDocument.empty;
-      _userWarnings = const <String>[];
-      return;
+      return const _ConfigFileMissing();
     }
-    try {
-      if (await file.length() > maxHooksConfigFileBytes) {
+    if (await file.length() > maxHooksConfigFileBytes) {
+      return const _ConfigFileTooLarge();
+    }
+    return _ConfigFileContent(await _readFileAsString(file));
+  }
+
+  Future<_ConfigFileReadResult> _readConfigFileWithBoundedRetry(
+    File file,
+  ) async {
+    var attempt = 0;
+    while (true) {
+      try {
+        return await _readConfigFileOnce(file);
+      } on FileSystemException catch (error) {
+        if (attempt >= maxHooksConfigReadRetries || _disposed) {
+          return _ConfigFileReadError(error);
+        }
+        attempt++;
+        if (_readRetryDelay > Duration.zero) {
+          await Future<void>.delayed(_readRetryDelay);
+        }
+        if (_disposed) {
+          return _ConfigFileReadError(error);
+        }
+      } catch (error) {
+        return _ConfigFileReadError(error);
+      }
+    }
+  }
+
+  Future<bool> _loadUserConfig() async {
+    final file = File(userConfigFilePath);
+    final result = await _readConfigFileWithBoundedRetry(file);
+    if (_disposed) return false;
+
+    switch (result) {
+      case _ConfigFileMissing():
+        const nextKey = 'missing';
+        final changed = _userDiskStateKey != nextKey;
+        _userDiskStateKey = nextKey;
+        _userDocument = HookConfigDocument.empty;
+        _userWarnings = const <String>[];
+        return changed;
+      case _ConfigFileTooLarge():
+        const nextKey = 'too_large';
+        final changed = _userDiskStateKey != nextKey;
+        _userDiskStateKey = nextKey;
         _userDocument = HookConfigDocument.empty;
         _userWarnings = const <String>[
           'hooks.json exceeds 1 MiB safety limit and was not loaded.',
         ];
-        return;
-      }
-      final raw = await file.readAsString();
-      final parsed = HookConfigDocument.parse(raw, source: HookRuleSource.user);
-      _userDocument = parsed.document;
-      _userWarnings = parsed.warnings;
-    } catch (error) {
-      _userDocument = HookConfigDocument.empty;
-      _userWarnings = <String>['Failed to read hooks.json: $error'];
+        return changed;
+      case _ConfigFileContent(:final raw):
+        final nextKey = 'sha256:${HookCrypto.sha256Hex(raw)}';
+        final changed = _userDiskStateKey != nextKey;
+        _userDiskStateKey = nextKey;
+        if (!changed) return false;
+        final parsed = HookConfigDocument.parse(
+          raw,
+          source: HookRuleSource.user,
+        );
+        _userDocument = parsed.document;
+        _userWarnings = parsed.warnings;
+        return true;
+      case _ConfigFileReadError(:final error):
+        final nextKey = 'error:$error';
+        final changed = _userDiskStateKey != nextKey;
+        _userDiskStateKey = nextKey;
+        _userDocument = HookConfigDocument.empty;
+        _userWarnings = <String>['Failed to read hooks.json: $error'];
+        return changed;
     }
   }
 
   Future<void> _saveUserConfig() async {
     final file = File(userConfigFilePath);
     await file.parent.create(recursive: true);
+    final content = '${_userDocument.toPrettyJson()}\n';
     final tmp = File(
       '${file.path}.${DateTime.now().microsecondsSinceEpoch}.${++_tempWriteCounter}.tmp',
     );
-    await tmp.writeAsString('${_userDocument.toPrettyJson()}\n');
+    await tmp.writeAsString(content);
     await tmp.rename(file.path);
+    _userDiskStateKey = 'sha256:${HookCrypto.sha256Hex(content)}';
+    _syncUserWatcher(resetFailureLatch: true);
   }
 
-  Future<void> _loadActiveWorkspaceConfig() async {
+  Future<bool> _loadActiveWorkspaceConfig() async {
     final ws = _activeWorkspacePath;
     if (ws == null || ws.isEmpty) {
+      const nextKey = 'none';
+      final changed = _workspaceDiskStateKey != nextKey;
+      _workspaceDiskStateKey = nextKey;
       _workspaceSnapshot = null;
-      return;
+      return changed;
     }
     final wsFilePath = p.join(ws, '.polyglot', 'hooks.json');
     final file = File(wsFilePath);
-    if (!await file.exists()) {
-      _workspaceSnapshot = null;
-      return;
-    }
-    try {
-      if (await file.length() > maxHooksConfigFileBytes) {
+    final result = await _readConfigFileWithBoundedRetry(file);
+    if (_disposed) return false;
+
+    switch (result) {
+      case _ConfigFileMissing():
+        final nextKey = 'missing:$ws';
+        final changed = _workspaceDiskStateKey != nextKey;
+        _workspaceDiskStateKey = nextKey;
+        _workspaceSnapshot = null;
+        return changed;
+      case _ConfigFileTooLarge():
+        final nextKey = 'too_large:$ws';
+        final changed = _workspaceDiskStateKey != nextKey;
+        _workspaceDiskStateKey = nextKey;
         _workspaceSnapshot = WorkspaceHooksSnapshot(
           workspacePath: ws,
           filePath: wsFilePath,
@@ -541,34 +786,46 @@ final class HooksConfigService extends ChangeNotifier {
             'Workspace .polyglot/hooks.json exceeds 1 MiB safety limit and was skipped.',
           ],
         );
-        return;
-      }
-      final raw = await file.readAsString();
-      final digest = HookCrypto.sha256Hex(raw);
-      final parsed = HookConfigDocument.parse(
-        raw,
-        source: HookRuleSource.workspace,
-      );
-      final existingTrust = _trustByNormalizedPath[_trustMapKey(ws)];
-      final isTrusted =
-          existingTrust != null && existingTrust.contentSha256 == digest;
-      _workspaceSnapshot = WorkspaceHooksSnapshot(
-        workspacePath: ws,
-        filePath: wsFilePath,
-        contentSha256: digest,
-        rules: parsed.document.hooks,
-        isTrusted: isTrusted,
-        warnings: parsed.warnings,
-      );
-    } catch (error) {
-      _workspaceSnapshot = WorkspaceHooksSnapshot(
-        workspacePath: ws,
-        filePath: wsFilePath,
-        contentSha256: '',
-        rules: const <HookRuleConfig>[],
-        isTrusted: false,
-        warnings: <String>['Failed to read workspace hooks.json: $error'],
-      );
+        return changed;
+      case _ConfigFileContent(:final raw):
+        final digest = HookCrypto.sha256Hex(raw);
+        final existingTrust = _trustByNormalizedPath[_trustMapKey(ws)];
+        final isTrusted =
+            existingTrust != null && existingTrust.contentSha256 == digest;
+        final nextKey = _workspaceDigestStateKey(
+          ws,
+          digest,
+          isTrusted: isTrusted,
+        );
+        final changed = _workspaceDiskStateKey != nextKey;
+        _workspaceDiskStateKey = nextKey;
+        if (!changed) return false;
+        final parsed = HookConfigDocument.parse(
+          raw,
+          source: HookRuleSource.workspace,
+        );
+        _workspaceSnapshot = WorkspaceHooksSnapshot(
+          workspacePath: ws,
+          filePath: wsFilePath,
+          contentSha256: digest,
+          rules: parsed.document.hooks,
+          isTrusted: isTrusted,
+          warnings: parsed.warnings,
+        );
+        return true;
+      case _ConfigFileReadError(:final error):
+        final nextKey = 'error:$ws:$error';
+        final changed = _workspaceDiskStateKey != nextKey;
+        _workspaceDiskStateKey = nextKey;
+        _workspaceSnapshot = WorkspaceHooksSnapshot(
+          workspacePath: ws,
+          filePath: wsFilePath,
+          contentSha256: '',
+          rules: const <HookRuleConfig>[],
+          isTrusted: false,
+          warnings: <String>['Failed to read workspace hooks.json: $error'],
+        );
+        return changed;
     }
   }
 
@@ -627,8 +884,41 @@ final class HooksConfigService extends ChangeNotifier {
     return p.normalize(trimmed);
   }
 
+  static Future<String> _defaultReadFileAsString(File file) =>
+      file.readAsString();
+
+  static String _workspaceDigestStateKey(
+    String workspacePath,
+    String digest, {
+    required bool isTrusted,
+  }) => 'sha256:$workspacePath:$digest:$isTrusted';
+
   static String _trustMapKey(String workspacePath) {
     final normalized = p.normalize(workspacePath.trim());
     return Platform.isWindows ? normalized.toLowerCase() : normalized;
   }
+}
+
+sealed class _ConfigFileReadResult {
+  const _ConfigFileReadResult();
+}
+
+final class _ConfigFileMissing extends _ConfigFileReadResult {
+  const _ConfigFileMissing();
+}
+
+final class _ConfigFileTooLarge extends _ConfigFileReadResult {
+  const _ConfigFileTooLarge();
+}
+
+final class _ConfigFileContent extends _ConfigFileReadResult {
+  const _ConfigFileContent(this.raw);
+
+  final String raw;
+}
+
+final class _ConfigFileReadError extends _ConfigFileReadResult {
+  const _ConfigFileReadError(this.error);
+
+  final Object error;
 }

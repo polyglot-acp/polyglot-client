@@ -92,6 +92,7 @@ void main() {
 
           var hooksChangedCount = 0;
           final hooksChanged = Completer<void>();
+          Completer<void>? nextHooksChanged;
           final openedPath = Completer<String>();
 
           tester.view.physicalSize = const Size(1200, 1400);
@@ -107,6 +108,10 @@ void main() {
                 onHooksChanged: () {
                   hooksChangedCount++;
                   if (!hooksChanged.isCompleted) hooksChanged.complete();
+                  final pending = nextHooksChanged;
+                  if (pending != null && !pending.isCompleted) {
+                    pending.complete();
+                  }
                 },
                 onOpenFilePath: (path) {
                   if (!openedPath.isCompleted) openedPath.complete(path);
@@ -203,6 +208,67 @@ void main() {
           await tester.pumpAndSettle();
           expect(openedPath.isCompleted, isTrue);
           expect(await openedPath.future, endsWith('hooks.json'));
+
+          // External atomic replacement of user hooks.json auto-updates UI
+          // without clicking Reload.
+          final externalRuleLoaded = Completer<void>();
+          void onHotReload() {
+            if (!externalRuleLoaded.isCompleted &&
+                hooksService.userRules.any(
+                  (r) => r.name == 'Hot Watched Hook',
+                )) {
+              externalRuleLoaded.complete();
+            }
+          }
+
+          hooksService.addListener(onHotReload);
+          try {
+            await tester.runAsync(() async {
+              final tmpHooks = File(p.join(tmpDir.path, 'hooks.json.ext.tmp'));
+              tmpHooks.writeAsStringSync(
+                jsonEncode(<String, Object?>{
+                  'schemaVersion': 1,
+                  'hooks': <Object?>[
+                    <String, Object?>{
+                      'id': 'hot-watched-hook',
+                      'name': 'Hot Watched Hook',
+                      'type': 'http',
+                      'events': <String>['after_turn'],
+                      'url': 'https://hooks.example.com/hot',
+                    },
+                  ],
+                }),
+              );
+              tmpHooks.renameSync(p.join(tmpDir.path, 'hooks.json'));
+            });
+            await waitForCompletion(
+              externalRuleLoaded.future,
+              () => externalRuleLoaded.isCompleted,
+              description: 'hot-watch reload updating HooksSettingsTab',
+            );
+            await tester.pumpAndSettle();
+            expect(find.text('Hot Watched Hook'), findsOneWidget);
+          } finally {
+            hooksService.removeListener(onHotReload);
+          }
+
+          // Manual Reload button remains functional as fallback.
+          final reloadCompleted = Completer<void>();
+          nextHooksChanged = reloadCompleted;
+          final reloadButton = find.text('Reload');
+          expect(reloadButton, findsOneWidget);
+          await tester.ensureVisible(reloadButton);
+          await tester.tap(reloadButton);
+          await waitForCompletion(
+            reloadCompleted.future,
+            () => reloadCompleted.isCompleted,
+            description: 'onHooksChanged after tapping manual Reload',
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.text('Reloaded hooks.json configuration.'),
+            findsOneWidget,
+          );
         },
         zoneSpecification: ZoneSpecification(
           scheduleMicrotask: (self, parent, zone, fn) {
