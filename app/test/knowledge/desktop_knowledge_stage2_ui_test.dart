@@ -15,6 +15,7 @@ import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/glow_layer.dart';
+import 'package:polyglot/ui/design/polyglot_icons.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/knowledge/knowledge_card_action_dialogs.dart';
 import 'package:polyglot/ui/knowledge/knowledge_card_inspector.dart';
@@ -27,6 +28,7 @@ import 'package:polyglot/ui/shell/shell_layout_coordinator.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
 import 'package:polyglot/ui/shell/title_bar.dart';
 import 'package:polyglot_core/polyglot_core.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../helpers/test_fakes.dart';
 
@@ -97,9 +99,7 @@ void main() {
     fixedNow = DateTime(2026, 12, 27, 16, 0);
     clockMs = fixedNow.toUtc().millisecondsSinceEpoch;
 
-    tempRoot = await Directory.systemTemp.createTemp(
-      'polyglot_kb_stage2_ui_',
-    );
+    tempRoot = await Directory.systemTemp.createTemp('polyglot_kb_stage2_ui_');
     projDir = p.join(tempRoot.path, 'repo');
     await Directory(projDir).create(recursive: true);
 
@@ -214,8 +214,7 @@ void main() {
       knowledgeService.crystallizeCard(
         cardId: 'moc-storage',
         title: 'Storage Reliability Hub',
-        summary:
-            '- Configure WAL busy timeout [#card-sqlite-busy]\n- Keep sidecar DB separate [#card-sqlite-busy]',
+        summary: '- Configure WAL busy timeout [#card-sqlite-busy]\n- Keep sidecar DB separate [#card-sqlite-busy]',
         entities: const <String>['polyglot_knowledge.db'],
         topicTags: const <String>['sqlite'],
         updateFolder: true,
@@ -263,17 +262,24 @@ void main() {
       await tester.pumpAndSettle();
 
       // Switch to KB mode via 4-segment KnowledgeModeSwitcher.
-      await tester.tap(find.byKey(const ValueKey<String>('sidebar-mode-cards')));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sidebar-mode-cards')),
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('KNOWLEDGE BASE (2)'), findsOneWidget);
-      expect(find.text('WAL busy_timeout prevents SQLITE_BUSY'), findsOneWidget);
+      expect(
+        find.text('WAL busy_timeout prevents SQLITE_BUSY'),
+        findsOneWidget,
+      );
       expect(find.text('Storage Reliability Hub'), findsOneWidget);
       // Isolated folder card MUST NOT appear in unscoped "All Mesh" view.
       expect(find.text('Internal Vault Key Rotation'), findsNothing);
 
       // Kind filter: Auto-MOC only.
-      await tester.tap(find.byKey(const ValueKey<String>('kb-kind-filter-moc')));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('kb-kind-filter-moc')),
+      );
       await tester.pumpAndSettle();
       expect(find.text('Storage Reliability Hub'), findsOneWidget);
       expect(find.text('WAL busy_timeout prevents SQLITE_BUSY'), findsNothing);
@@ -283,18 +289,26 @@ void main() {
         find.byKey(const ValueKey<String>('kb-kind-filter-atomic')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('WAL busy_timeout prevents SQLITE_BUSY'), findsOneWidget);
+      expect(
+        find.text('WAL busy_timeout prevents SQLITE_BUSY'),
+        findsOneWidget,
+      );
       expect(find.text('Storage Reliability Hub'), findsNothing);
 
       // Reset to All kinds and run instant local FTS5 search on verbatim entity.
-      await tester.tap(find.byKey(const ValueKey<String>('kb-kind-filter-all')));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('kb-kind-filter-all')),
+      );
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey<String>('kb-cards-search-input')),
         'ECONNRESET99',
       );
       await tester.pumpAndSettle();
-      expect(find.text('WAL busy_timeout prevents SQLITE_BUSY'), findsOneWidget);
+      expect(
+        find.text('WAL busy_timeout prevents SQLITE_BUSY'),
+        findsOneWidget,
+      );
       expect(find.text('Storage Reliability Hub'), findsNothing);
       // Even searching an isolated entity from "All Mesh" MUST NOT leak it.
       await tester.enterText(
@@ -322,7 +336,9 @@ void main() {
       );
       expect(find.text('Internal Vault Key Rotation'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey<String>('kb-card-isolated-card-secret-token')),
+        find.byKey(
+          const ValueKey<String>('kb-card-isolated-card-secret-token'),
+        ),
         findsOneWidget,
       );
       expect(find.text('WAL busy_timeout prevents SQLITE_BUSY'), findsNothing);
@@ -469,7 +485,9 @@ void main() {
       expect(find.text('Isolated Secret Note'), findsNothing);
 
       // 1-click neighbor navigation via readCardWithGraph.
-      await tester.tap(find.byKey(const ValueKey<String>('kb-edge-nav-moc-arch')));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('kb-edge-nav-moc-arch')),
+      );
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey<String>('kb-inspector-card-moc-arch')),
@@ -565,7 +583,10 @@ void main() {
       await tester.pumpAndSettle();
 
       // Initially no KB activity pill.
-      expect(find.byKey(const ValueKey<String>('kb-activity-pill')), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('kb-activity-pill')),
+        findsNothing,
+      );
 
       // Crystallize a card in the isolated folder -> MUST NOT leak into the
       // personalMesh session's KnowledgeCardPill!
@@ -583,7 +604,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Top Secret Vault Key'), findsNothing);
-      expect(find.byKey(const ValueKey<String>('kb-activity-pill')), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('kb-activity-pill')),
+        findsNothing,
+      );
 
       // Crystallize a card in fld-arch -> compact non-chat pill appears!
       final captured = knowledgeService.crystallizeCard(
@@ -693,41 +717,44 @@ void main() {
     },
   );
 
-  test('KnowledgeJumpBreadcrumbController enforces bounded LIFO return stack', () {
-    final ctrl = KnowledgeJumpBreadcrumbController(maxDepth: 3);
-    addTearDown(ctrl.dispose);
+  test(
+    'KnowledgeJumpBreadcrumbController enforces bounded LIFO return stack',
+    () {
+      final ctrl = KnowledgeJumpBreadcrumbController(maxDepth: 3);
+      addTearDown(ctrl.dispose);
 
-    expect(ctrl.isEmpty, isTrue);
-    for (var i = 1; i <= 5; i++) {
+      expect(ctrl.isEmpty, isTrue);
+      for (var i = 1; i <= 5; i++) {
+        ctrl.pushOrigin(
+          KnowledgeJumpOrigin(
+            nodeId: 'desktop',
+            sessionId: 'sess-$i',
+            sessionTitle: 'Session $i',
+            entryId: 'e-$i',
+          ),
+        );
+      }
+      // Oldest entries (1, 2) evicted cleanly so depth stays strictly <= maxDepth.
+      expect(ctrl.depth, 3);
+      expect(ctrl.currentOrigin?.sessionId, 'sess-5');
+
+      // Duplicate consecutive push coalesces cleanly.
       ctrl.pushOrigin(
-        KnowledgeJumpOrigin(
+        const KnowledgeJumpOrigin(
           nodeId: 'desktop',
-          sessionId: 'sess-$i',
-          sessionTitle: 'Session $i',
-          entryId: 'e-$i',
+          sessionId: 'sess-5',
+          sessionTitle: 'Session 5',
+          entryId: 'e-5',
         ),
       );
-    }
-    // Oldest entries (1, 2) evicted cleanly so depth stays strictly <= maxDepth.
-    expect(ctrl.depth, 3);
-    expect(ctrl.currentOrigin?.sessionId, 'sess-5');
+      expect(ctrl.depth, 3);
 
-    // Duplicate consecutive push coalesces cleanly.
-    ctrl.pushOrigin(
-      const KnowledgeJumpOrigin(
-        nodeId: 'desktop',
-        sessionId: 'sess-5',
-        sessionTitle: 'Session 5',
-        entryId: 'e-5',
-      ),
-    );
-    expect(ctrl.depth, 3);
-
-    expect(ctrl.popOrigin()?.sessionId, 'sess-5');
-    expect(ctrl.popOrigin()?.sessionId, 'sess-4');
-    expect(ctrl.popOrigin()?.sessionId, 'sess-3');
-    expect(ctrl.popOrigin(), isNull);
-  });
+      expect(ctrl.popOrigin()?.sessionId, 'sess-5');
+      expect(ctrl.popOrigin()?.sessionId, 'sess-4');
+      expect(ctrl.popOrigin()?.sessionId, 'sess-3');
+      expect(ctrl.popOrigin(), isNull);
+    },
+  );
 
   testWidgets(
     'SourceAnchor jump navigates to anchored session/entry and Jump Breadcrumb returns in 1 tap',
@@ -825,7 +852,9 @@ void main() {
       await tester.pumpAndSettle();
 
       // Switch to KB mode and open card inspector.
-      await tester.tap(find.byKey(const ValueKey<String>('sidebar-mode-cards')));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sidebar-mode-cards')),
+      );
       await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey<String>('kb-card-row-card-anchored')),
@@ -834,9 +863,7 @@ void main() {
 
       // Tap SourceAnchor row -> jumps to Session B + entry-b7 & pushes breadcrumb.
       await tester.tap(
-        find.byKey(
-          ValueKey<String>('kb-anchor-row-${sessionB.state.id}-0'),
-        ),
+        find.byKey(ValueKey<String>('kb-anchor-row-${sessionB.state.id}-0')),
       );
       await tester.pumpAndSettle();
 
@@ -927,7 +954,10 @@ void main() {
         (p) => p.patch.ops.any((o) => o['id'] == 'card-iso-a'),
       );
       expect(isoAPatch.headline, 'Captured isolated knowledge card');
-      expect(isoAPatch.headline, isNot(contains('Internal Vault Key Rotation')));
+      expect(
+        isoAPatch.headline,
+        isNot(contains('Internal Vault Key Rotation')),
+      );
       expect(
         formatCurationPatchHeadline(
           isoAPatch.patch,
@@ -1062,7 +1092,7 @@ void main() {
         ),
       );
 
-      for (final width in const <double>[800, 920]) {
+      for (final width in const <double>[760, 800, 920]) {
         await tester.pumpWidget(
           wrapShellApp(
             Center(
@@ -1118,6 +1148,126 @@ void main() {
           findsOneWidget,
         );
       }
+    },
+  );
+
+  testWidgets(
+    'Title bar right rail stays pinned to right edge on wide desktop widths with knowledgePill shown and after dismiss',
+    (tester) async {
+      tester.view.physicalSize = const Size(1800, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      seedFolders();
+      knowledgeService.crystallizeCard(
+        cardId: 'card-wide-align',
+        title: '2026-12-29 练球复盘记录与发球机方案',
+        summary: 'Verifies wide title bar right-edge alignment.',
+        updateFolder: true,
+        folderId: 'fld-arch',
+        anchors: const <SourceAnchor>[
+          SourceAnchor(nodeId: 'desktop-primary', sessionId: 'sess-wide'),
+        ],
+        actor: CurationActor.agent,
+        reason: 'agent_capture',
+      );
+
+      final breadcrumbs = KnowledgeJumpBreadcrumbController();
+      addTearDown(breadcrumbs.dispose);
+
+      Future<void> pumpWideTitleBar({
+        required double width,
+        bool includeBreadcrumb = false,
+      }) async {
+        await tester.pumpWidget(
+          wrapShellApp(
+            Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                child: PolyglotTitleBar(
+                  isSidebarOpen: true,
+                  isContextPanelOpen: false,
+                  isPaletteOpen: false,
+                  isMaximized: false,
+                  onToggleSidebar: () {},
+                  onToggleContextPanel: () {},
+                  onOpenPalette: () {},
+                  showChainOfThought: true,
+                  onToggleChainOfThought: () {},
+                  onOpenQuickPrompt: () {},
+                  knowledgePill: KnowledgeCardPill(
+                    knowledgeService: knowledgeService,
+                    sessionManager: sessionManager,
+                  ),
+                  jumpBreadcrumb: includeBreadcrumb
+                      ? KnowledgeJumpBreadcrumb(
+                          controller: breadcrumbs,
+                          onReturnToOrigin: (_) {},
+                        )
+                      : null,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.takeException(), isNull);
+      }
+
+      void expectRightRailPinned() {
+        final barRect = tester.getRect(find.byType(PolyglotTitleBar));
+        final titleRect = tester.getRect(find.text('Polyglot'));
+        // Title stays mathematically centered inside the title bar.
+        expect(titleRect.center.dx, closeTo(barRect.center.dx, 1.0));
+
+        if (!Platform.isMacOS) {
+          final captionButtons = find.byType(WindowCaptionButton);
+          expect(captionButtons, findsNWidgets(3));
+          final closeRect = tester.getRect(captionButtons.last);
+          expect(closeRect.right, closeTo(barRect.right, 0.5));
+          expect(closeRect.left, greaterThan(titleRect.right));
+        } else {
+          final ctxBtnRect = tester.getRect(
+            find.byIcon(PolyglotIcons.contextPanel),
+          );
+          expect(barRect.right - ctxBtnRect.right, lessThanOrEqualTo(24.0));
+          expect(ctxBtnRect.left, greaterThan(titleRect.right));
+        }
+      }
+
+      for (final width in const <double>[1440, 1680]) {
+        await pumpWideTitleBar(width: width);
+        final pillRect = tester.getRect(
+          find.byKey(const ValueKey<String>('kb-activity-pill')),
+        );
+        final titleRect = tester.getRect(find.text('Polyglot'));
+        expect(pillRect.left, greaterThan(titleRect.right));
+        expectRightRailPinned();
+      }
+
+      // With both jumpBreadcrumb and knowledgePill active simultaneously.
+      breadcrumbs.pushOrigin(
+        const KnowledgeJumpOrigin(
+          nodeId: 'desktop-primary',
+          sessionId: 'sess-origin',
+          sessionTitle: 'Origin Session',
+        ),
+      );
+      await pumpWideTitleBar(width: 1680, includeBreadcrumb: true);
+      expectRightRailPinned();
+
+      // Dismissing KnowledgeCardPill (which leaves it as SizedBox.shrink()
+      // while knowledgePill remains non-null) must keep right rail pinned.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('kb-pill-dismiss-btn')),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        find.byKey(const ValueKey<String>('kb-activity-pill')),
+        findsNothing,
+      );
+      expectRightRailPinned();
     },
   );
 }

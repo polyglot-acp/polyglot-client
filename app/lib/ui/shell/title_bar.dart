@@ -121,24 +121,75 @@ final class PolyglotTitleBar extends StatelessWidget {
           final hasCurationPill = curationPill != null;
           final hasKnowledgePill = knowledgePill != null;
           final hasJumpBreadcrumb = jumpBreadcrumb != null;
+          const double maxKnowledgePillWidth = 280.0;
+          const double maxJumpBreadcrumbWidth = 240.0;
           final compactForkButton =
               (hasKnowledgePill || hasJumpBreadcrumb) &&
               constraints.maxWidth < 960;
-          final rightRailWidth =
+          final rightFixedWidth =
               (showWindowsCaptions ? 270.0 : 136.0) +
               (hasCurationPill ? 128.0 : 0.0) +
-              (hasKnowledgePill ? 160.0 : 0.0) +
               (hasPlanPill ? 92.0 : 0.0) +
               (hasForkButton ? (compactForkButton ? 38.0 : 114.0) : 0.0) +
               (onToggleChainOfThought != null ? 34.0 : 0.0) +
               (onOpenQuickPrompt != null ? 34.0 : 0.0);
+          final leftFixedWidth = isMac ? 130.0 : 64.0;
+
+          // Bound Stage 2 pills with explicit width budgets instead of mixing
+          // `Flexible(fit: FlexFit.loose)` siblings with `Spacer()`. Mixing
+          // loose `Flexible` widgets with `Spacer()` causes `RenderFlex` to
+          // divide free space by flex weight and leave unused loose capacity
+          // after the right rail, pulling caption buttons off the right edge.
+          final stage2Budget =
+              (constraints.maxWidth -
+                      leftFixedWidth -
+                      rightFixedWidth -
+                      48.0 -
+                      (hasJumpBreadcrumb ? 6.0 : 0.0) -
+                      (hasKnowledgePill ? 6.0 : 0.0))
+                  .clamp(0.0, double.infinity);
+          final double jumpBreadcrumbMaxWidth;
+          final double knowledgePillMaxWidth;
+          if (hasJumpBreadcrumb && hasKnowledgePill) {
+            jumpBreadcrumbMaxWidth = (stage2Budget * 2 / 5).clamp(
+              24.0,
+              maxJumpBreadcrumbWidth,
+            );
+            knowledgePillMaxWidth = (stage2Budget * 3 / 5).clamp(
+              24.0,
+              maxKnowledgePillWidth,
+            );
+          } else if (hasJumpBreadcrumb) {
+            jumpBreadcrumbMaxWidth = stage2Budget.clamp(
+              24.0,
+              maxJumpBreadcrumbWidth,
+            );
+            knowledgePillMaxWidth = 0.0;
+          } else if (hasKnowledgePill) {
+            jumpBreadcrumbMaxWidth = 0.0;
+            knowledgePillMaxWidth = stage2Budget.clamp(
+              24.0,
+              maxKnowledgePillWidth,
+            );
+          } else {
+            jumpBreadcrumbMaxWidth = 0.0;
+            knowledgePillMaxWidth = 0.0;
+          }
+
+          final rightRailWidth =
+              rightFixedWidth +
+              (hasKnowledgePill ? knowledgePillMaxWidth + 6.0 : 0.0);
           final leftRailWidth =
-              (isMac ? 130.0 : 64.0) + (hasJumpBreadcrumb ? 184.0 : 0.0);
+              leftFixedWidth +
+              (hasJumpBreadcrumb ? jumpBreadcrumbMaxWidth + 6.0 : 0.0);
           final symmetricClearance = rightRailWidth > leftRailWidth
               ? rightRailWidth
               : leftRailWidth;
+          final minTrueCenterWidth =
+              (sessionTitle == null || sessionTitle!.isEmpty) ? 100.0 : 260.0;
           final canTrueCenter =
-              constraints.maxWidth - (symmetricClearance * 2) >= 260;
+              constraints.maxWidth - (symmetricClearance * 2) >=
+              minTrueCenterWidth;
 
           return Stack(
             fit: StackFit.expand,
@@ -176,11 +227,12 @@ final class PolyglotTitleBar extends StatelessWidget {
                     onPressed: onToggleSidebar,
                   ),
                   if (hasJumpBreadcrumb)
-                    Flexible(
-                      flex: 2,
-                      fit: FlexFit.loose,
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 6),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: jumpBreadcrumbMaxWidth,
+                        ),
                         child: jumpBreadcrumb!,
                       ),
                     ),
@@ -188,7 +240,6 @@ final class PolyglotTitleBar extends StatelessWidget {
                     const Spacer()
                   else
                     Expanded(
-                      flex: 1,
                       child: IgnorePointer(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -203,11 +254,12 @@ final class PolyglotTitleBar extends StatelessWidget {
                       ),
                     ),
                   if (hasKnowledgePill)
-                    Flexible(
-                      flex: 3,
-                      fit: FlexFit.loose,
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 6),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: knowledgePillMaxWidth,
+                        ),
                         child: knowledgePill!,
                       ),
                     ),
@@ -417,11 +469,7 @@ final class PolyglotTitleBar extends StatelessWidget {
             ),
             if (showProviderIcon) ...[
               const SizedBox(width: 7),
-              ProviderIcon(
-                kind: activeProviderKind!,
-                size: 13,
-                branded: true,
-              ),
+              ProviderIcon(kind: activeProviderKind!, size: 13, branded: true),
             ],
           ],
         );
