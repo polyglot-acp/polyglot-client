@@ -1346,6 +1346,7 @@ void main() {
                   configOverrides,
                   restoreConfigAfterTurn,
                   forceInterrupt = false,
+                  Object? turnMeta,
                 }) async {},
             onCancelTurn: () => remoteCancelTurnCalls++,
             onCancelBackgroundTask: (taskId) async {

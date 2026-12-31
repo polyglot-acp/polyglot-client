@@ -8,6 +8,8 @@ library;
 
 import 'dart:collection';
 
+import 'host_turn_meta.dart';
+
 /// Decision produced by [SessionSyncTracker.ingestDelta] for an incoming `session.delta`.
 enum DeltaIngestKind {
   /// Delta sequence matches `lastSeq + 1`; apply its operations immediately.
@@ -120,6 +122,7 @@ final class PendingIdempotentPrompt {
     this.configOverrides,
     this.restoreConfigAfterTurn,
     this.forceInterrupt = false,
+    this.turnMeta,
   });
 
   final String clientMessageId;
@@ -134,6 +137,7 @@ final class PendingIdempotentPrompt {
   final Map<String, String>? configOverrides;
   final Map<String, String>? restoreConfigAfterTurn;
   final bool forceInterrupt;
+  final HostTurnMeta? turnMeta;
 }
 
 /// Tracks unacknowledged outbound prompts with stable `clientMessageId` values so
@@ -160,6 +164,7 @@ final class PromptIdempotencyTracker {
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt = false,
     String? explicitClientMessageId,
+    HostTurnMeta? turnMeta,
   }) {
     final now = _clock().toUtc();
     final cmid =
@@ -193,6 +198,7 @@ final class PromptIdempotencyTracker {
           ? Map<String, String>.unmodifiable(restoreConfigAfterTurn)
           : null,
       forceInterrupt: forceInterrupt,
+      turnMeta: turnMeta,
     );
     _inFlight[cmid] = entry;
     return entry;

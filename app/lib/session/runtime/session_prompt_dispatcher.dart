@@ -119,6 +119,7 @@ final class SessionPromptDispatcher {
     List<String> delegationChain = const [],
     bool? notifyParentOnComplete,
     String? senderDeviceName,
+    HostTurnMeta? turnMeta,
   }) async {
     final effectiveSkills = skillsRegistry ?? _host.defaultSkillsRegistry;
     final trimmed = text.trim();
@@ -160,6 +161,7 @@ final class SessionPromptDispatcher {
             ? 'enqueue'
             : (isSteered ? 'steer' : 'normal'),
         attachments: prepared.attachments,
+        turnMeta: turnMeta,
       );
       return;
     }
@@ -184,6 +186,7 @@ final class SessionPromptDispatcher {
       delegationChain: delegationChain,
       notifyParentOnComplete: notifyParentOnComplete,
       senderDeviceName: senderDeviceName,
+      turnMeta: turnMeta,
     );
   }
 
@@ -203,6 +206,7 @@ final class SessionPromptDispatcher {
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt = false,
+    HostTurnMeta? turnMeta,
   }) => _host.runGuardedOperation(
     () => _sendPromptViaRustEngineGuarded(
       trimmed,
@@ -220,6 +224,7 @@ final class SessionPromptDispatcher {
       configOverrides: configOverrides,
       restoreConfigAfterTurn: restoreConfigAfterTurn,
       forceInterrupt: forceInterrupt,
+      turnMeta: turnMeta,
     ),
   );
 
@@ -239,6 +244,7 @@ final class SessionPromptDispatcher {
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt = false,
+    HostTurnMeta? turnMeta,
   }) async {
     if (_host.isDisposed || !_host.isRustEngineBacked) return;
     await _host.ensureRustEngineHydrated();
@@ -547,6 +553,7 @@ final class SessionPromptDispatcher {
             ? itemRestoreConfig
             : null,
         forceInterrupt: forceInterrupt,
+        turnMeta: turnMeta,
       );
       final detail = ack['detail'] as String?;
       if (shouldAwaitTurn && turnCompleter != null) {

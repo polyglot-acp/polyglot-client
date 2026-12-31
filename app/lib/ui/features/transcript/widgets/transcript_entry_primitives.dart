@@ -90,6 +90,40 @@ final class MergedGroupDisplayRow extends TranscriptDisplayRow {
   bool containsEntryId(String id) => messages.any((m) => m.id == id);
 }
 
+/// Display row collapsing all contiguous entries of a host-initiated
+/// maintenance turn (`ADR 0019`, `presentation == pill`) into one expandable
+/// capsule grouped by [hostTurnId].
+final class HostTurnGroupDisplayRow extends TranscriptDisplayRow {
+  const HostTurnGroupDisplayRow({
+    required this.hostTurnId,
+    required this.turnMeta,
+    required this.entries,
+    required this.firstEntryIndex,
+  });
+
+  /// Stable grouping key (`HostTurnMeta.hostTurnId` or head entry ID).
+  final String hostTurnId;
+
+  /// Resolved host turn metadata supplying collapsed pill label/icon/token.
+  final HostTurnMeta turnMeta;
+
+  /// Ordered entries belonging to this host turn (`UserPrompt`, `Thought`,
+  /// `ToolCall`, `AssistantMessage`).
+  final List<TranscriptEntry> entries;
+
+  @override
+  final int firstEntryIndex;
+
+  @override
+  String get primaryId => 'host:$hostTurnId';
+
+  @override
+  Iterable<String> get entryIds => entries.map((e) => e.id);
+
+  @override
+  bool containsEntryId(String id) => entries.any((e) => e.id == id);
+}
+
 /// Subtle one-shot entrance fade + 4px glide for newly appended transcript rows.
 final class EntryReveal extends StatefulWidget {
   const EntryReveal({super.key, required this.child, this.onDisposed});

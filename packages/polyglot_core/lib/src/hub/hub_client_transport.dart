@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:meta/meta.dart';
 
+import 'host_turn_meta.dart';
 import 'hub_catalog_types.dart';
 import 'hub_mirror_models.dart';
 import 'hub_page_scheduler.dart';
@@ -1390,6 +1391,7 @@ final class HubClientTransport {
               pending.restoreConfigAfterTurn!.isNotEmpty)
             'restoreConfigAfterTurn': pending.restoreConfigAfterTurn,
           if (pending.forceInterrupt) 'forceInterrupt': true,
+          if (pending.turnMeta != null) 'turnMeta': pending.turnMeta!.toJson(),
         },
       );
 

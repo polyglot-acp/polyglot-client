@@ -120,6 +120,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
       if (entries[i] is UserPromptEntry) turnIndex++;
     }
 
+    final isHostPrompt = prompt.turnMeta?.isHost == true;
     final card = UserPromptCard(
       entry: prompt,
       workspacePath: workspacePath,
@@ -136,8 +137,10 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
       onJumpToEntry: onJumpToEntry,
       onOpenSession: onOpenSession,
       existingSessionIds: existingSessionIds,
-      onForkFromPrompt: onForkFromPrompt,
-      onResetMainlineHere: canResetFromPrompt ? onResetMainlineHere : null,
+      onForkFromPrompt: isHostPrompt ? null : onForkFromPrompt,
+      onResetMainlineHere: (!isHostPrompt && canResetFromPrompt)
+          ? onResetMainlineHere
+          : null,
       isTextIncomplete:
           state.remoteCatalog?.entryMeta(prompt.id)?.isTextIncomplete ?? false,
     );

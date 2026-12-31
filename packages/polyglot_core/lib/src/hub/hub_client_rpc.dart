@@ -175,6 +175,7 @@ extension HubClientTransportRpc on HubClientTransport {
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt = false,
     String? clientMessageId,
+    HostTurnMeta? turnMeta,
   }) {
     final conn = requireConnection();
     final trimmed = prompt.trim();
@@ -200,6 +201,7 @@ extension HubClientTransportRpc on HubClientTransport {
       restoreConfigAfterTurn: restoreConfigAfterTurn,
       forceInterrupt: forceInterrupt,
       explicitClientMessageId: clientMessageId,
+      turnMeta: turnMeta,
     );
     final env = _buildPromptSendEnvelope(pending);
     _promptEnvelopeToCmid[env.id] = pending.clientMessageId;

@@ -464,6 +464,7 @@ final class AcpdEngineBridge
                   'configOverrides': q.configOverrides,
                 if (q.restoreConfigAfterTurn.isNotEmpty)
                   'restoreConfigAfterTurn': q.restoreConfigAfterTurn,
+                if (q.turnMeta != null) 'turnMeta': q.turnMeta!.toJson(),
                 'createdAt': q.createdAt.toUtc().toIso8601String(),
               },
             )
@@ -510,6 +511,7 @@ final class AcpdEngineBridge
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt = false,
+    HostTurnMeta? turnMeta,
   }) => sendRpc('prompt.send', <String, Object?>{
     'sessionId': sessionId,
     'prompt': prompt,
@@ -539,6 +541,7 @@ final class AcpdEngineBridge
     if (restoreConfigAfterTurn != null && restoreConfigAfterTurn.isNotEmpty)
       'restoreConfigAfterTurn': restoreConfigAfterTurn,
     if (forceInterrupt) 'forceInterrupt': true,
+    if (turnMeta != null) 'turnMeta': turnMeta.toJson(),
   });
 
   @override

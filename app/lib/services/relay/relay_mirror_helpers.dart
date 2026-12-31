@@ -19,6 +19,7 @@ HubRemoteTranscriptEntry catalogEntryToMirrorSummary(CatalogEntry entry) {
       type: 'user_prompt',
       text: entry.text,
       timestamp: ts,
+      turnMeta: entry.turnMeta,
     ),
     AssistantMessageCatalogEntry() => HubRemoteTranscriptEntry(
       id: entry.id,
@@ -29,6 +30,7 @@ HubRemoteTranscriptEntry catalogEntryToMirrorSummary(CatalogEntry entry) {
       subagentId: entry.subagentId,
       detached: entry.detached,
       timestamp: ts,
+      turnMeta: entry.turnMeta,
     ),
     ToolCallCatalogEntry() => HubRemoteTranscriptEntry(
       id: entry.id,
@@ -39,6 +41,7 @@ HubRemoteTranscriptEntry catalogEntryToMirrorSummary(CatalogEntry entry) {
       subagentId: entry.subagentId,
       detached: entry.detached,
       timestamp: ts,
+      turnMeta: entry.turnMeta,
     ),
     ThoughtCatalogEntry() => HubRemoteTranscriptEntry(
       id: entry.id,
@@ -48,6 +51,7 @@ HubRemoteTranscriptEntry catalogEntryToMirrorSummary(CatalogEntry entry) {
       subagentId: entry.subagentId,
       detached: entry.detached,
       timestamp: ts,
+      turnMeta: entry.turnMeta,
     ),
     LocalShellCatalogEntry() => HubRemoteTranscriptEntry(
       id: entry.id,
@@ -88,6 +92,7 @@ HubRemoteTranscriptEntry nativeEntryToMirrorSummary(TranscriptEntry entry) =>
         type: 'user_prompt',
         text: entry.text,
         timestamp: entry.timestamp.toUtc(),
+        turnMeta: entry.turnMeta,
       ),
       AssistantMessageEntry() => HubRemoteTranscriptEntry(
         id: entry.id,
@@ -98,6 +103,7 @@ HubRemoteTranscriptEntry nativeEntryToMirrorSummary(TranscriptEntry entry) =>
         subagentId: entry.subagentId,
         detached: entry.detached,
         timestamp: entry.timestamp.toUtc(),
+        turnMeta: entry.turnMeta,
       ),
       ToolCallEntry() => HubRemoteTranscriptEntry(
         id: entry.id,
@@ -108,6 +114,7 @@ HubRemoteTranscriptEntry nativeEntryToMirrorSummary(TranscriptEntry entry) =>
         subagentId: entry.subagentId,
         detached: entry.detached,
         timestamp: entry.timestamp.toUtc(),
+        turnMeta: entry.turnMeta,
       ),
       ThoughtEntry() => HubRemoteTranscriptEntry(
         id: entry.id,
@@ -117,6 +124,7 @@ HubRemoteTranscriptEntry nativeEntryToMirrorSummary(TranscriptEntry entry) =>
         subagentId: entry.subagentId,
         detached: entry.detached,
         timestamp: entry.timestamp.toUtc(),
+        turnMeta: entry.turnMeta,
       ),
       LocalShellEntry() => HubRemoteTranscriptEntry(
         id: entry.id,

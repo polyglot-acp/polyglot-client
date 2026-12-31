@@ -660,6 +660,7 @@ sealed class CatalogEntry {
     this.branchId,
     this.detached = false,
     this.detachedAtEpoch,
+    this.turnMeta,
   });
 
   factory CatalogEntry.fromJson(Map<String, Object?> json) {
@@ -670,6 +671,7 @@ sealed class CatalogEntry {
     final branchId = _optString(json, 'branchId');
     final detached = _optBool(json, 'detached') ?? false;
     final detachedAtEpoch = _optInt(json, 'detachedAtEpoch', min: 0);
+    final turnMeta = HostTurnMeta.tryFromJson(json['turnMeta']);
 
     return switch (type) {
       'user_prompt' => () {
@@ -694,6 +696,7 @@ sealed class CatalogEntry {
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
+          turnMeta: turnMeta,
         );
       }(),
       'assistant_message' => () {
@@ -724,6 +727,7 @@ sealed class CatalogEntry {
           subagentId: _optString(json, 'subagentId'),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
+          turnMeta: turnMeta,
         );
       }(),
       'tool_call' => () {
@@ -764,6 +768,7 @@ sealed class CatalogEntry {
           subagentId: _optString(json, 'subagentId'),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
+          turnMeta: turnMeta,
         );
       }(),
       'thought' => () {
@@ -787,6 +792,7 @@ sealed class CatalogEntry {
           subagentId: _optString(json, 'subagentId'),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
+          turnMeta: turnMeta,
         );
       }(),
       'local_shell' => () {
@@ -879,6 +885,7 @@ sealed class CatalogEntry {
   final String? branchId;
   final bool detached;
   final int? detachedAtEpoch;
+  final HostTurnMeta? turnMeta;
 
   /// Non-null when this catalog entry belongs to an in-provider subagent.
   String? get subagentId => null;
@@ -906,6 +913,7 @@ final class UserPromptCatalogEntry extends CatalogEntry {
     super.branchId,
     super.detached,
     super.detachedAtEpoch,
+    super.turnMeta,
   });
 
   final String text;
@@ -938,6 +946,7 @@ final class UserPromptCatalogEntry extends CatalogEntry {
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
+        turnMeta: turnMeta,
       );
 
   @override
@@ -958,6 +967,7 @@ final class UserPromptCatalogEntry extends CatalogEntry {
     'branchId': ?branchId,
     if (detached) 'detached': true,
     'detachedAtEpoch': ?detachedAtEpoch,
+    if (turnMeta != null) 'turnMeta': turnMeta!.toJson(),
   };
 }
 
@@ -984,6 +994,7 @@ final class AssistantMessageCatalogEntry extends CatalogEntry {
     this.subagentId,
     super.detached,
     super.detachedAtEpoch,
+    super.turnMeta,
   });
 
   final String text;
@@ -1029,6 +1040,7 @@ final class AssistantMessageCatalogEntry extends CatalogEntry {
     subagentId: subagentId,
     detached: detached,
     detachedAtEpoch: detachedAtEpoch,
+    turnMeta: turnMeta,
   );
 
   @override
@@ -1055,6 +1067,7 @@ final class AssistantMessageCatalogEntry extends CatalogEntry {
     'mergeGroupId': ?mergeGroupId,
     if (landedTrace.isNotEmpty)
       'landedTrace': landedTrace.map((t) => t.toJson()).toList(growable: false),
+    if (turnMeta != null) 'turnMeta': turnMeta!.toJson(),
   };
 }
 
@@ -1079,6 +1092,7 @@ final class ToolCallCatalogEntry extends CatalogEntry {
     this.subagentId,
     super.detached,
     super.detachedAtEpoch,
+    super.turnMeta,
   });
 
   final String toolCallId;
@@ -1119,6 +1133,7 @@ final class ToolCallCatalogEntry extends CatalogEntry {
     'subagentId': ?subagentId,
     if (detached) 'detached': true,
     'detachedAtEpoch': ?detachedAtEpoch,
+    if (turnMeta != null) 'turnMeta': turnMeta!.toJson(),
   };
 }
 
@@ -1140,6 +1155,7 @@ final class ThoughtCatalogEntry extends CatalogEntry {
     this.subagentId,
     super.detached,
     super.detachedAtEpoch,
+    super.turnMeta,
   });
 
   final String startedAt;
@@ -1174,6 +1190,7 @@ final class ThoughtCatalogEntry extends CatalogEntry {
     'subagentId': ?subagentId,
     if (detached) 'detached': true,
     'detachedAtEpoch': ?detachedAtEpoch,
+    if (turnMeta != null) 'turnMeta': turnMeta!.toJson(),
   };
 }
 

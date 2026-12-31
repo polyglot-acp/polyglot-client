@@ -93,6 +93,7 @@ final class RelayMirrorStore {
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt,
+    HostTurnMeta? turnMeta,
   })
   onSendPrompt;
   final void Function({required String nodeId, required String sessionId})
@@ -363,6 +364,7 @@ final class RelayMirrorStore {
           Map<String, String>? configOverrides,
           Map<String, String>? restoreConfigAfterTurn,
           bool forceInterrupt = false,
+          HostTurnMeta? turnMeta,
         }) async {
           onSendPrompt(
             nodeId: nodeId,
@@ -374,6 +376,7 @@ final class RelayMirrorStore {
             configOverrides: configOverrides,
             restoreConfigAfterTurn: restoreConfigAfterTurn,
             forceInterrupt: forceInterrupt,
+            turnMeta: turnMeta,
           );
         },
         onCancelTurn: () {
@@ -964,7 +967,7 @@ final class RelayMirrorStore {
     if (resolvedHeader != null &&
         SessionSnapshot.isPlaceholderTitle(resolvedHeader.title)) {
       for (final entry in snap.entries) {
-        if (entry is UserPromptCatalogEntry) {
+        if (entry is UserPromptCatalogEntry && entry.turnMeta?.isHost != true) {
           final fallback = SessionSnapshot.deriveFallbackTitle(entry.text);
           if (fallback != null) {
             header = resolvedHeader.copyWith(title: fallback);

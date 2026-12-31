@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:meta/meta.dart';
 
+import 'host_turn_meta.dart';
+
 part 'hub_catalog_entry_types.dart';
 part 'hub_catalog_rpc_types.dart';
 

@@ -49,6 +49,7 @@ abstract final class HubSessionMapper {
     final branchId = json['branchId'] as String?;
     final detached = json['detached'] == true;
     final detachedAtEpoch = _asInt(json['detachedAtEpoch']);
+    final turnMeta = HostTurnMeta.tryFromJson(json['turnMeta']);
 
     return switch (type) {
       'user_prompt' => UserPromptEntry(
@@ -57,6 +58,7 @@ abstract final class HubSessionMapper {
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
+        turnMeta: turnMeta,
         text: (json['text'] as String?) ?? '',
         attachments: _parseAttachments(json['attachments']),
         invokedSkillLabel: json['invokedSkillLabel'] as String?,
@@ -136,6 +138,7 @@ abstract final class HubSessionMapper {
         subagentId: _nonEmptyString(json['subagentId']),
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
+        turnMeta: turnMeta,
         text: (json['text'] as String?) ?? '',
         startedAt: _parseDateTime(json['startedAt']) ?? ts,
         completedAt: json.containsKey('completedAt')
@@ -152,6 +155,7 @@ abstract final class HubSessionMapper {
         subagentId: _nonEmptyString(json['subagentId']),
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
+        turnMeta: turnMeta,
         toolCallId: (json['toolCallId'] as String?) ?? id,
         title:
             (json['title'] as String?) ??
@@ -176,6 +180,7 @@ abstract final class HubSessionMapper {
         subagentId: _nonEmptyString(json['subagentId']),
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
+        turnMeta: turnMeta,
         text:
             (json['text'] as String?) ??
             (json['output'] as String?) ??
@@ -370,6 +375,9 @@ abstract final class HubSessionMapper {
     if (entry.detached) map['detached'] = true;
     if (entry.detachedAtEpoch != null) {
       map['detachedAtEpoch'] = entry.detachedAtEpoch;
+    }
+    if (entry.turnMeta != null) {
+      map['turnMeta'] = entry.turnMeta!.toJson();
     }
     return map;
   }
@@ -658,7 +666,8 @@ abstract final class HubSessionMapper {
         a.branchId != b.branchId ||
         a.subagentId != b.subagentId ||
         a.detached != b.detached ||
-        a.detachedAtEpoch != b.detachedAtEpoch) {
+        a.detachedAtEpoch != b.detachedAtEpoch ||
+        a.turnMeta != b.turnMeta) {
       return false;
     }
     return switch ((a, b)) {
@@ -872,6 +881,10 @@ abstract final class HubSessionMapper {
     var configUpdated = false;
     var commandsUpdated = false;
     var touchedFilesChanged = false;
+    var shouldTouchUpdatedAt = false;
+
+    bool touchesActivity(TranscriptEntry entry) =>
+        entry.turnMeta?.shouldTouchActivityTimestamp ?? true;
 
     bool affectsDiffOrTitleCaches(TranscriptEntry entry) =>
         entry is ToolCallEntry ||
@@ -900,6 +913,9 @@ abstract final class HubSessionMapper {
               list.add(parsed);
             }
             entriesMutated = true;
+            if (touchesActivity(parsed)) {
+              shouldTouchUpdatedAt = true;
+            }
             schedulePersist = true;
             if (affectsDiffOrTitleCaches(parsed)) {
               diffRelevantMutation = true;
@@ -928,6 +944,9 @@ abstract final class HubSessionMapper {
               list.add(parsed);
             }
             entriesMutated = true;
+            if (touchesActivity(parsed)) {
+              shouldTouchUpdatedAt = true;
+            }
             schedulePersist = true;
             if (affectsDiffOrTitleCaches(parsed)) {
               diffRelevantMutation = true;
@@ -952,12 +971,18 @@ abstract final class HubSessionMapper {
                   isStreaming: isStreaming ?? existing.isStreaming,
                 );
                 entriesMutated = true;
+                if (touchesActivity(existing)) {
+                  shouldTouchUpdatedAt = true;
+                }
               } else if (existing is ThoughtEntry) {
                 ensureEntries()[idx] = existing.copyWith(
                   text: '${existing.text}$delta',
                   completedAt: isStreaming == false ? clockNow : null,
                 );
                 entriesMutated = true;
+                if (touchesActivity(existing)) {
+                  shouldTouchUpdatedAt = true;
+                }
               }
             }
           }
@@ -979,12 +1004,18 @@ abstract final class HubSessionMapper {
                   turnDurationMs: _asInt(op['turnDurationMs']),
                 );
                 entriesMutated = true;
+                if (touchesActivity(existing)) {
+                  shouldTouchUpdatedAt = true;
+                }
                 persistNow = true;
               } else if (existing is ThoughtEntry) {
                 ensureEntries()[idx] = existing.copyWith(
                   completedAt: _parseDateTime(op['completedAt']) ?? clockNow,
                 );
                 entriesMutated = true;
+                if (touchesActivity(existing)) {
+                  shouldTouchUpdatedAt = true;
+                }
                 schedulePersist = true;
               } else if (existing is LocalShellEntry) {
                 ensureEntries()[idx] = existing.copyWith(
@@ -993,6 +1024,7 @@ abstract final class HubSessionMapper {
                   durationMs: _asInt(op['durationMs']),
                 );
                 entriesMutated = true;
+                shouldTouchUpdatedAt = true;
                 persistNow = true;
               }
             }
@@ -1044,6 +1076,9 @@ abstract final class HubSessionMapper {
             );
             ensureEntries()[idx] = updated;
             entriesMutated = true;
+            if (touchesActivity(updated)) {
+              shouldTouchUpdatedAt = true;
+            }
             diffRelevantMutation = true;
             schedulePersist = true;
             if (nextStatus == ToolCallStatus.completed &&
@@ -1240,6 +1275,7 @@ abstract final class HubSessionMapper {
               if (detachedEntryIds.contains(e.id) && !e.detached) {
                 list[i] = e.withDetached(true, atEpoch: nextEpoch);
                 entriesMutated = true;
+                shouldTouchUpdatedAt = true;
                 diffRelevantMutation = true;
               }
             }
@@ -1310,6 +1346,7 @@ abstract final class HubSessionMapper {
                 final restored = e.withDetached(false);
                 list[i] = restored;
                 entriesMutated = true;
+                shouldTouchUpdatedAt = true;
                 diffRelevantMutation = true;
                 if (restored is AssistantMessageEntry &&
                     restored.branchId == null &&
@@ -1384,7 +1421,7 @@ abstract final class HubSessionMapper {
       state = state.copyWith(
         entries: List<TranscriptEntry>.unmodifiable(nextEntries),
         entriesLoaded: true,
-        updatedAt: clockNow,
+        updatedAt: shouldTouchUpdatedAt ? clockNow : null,
         preserveDiffCaches: !diffRelevantMutation,
       );
     }
@@ -1973,6 +2010,7 @@ abstract final class HubSessionMapper {
           restoreConfigAfterTurn: Map<String, String>.unmodifiable(
             restoreConfig,
           ),
+          turnMeta: HostTurnMeta.tryFromJson(m['turnMeta']),
         ),
       );
     }

@@ -30,7 +30,10 @@ import 'acpd_engine_bridge.dart';
 ///   branches (`pruneBranch`) and Path B ephemeral sessions
 ///   (`disconnectSession(evict: true)` + `deleteSession`).
 final class DesktopKnowledgeDistillationAdapter
-    implements DistillationSessionForkPort, DistillationFallbackPort {
+    implements
+        DistillationHostTurnPort,
+        DistillationSessionForkPort,
+        DistillationFallbackPort {
   DesktopKnowledgeDistillationAdapter({
     required this.acpdEngineBridge,
     required this.getSessionManager,
@@ -62,6 +65,206 @@ final class DesktopKnowledgeDistillationAdapter
   final Map<String, Completer<String>> _inFlightForkTurns =
       <String, Completer<String>>{};
   int _ephemeralSeq = 0;
+
+  @override
+  Future<bool> supportsHostTurn(String sessionId) async {
+    if (!acpdEngineBridge.isAvailable) return false;
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return false;
+    final controller = getSessionManager()?.sessionById(trimmed);
+    if (controller == null ||
+        !controller.isRustEngineBacked ||
+        !controller.isConnectedLocally ||
+        controller.state.isBusy) {
+      return false;
+    }
+    return _findLatestMainlineAnchorEntryId(trimmed, controller) != null;
+  }
+
+  @override
+  Future<String> promptHostTurn({
+    required String sessionId,
+    required String prompt,
+    required HostTurnMeta turnMeta,
+  }) async {
+    if (!acpdEngineBridge.isAvailable) {
+      throw StateError('AcpdEngineBridge is unavailable for host turn.');
+    }
+    final trimmed = sessionId.trim();
+    final expectedHostTurnId = turnMeta.hostTurnId?.trim();
+    if (trimmed.isEmpty ||
+        expectedHostTurnId == null ||
+        expectedHostTurnId.isEmpty) {
+      throw ArgumentError('sessionId and turnMeta.hostTurnId must be non-empty.');
+    }
+
+    final deadline = Stopwatch()..start();
+    final completer = Completer<String>();
+    unawaited(completer.future.then((_) {}, onError: (_) {}));
+
+    final bufferByEntryId = <String, StringBuffer>{};
+    final entryOrder = <String>[];
+    var sawOurHostTurn = false;
+    var ourTurnActive = false;
+    var ourTurnSettled = false;
+
+    void finishIfReady() {
+      if (completer.isCompleted) return;
+      final joined = entryOrder
+          .map((id) => bufferByEntryId[id]?.toString() ?? '')
+          .where((s) => s.trim().isNotEmpty)
+          .join('\n')
+          .trim();
+      completer.complete(joined);
+    }
+
+    // Subscribe BEFORE dispatching `prompt.send` so immediate deltas are never lost.
+    final sub = acpdEngineBridge.rawEvents.listen(
+      (env) {
+        if (completer.isCompleted) return;
+        if (env['type'] != HubMessageType.sessionDelta) return;
+        final payload = _asStringMap(env['payload']);
+        if (payload == null || payload['sessionId'] != trimmed) return;
+        final ops = payload['ops'];
+        if (ops is! List) return;
+
+        var shouldFinish = false;
+        Object? terminalError;
+
+        for (final rawOp in ops) {
+          final op = _asStringMap(rawOp);
+          if (op == null) continue;
+          switch (op['op']) {
+            case 'entry_append':
+            case 'entry_update':
+              final entry = _asStringMap(op['entry']);
+              if (entry == null || entry['branchId'] != null) break;
+              final entryTurnMeta = _asStringMap(entry['turnMeta']);
+              if (entryTurnMeta?['hostTurnId'] != expectedHostTurnId) break;
+              sawOurHostTurn = true;
+              if (entry['type'] == 'assistant_message') {
+                final entryId =
+                    (op['entryId'] as String?) ?? (entry['id'] as String?) ?? '';
+                if (entryId.isNotEmpty) {
+                  final buf = bufferByEntryId.putIfAbsent(entryId, () {
+                    entryOrder.add(entryId);
+                    return StringBuffer();
+                  });
+                  final text = entry['text'] as String?;
+                  if (text != null) {
+                    buf
+                      ..clear()
+                      ..write(text);
+                  }
+                }
+              }
+            case 'text_append':
+              final entryId = op['entryId'] as String?;
+              final delta = op['delta'] as String?;
+              if (entryId != null &&
+                  delta != null &&
+                  bufferByEntryId.containsKey(entryId)) {
+                sawOurHostTurn = true;
+                bufferByEntryId[entryId]!.write(delta);
+              }
+            case 'status_update':
+              if (!sawOurHostTurn) break;
+              final status = (op['status'] as String?)?.trim();
+              switch (status) {
+                case 'needsPermission':
+                case 'needs_permission':
+                case 'awaitingApproval':
+                  terminalError ??= StateError(
+                    'Host maintenance distillation turn requested interactive permission.',
+                  );
+                case 'error':
+                  ourTurnActive = false;
+                  ourTurnSettled = true;
+                  terminalError ??= StateError(
+                    'Host maintenance distillation turn failed.',
+                  );
+                case 'idle':
+                  ourTurnActive = false;
+                  ourTurnSettled = true;
+                  final stopReason =
+                      (op['lastStopReason'] as String?)?.trim().toLowerCase();
+                  if (stopReason == 'cancelled') {
+                    terminalError ??= TimeoutException(
+                      'Host maintenance distillation turn was cancelled.',
+                    );
+                  } else {
+                    shouldFinish = true;
+                  }
+              }
+          }
+        }
+
+        if (terminalError != null) {
+          if (!completer.isCompleted) {
+            completer.completeError(terminalError);
+          }
+        } else if (shouldFinish) {
+          finishIfReady();
+        }
+      },
+      onDone: () {
+        if (!completer.isCompleted) {
+          completer.completeError(
+            StateError('AcpdEngineBridge event stream closed mid-host-turn.'),
+          );
+        }
+      },
+    );
+
+    try {
+      final ack = await acpdEngineBridge
+          .sendPrompt(
+            sessionId: trimmed,
+            prompt: prompt,
+            dispatchMode: 'normal',
+            turnMeta: turnMeta,
+          )
+          .timeout(_remainingBudget(deadline));
+      final detail = (ack['detail'] as String?)?.trim().toLowerCase();
+      if (detail == 'queued' || detail == 'enqueued') {
+        final queuedId =
+            (ack['itemId'] as String?)?.trim() ??
+            (ack['queuedItemId'] as String?)?.trim();
+        if (queuedId != null && queuedId.isNotEmpty) {
+          try {
+            await acpdEngineBridge
+                .controlQueue(
+                  sessionId: trimmed,
+                  action: 'remove',
+                  itemId: queuedId,
+                )
+                .timeout(const Duration(seconds: 2));
+          } catch (_) {
+            // Best-effort cleanup so a stale distillation prompt does not linger.
+          }
+        }
+        throw StateError(
+          'Host maintenance distillation turn was queued behind an active turn.',
+        );
+      }
+      if (ack['ok'] == false ||
+          (detail != null && detail.isNotEmpty && detail != 'accepted')) {
+        throw StateError(
+          'Host maintenance distillation turn was not accepted (${detail ?? ack['error'] ?? 'unknown'}).',
+        );
+      }
+      if (!ourTurnSettled) {
+        ourTurnActive = true;
+      }
+      return await completer.future.timeout(_remainingBudget(deadline));
+    } finally {
+      await sub.cancel();
+      if (ourTurnActive) {
+        // Abort only our own active host turn on timeout or interactive permission wedge.
+        acpdEngineBridge.cancelTurn(trimmed);
+      }
+    }
+  }
 
   @override
   Future<bool> supportsFork(String sessionId) async {

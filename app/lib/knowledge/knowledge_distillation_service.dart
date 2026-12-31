@@ -11,7 +11,13 @@ import 'knowledge_service.dart';
 /// Execution path selected by [KnowledgeDistillationService] following
 /// `ADR 0007 §3.4` (`summarize.rs`) and `ADR 0016 Stage 2 §1`.
 enum DistillationPath {
-  /// Preferred Path A: native `session/fork` ephemeral `curation` branch
+  /// Preferred zero-ghost-session path (`ADR 0019`): reuses the warm live
+  /// session via a non-preemptive `HostTurnMeta` (`origin: host`,
+  /// `presentation: pill`, `touchActivityTimestamp: false`) turn without
+  /// spawning an upstream `session/fork` or orphan provider session.
+  hostMaintenanceTurn('host_maintenance_turn'),
+
+  /// Fallback Path A: native `session/fork` ephemeral `curation` branch
   /// reusing the originating session's warm KV cache and immediately
   /// closing + deleting the fork in `finally`.
   nativeFork('native_fork'),
@@ -23,6 +29,20 @@ enum DistillationPath {
 
   const DistillationPath(this.wireValue);
   final String wireValue;
+}
+
+/// Injectable zero-ghost-session transport (`ADR 0019`) that executes one
+/// bounded maintenance turn directly on a warm, idle live session using
+/// [HostTurnMeta] (`origin: host`, `presentation: pill`,
+/// `touchActivityTimestamp: false`).
+abstract interface class DistillationHostTurnPort {
+  Future<bool> supportsHostTurn(String sessionId);
+
+  Future<String> promptHostTurn({
+    required String sessionId,
+    required String prompt,
+    required HostTurnMeta turnMeta,
+  });
 }
 
 /// Ephemeral fork session handle returned by [DistillationSessionForkPort].
@@ -176,6 +196,7 @@ typedef DistillationTranscriptExcerptLoader =
 final class KnowledgeDistillationService {
   KnowledgeDistillationService({
     required this.knowledgeService,
+    this.hostTurnPort,
     this.forkPort,
     this.fallbackPort,
     this.embeddingProvider,
@@ -183,6 +204,7 @@ final class KnowledgeDistillationService {
   });
 
   final KnowledgeService knowledgeService;
+  final DistillationHostTurnPort? hostTurnPort;
   final DistillationSessionForkPort? forkPort;
   final DistillationFallbackPort? fallbackPort;
   final KnowledgeEmbeddingProvider? embeddingProvider;
@@ -297,15 +319,69 @@ final class KnowledgeDistillationService {
           .toList(growable: false),
     );
 
-    // Step 2: Path A (native session/fork) -> Path B (bounded excerpt fallback).
+    // Step 2: Preferred Host Maintenance Turn (ADR 0019, zero ghost sessions)
+    // -> Path A (native session/fork) -> Path B (bounded excerpt fallback).
     String? rawResponse;
     var pathUsed = DistillationPath.boundedExcerptFallback;
     var forkDisposed = false;
     var timedOutOnFork = false;
+    var timedOutOnHostTurn = false;
     Object? lastError;
 
+    final activeHostTurnPort = hostTurnPort;
+    if (activeHostTurnPort != null) {
+      var canHostTurn = false;
+      try {
+        canHostTurn = await activeHostTurnPort
+            .supportsHostTurn(sessionId)
+            .timeout(request.timeout);
+      } catch (err) {
+        lastError = err;
+        canHostTurn = false;
+      }
+      if (canHostTurn) {
+        final hostTurnId = knowledgeService.generateId('ht-distill');
+        final turnMeta = HostTurnMeta.hostPill(
+          label: 'Distilled knowledge',
+          icon: 'sparkle',
+          hostTurnId: hostTurnId,
+          touchActivityTimestamp: false,
+        );
+        try {
+          final output = await activeHostTurnPort
+              .promptHostTurn(
+                sessionId: sessionId,
+                prompt: prompt,
+                turnMeta: turnMeta,
+              )
+              .timeout(request.timeout);
+          final trimmed = output.trim();
+          if (trimmed.isNotEmpty) {
+            rawResponse = trimmed;
+            pathUsed = DistillationPath.hostMaintenanceTurn;
+          }
+        } on TimeoutException catch (err) {
+          timedOutOnHostTurn = true;
+          lastError = err;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+    }
+
+    if (rawResponse == null && timedOutOnHostTurn) {
+      return DistillationOutcome(
+        ok: false,
+        pathUsed: DistillationPath.hostMaintenanceTurn,
+        forkDisposed: false,
+        funnel: funnel,
+        conflictCode: KnowledgeConflictCode.distillationTimeout.wireName,
+        error: 'Host maintenance turn distillation timed out: $lastError',
+      );
+    }
+
     final activeForkPort = forkPort;
-    if (activeForkPort != null) {
+    if (rawResponse == null && activeForkPort != null) {
       var canFork = false;
       try {
         canFork = await activeForkPort

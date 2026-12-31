@@ -330,6 +330,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _knowledgeService.attachDistillationService(
       KnowledgeDistillationService(
         knowledgeService: _knowledgeService,
+        hostTurnPort: _knowledgeDistillationAdapter,
         forkPort: _knowledgeDistillationAdapter,
         fallbackPort: _knowledgeDistillationAdapter,
         transcriptExcerptLoader:
