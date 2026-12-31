@@ -31,6 +31,18 @@ enum HubDeltaOpKind {
     affectsInventory: false,
     persisted: true,
   ),
+  thoughtPatch(
+    'thought_patch',
+    isStreamingOnly: false,
+    affectsInventory: false,
+    persisted: true,
+  ),
+  localShellPatch(
+    'local_shell_patch',
+    isStreamingOnly: false,
+    affectsInventory: false,
+    persisted: true,
+  ),
   planReplace(
     'plan_replace',
     isStreamingOnly: false,

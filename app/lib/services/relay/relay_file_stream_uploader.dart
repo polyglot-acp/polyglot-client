@@ -22,11 +22,22 @@ typedef NodeFileStreamUploader =
       String? etag,
     });
 
+/// Callback that resolves a raw transcript entry JSON map by `(sessionId,
+/// entryId, traceEntryId)` for `node.file.stream.pull` `entry_asset` requests.
+typedef EntryAssetRawEntryResolver =
+    FutureOr<Map<String, Object?>?> Function({
+      required String sessionId,
+      required String entryId,
+      String? traceEntryId,
+    });
+
 /// Handles incoming `node.file.stream.pull` frames on a Desktop Host node by
-/// streaming raw local bytes to the Hub without base64 encoding.
+/// streaming raw local file bytes or embedded entry assets to the Hub without
+/// base64 encoding inside WebSocket JSON (`ADR 0007 §4.6`).
 final class RelayFileStreamUploader {
-  /// Maximum raw file size allowed for on-demand HTTP binary file streaming.
-  static const int maxStreamFileBytes = 50 * 1024 * 1024;
+  /// Maximum raw file size allowed for on-demand HTTP binary file streaming
+  /// (`64 MiB`, aligned with `polyglot-server` and `acpd-daemon`).
+  static const int maxStreamFileBytes = kMaxFileStreamBytes;
 
   static const Set<String> _resizableStaticImageMimes = <String>{
     'image/png',
@@ -147,31 +158,26 @@ final class RelayFileStreamUploader {
     ];
   }
 
-  /// Handles a single `node.file.stream.pull` envelope from the Hub while
-  /// enforcing UNC/device path blocking and canonical [allowedRoots]
-  /// containment before opening any local file.
+  /// Handles a single `node.file.stream.pull` envelope from the Hub strictly
+  /// according to `ADR 0007 §4.6` (`source.kind == 'path' | 'entry_asset'`).
+  ///
+  /// Legacy top-level `path` frames without a typed `source` discriminator are
+  /// rejected with `invalid_payload`.
   static Future<void> handlePull({
     required HubEnvelope envelope,
     required String localNodeId,
     required Iterable<String> allowedRoots,
     required NodeFileStreamUploader uploadStream,
     required void Function(HubEnvelope envelope) sendEnvelope,
+    EntryAssetRawEntryResolver? resolveEntry,
   }) async {
-    final streamId = (envelope.payload['streamId'] as String?)?.trim() ?? '';
-    final rawPath = (envelope.payload['path'] as String?)?.trim() ?? '';
-    final workspacePath =
-        (envelope.payload['workspacePath'] as String?)?.trim();
-    final maxWidthRaw = envelope.payload['maxWidth'];
-    final maxWidth = maxWidthRaw is num && maxWidthRaw.toInt() > 0
-        ? maxWidthRaw.toInt()
-        : null;
-    final ifNoneMatch = (envelope.payload['ifNoneMatch'] as String?)?.trim();
+    final rawStreamId = (envelope.payload['streamId'] as String?)?.trim() ?? '';
     final targetNodeId =
         ((envelope.payload['nodeId'] as String?)?.trim().isNotEmpty == true)
         ? (envelope.payload['nodeId']! as String).trim()
         : localNodeId;
 
-    if (streamId.isEmpty) return;
+    if (rawStreamId.isEmpty) return;
 
     void reportError(
       String code,
@@ -185,7 +191,7 @@ final class RelayFileStreamUploader {
           nodeId: targetNodeId.isNotEmpty ? targetNodeId : null,
           payload: <String, Object?>{
             if (targetNodeId.isNotEmpty) 'nodeId': targetNodeId,
-            'streamId': streamId,
+            'streamId': rawStreamId,
             'code': code,
             'message': message,
             'statusCode': ?statusCode,
@@ -195,15 +201,207 @@ final class RelayFileStreamUploader {
       );
     }
 
-    if (rawPath.isEmpty || targetNodeId.isEmpty) {
+    late final NodeFileStreamPullRequest req;
+    try {
+      req = NodeFileStreamPullRequest.fromJson(envelope.payload);
+    } on FormatException catch (err) {
       reportError(
         'invalid_payload',
-        'node.file.stream.pull requires nodeId, streamId, and path.',
+        'Invalid node.file.stream.pull payload: ${err.message}',
         statusCode: HttpStatus.badRequest,
       );
       return;
     }
 
+    if (targetNodeId.isEmpty) {
+      reportError(
+        'invalid_payload',
+        'node.file.stream.pull requires nodeId.',
+        statusCode: HttpStatus.badRequest,
+      );
+      return;
+    }
+
+    switch (req.source) {
+      case EntryAssetFileStreamSource(:final source):
+        await _handleEntryAssetPull(
+          targetNodeId: targetNodeId,
+          streamId: req.streamId,
+          sessionId: source.sessionId,
+          entryId: source.entryId,
+          assetId: source.assetId,
+          traceEntryId: source.traceEntryId,
+          maxWidth: req.maxWidth,
+          ifNoneMatch: req.ifNoneMatch,
+          resolveEntry: resolveEntry,
+          uploadStream: uploadStream,
+          reportError: reportError,
+        );
+        return;
+      case PathFileStreamSource(
+        :final path,
+        :final workspacePath,
+      ):
+        await _handlePathPull(
+          targetNodeId: targetNodeId,
+          streamId: req.streamId,
+          rawPath: path,
+          workspacePath: workspacePath,
+          maxWidth: req.maxWidth,
+          ifNoneMatch: req.ifNoneMatch,
+          allowedRoots: allowedRoots,
+          uploadStream: uploadStream,
+          reportError: reportError,
+        );
+        return;
+    }
+  }
+
+  static Future<void> _handleEntryAssetPull({
+    required String targetNodeId,
+    required String streamId,
+    required String sessionId,
+    required String entryId,
+    required String assetId,
+    required String? traceEntryId,
+    required int? maxWidth,
+    required String? ifNoneMatch,
+    required EntryAssetRawEntryResolver? resolveEntry,
+    required NodeFileStreamUploader uploadStream,
+    required void Function(
+      String code,
+      String message, {
+      int? statusCode,
+      String? etag,
+    })
+    reportError,
+  }) async {
+    if (resolveEntry == null) {
+      reportError(
+        CatalogErrorCode.assetNotFound.wireName,
+        'Entry asset resolver is unavailable on this host.',
+        statusCode: HttpStatus.notFound,
+      );
+      return;
+    }
+    try {
+      final rawEntry = await resolveEntry(
+        sessionId: sessionId,
+        entryId: entryId,
+        traceEntryId: traceEntryId,
+      );
+      if (rawEntry == null) {
+        reportError(
+          CatalogErrorCode.entryNotFound.wireName,
+          'Transcript entry not found for asset stream.',
+          statusCode: HttpStatus.notFound,
+        );
+        return;
+      }
+
+      final asset = resolveEntryAssetFromRawEntry(rawEntry, assetId);
+      if (asset.byteSize > maxStreamFileBytes) {
+        reportError(
+          'file_too_large',
+          'Entry asset exceeds raw stream limit (${(asset.byteSize / (1024 * 1024)).toStringAsFixed(1)} MB).',
+          statusCode: HttpStatus.requestEntityTooLarge,
+        );
+        return;
+      }
+
+      final etag =
+          '"sha256:${asset.sha256}${maxWidth != null ? '-w$maxWidth' : ''}"';
+      if (ifNoneMatch != null &&
+          ifNoneMatch.isNotEmpty &&
+          etagMatchesIfNoneMatch(ifNoneMatch, etag)) {
+        reportError(
+          'not_modified',
+          'Not Modified',
+          statusCode: HttpStatus.notModified,
+          etag: etag,
+        );
+        return;
+      }
+
+      if (maxWidth != null &&
+          _resizableStaticImageMimes.contains(asset.mimeType) &&
+          asset.byteSize > 0) {
+        final builder = BytesBuilder(copy: false);
+        for (final chunk in decodeBase64Chunks(asset.base64Data)) {
+          builder.add(chunk);
+        }
+        final decodedBytes = builder.takeBytes();
+        final resized = await _tryDownscaleStaticImageBytes(
+          originalBytes: decodedBytes,
+          maxWidth: maxWidth,
+        );
+        if (resized != null) {
+          await uploadStream(
+            nodeId: targetNodeId,
+            streamId: streamId,
+            body: Stream<List<int>>.value(resized),
+            contentType: 'image/png',
+            contentLength: resized.length,
+            etag: etag,
+          );
+          return;
+        }
+        await uploadStream(
+          nodeId: targetNodeId,
+          streamId: streamId,
+          body: Stream<List<int>>.value(decodedBytes),
+          contentType: asset.mimeType,
+          contentLength: decodedBytes.length,
+          etag: etag,
+        );
+        return;
+      }
+
+      await uploadStream(
+        nodeId: targetNodeId,
+        streamId: streamId,
+        body: Stream<List<int>>.fromIterable(
+          decodeBase64Chunks(asset.base64Data),
+        ),
+        contentType: asset.mimeType,
+        contentLength: asset.byteSize,
+        etag: etag,
+      );
+    } on CatalogProtocolException catch (err) {
+      final status = switch (err.code) {
+        CatalogErrorCode.sessionNotFound ||
+        CatalogErrorCode.entryNotFound ||
+        CatalogErrorCode.assetNotFound => HttpStatus.notFound,
+        CatalogErrorCode.invalidPayload => HttpStatus.badRequest,
+        _ => HttpStatus.badGateway,
+      };
+      reportError(err.code.wireName, err.message, statusCode: status);
+    } catch (err) {
+      reportError(
+        'read_failed',
+        err.toString(),
+        statusCode: HttpStatus.badGateway,
+      );
+    }
+  }
+
+  static Future<void> _handlePathPull({
+    required String targetNodeId,
+    required String streamId,
+    required String rawPath,
+    required String? workspacePath,
+    required int? maxWidth,
+    required String? ifNoneMatch,
+    required Iterable<String> allowedRoots,
+    required NodeFileStreamUploader uploadStream,
+    required void Function(
+      String code,
+      String message, {
+      int? statusCode,
+      String? etag,
+    })
+    reportError,
+  }) async {
     if (isUncOrDevicePath(rawPath) ||
         isWindowsDriveRelativePath(rawPath) ||
         (workspacePath != null &&
@@ -549,12 +747,26 @@ final class RelayFileStreamUploader {
     required int originalSize,
     required int maxWidth,
   }) async {
+    try {
+      final originalBytes = await file.readAsBytes();
+      return await _tryDownscaleStaticImageBytes(
+        originalBytes: originalBytes,
+        maxWidth: maxWidth,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<Uint8List?> _tryDownscaleStaticImageBytes({
+    required Uint8List originalBytes,
+    required int maxWidth,
+  }) async {
     ui.ImmutableBuffer? buffer;
     ui.ImageDescriptor? descriptor;
     ui.Codec? codec;
     ui.Image? image;
     try {
-      final originalBytes = await file.readAsBytes();
       buffer = await ui.ImmutableBuffer.fromUint8List(originalBytes);
       descriptor = await ui.ImageDescriptor.encoded(buffer);
       if (descriptor.width <= maxWidth) {
@@ -571,7 +783,7 @@ final class RelayFileStreamUploader {
       if (byteData == null || byteData.lengthInBytes <= 0) {
         return null;
       }
-      if (byteData.lengthInBytes >= originalSize) {
+      if (byteData.lengthInBytes >= originalBytes.length) {
         return null;
       }
       return byteData.buffer.asUint8List(

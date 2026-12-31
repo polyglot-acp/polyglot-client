@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../services/command_registry.dart';
+import '../../../session/remote_catalog_state.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/glow_layer.dart';
@@ -10,6 +11,7 @@ import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 import '../review/diff_view.dart';
+import '../transcript/widgets/remote_catalog_detail_widgets.dart';
 
 /// Border-diet floating permission approval sheet rendered directly above the
 /// composer whenever the agent awaits user confirmation (`session/request_permission`).
@@ -26,6 +28,8 @@ final class ApprovalBar extends StatelessWidget {
     required this.onSelectOption,
     required this.onCancel,
     this.onViewFullDiff,
+    this.remoteApprovalDetail,
+    this.onLoadMoreDetail,
   });
 
   final PendingPermission pending;
@@ -33,6 +37,8 @@ final class ApprovalBar extends StatelessWidget {
   final ValueChanged<String> onSelectOption;
   final VoidCallback onCancel;
   final ValueChanged<String>? onViewFullDiff;
+  final RemoteApprovalDetailState? remoteApprovalDetail;
+  final VoidCallback? onLoadMoreDetail;
 
   @override
   Widget build(BuildContext context) {
@@ -321,6 +327,16 @@ final class ApprovalBar extends StatelessWidget {
                         ),
                       ],
                     ),
+                  ),
+                ],
+                if (remoteApprovalDetail != null &&
+                    (remoteApprovalDetail!.isPartialContent ||
+                        remoteApprovalDetail!.isLoadingMore ||
+                        remoteApprovalDetail!.loadMoreError != null)) ...[
+                  const SizedBox(height: 9),
+                  RemoteApprovalPaginationFooter(
+                    detail: remoteApprovalDetail!,
+                    onLoadMore: onLoadMoreDetail,
                   ),
                 ],
                 const SizedBox(height: 11),

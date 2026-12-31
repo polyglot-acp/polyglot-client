@@ -83,8 +83,11 @@ void main() {
         payload: <String, Object?>{
           'nodeId': 'node-desktop-1',
           'streamId': 'fs_1',
-          'path': path,
-          'workspacePath': ?workspacePath,
+          'source': <String, Object?>{
+            'kind': 'path',
+            'path': path,
+            'workspacePath': ?workspacePath,
+          },
           'maxWidth': ?maxWidth,
         },
       ),
@@ -431,5 +434,35 @@ void main() {
     expect(res.uploads, hasLength(1));
     expect(res.uploads.single.contentType, 'image/webp');
     expect(res.uploads.single.bytes, _kAnimatedWebp8x8Bytes);
+  });
+
+  test('rejects legacy flat path/workspacePath pull payload with 400 invalid_payload', () async {
+    final errors = <HubEnvelope>[];
+    await RelayFileStreamUploader.handlePull(
+      envelope: HubEnvelope(
+        type: HubMessageType.nodeFileStreamPull,
+        nodeId: 'node-desktop-1',
+        payload: <String, Object?>{
+          'nodeId': 'node-desktop-1',
+          'streamId': 'fs_legacy',
+          'path': 'assets/hero.png',
+          'workspacePath': workspaceDir.path,
+        },
+      ),
+      localNodeId: 'node-desktop-1',
+      allowedRoots: <String>[workspaceDir.path],
+      uploadStream: ({
+        required nodeId,
+        required streamId,
+        required body,
+        required contentType,
+        contentLength,
+        etag,
+      }) async {},
+      sendEnvelope: errors.add,
+    );
+    expect(errors, hasLength(1));
+    expect(errors.single.payload['statusCode'], HttpStatus.badRequest);
+    expect(errors.single.payload['code'], 'invalid_payload');
   });
 }

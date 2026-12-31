@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 
 import 'polyglot_tool_models.dart';
 
@@ -79,9 +80,15 @@ abstract final class PolyglotToolPresenter {
   /// Classifies a tool invocation into a [PolyglotToolPresentation] when it
   /// belongs to one of Polyglot's built-in MCP tool families, or returns
   /// `null` for generic / 3rd-party / shell / file tools.
+  ///
+  /// When [portal] or [toolName] is supplied by an ADR 0007 catalog entry,
+  /// session portals and built-in controls render directly from typed catalog
+  /// metadata without requiring `rawInput` / `rawOutput` detail fetches.
   static PolyglotToolPresentation? present({
     required String title,
     String? kind,
+    String? toolName,
+    SessionPortalMeta? portal,
     Object? rawInput,
     Object? rawOutput,
     String? outputText,
@@ -92,6 +99,16 @@ abstract final class PolyglotToolPresenter {
     String? Function(String sessionId)? sessionTitleResolver,
     String? Function(String nodeId)? nodeNameResolver,
   }) {
+    if (portal != null) {
+      return _presentCatalogSessionPortal(
+        portal,
+        toolName: toolName,
+        isFailed: isFailed,
+        sessionTitleResolver: sessionTitleResolver,
+        nodeNameResolver: nodeNameResolver,
+      );
+    }
+
     final kindLower = kind?.trim().toLowerCase();
     if ((kindLower != null && _excludedKinds.contains(kindLower)) ||
         hasLocations ||
@@ -102,12 +119,14 @@ abstract final class PolyglotToolPresenter {
 
     final rootInput = _decodeJsonMap(rawInput);
     if (rootInput != null &&
+        (toolName == null || toolName.trim().isEmpty) &&
         _firstStringInMap(rootInput, const ['toolName', 'tool_name']) == null &&
         _firstStringInMap(rootInput, _shellCommandKeys) != null) {
       return null;
     }
 
     final canonical =
+        (toolName != null ? _extractCanonicalToolName(toolName) : null) ??
         _extractCanonicalToolName(title) ??
         _extractCanonicalFromRootInput(rootInput, title: title);
     if (canonical == null) return null;
@@ -268,6 +287,180 @@ abstract final class PolyglotToolPresenter {
   static String? _cleanResolved(String? raw) {
     final trimmed = raw?.trim();
     return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+  }
+
+  static PolyglotToolPresentation _presentCatalogSessionPortal(
+    SessionPortalMeta meta, {
+    String? toolName,
+    required bool isFailed,
+    String? Function(String sessionId)? sessionTitleResolver,
+    String? Function(String nodeId)? nodeNameResolver,
+  }) {
+    final canonical = switch (meta.action) {
+      SessionPortalAction.createSession => 'polyglot_create_session',
+      SessionPortalAction.sendToSession => 'polyglot_send_to_session',
+      SessionPortalAction.readSession => 'polyglot_read_session',
+      SessionPortalAction.readSessionDiffs => 'polyglot_read_session_diffs',
+      SessionPortalAction.branchFanout => 'polyglot_branch_fanout',
+      SessionPortalAction.branchPeek => 'polyglot_branch_peek',
+      SessionPortalAction.branchReturn => 'polyglot_branch_return',
+    };
+    final effectiveCanonical =
+        (toolName != null ? _extractCanonicalToolName(toolName) : null) ??
+        canonical;
+    final sid = _cleanResolved(meta.targetSessionId);
+    final nodeId = _cleanResolved(meta.targetNodeId);
+    final friendlyNodeName =
+        _cleanResolved(meta.targetNodeName) ??
+        (nodeId != null ? _cleanResolved(nodeNameResolver?.call(nodeId)) : null);
+    final nodeLabel =
+        friendlyNodeName ??
+        (nodeId != null ? formatPolyglotShortId(nodeId) : null);
+    final displayTitle =
+        _cleanResolved(meta.targetTitle) ??
+        (sid != null ? _cleanResolved(sessionTitleResolver?.call(sid)) : null);
+    final branchId =
+        _cleanResolved(meta.branchId) ??
+        (meta.branches.isNotEmpty
+            ? _cleanResolved(meta.branches.first.branchId)
+            : null);
+
+    final isDenied = meta.outcome == SessionPortalOutcome.denied;
+    final hasError =
+        isFailed || isDenied || meta.outcome == SessionPortalOutcome.failed;
+
+    final (
+      String badgeLabel,
+      String title,
+      String errorTitle,
+      IconData icon,
+    ) = switch (meta.action) {
+      SessionPortalAction.createSession => (
+        'SESSION',
+        'Created session',
+        'Create session',
+        Icons.add_comment_outlined,
+      ),
+      SessionPortalAction.sendToSession => (
+        'SESSION',
+        'Sent to session',
+        'Send to session',
+        Icons.send_rounded,
+      ),
+      SessionPortalAction.readSession => (
+        'SESSION',
+        'Read session',
+        'Read session',
+        Icons.forum_outlined,
+      ),
+      SessionPortalAction.readSessionDiffs => (
+        'SESSION',
+        'Read session diffs',
+        'Read session diffs',
+        Icons.difference_outlined,
+      ),
+      SessionPortalAction.branchFanout => (
+        'BRANCH',
+        'Branch fan-out',
+        'Branch fan-out',
+        Icons.call_split_rounded,
+      ),
+      SessionPortalAction.branchPeek => (
+        'BRANCH',
+        'Peeked branch',
+        'Peek branch',
+        Icons.visibility_outlined,
+      ),
+      SessionPortalAction.branchReturn => (
+        'BRANCH',
+        'Returned branch',
+        'Return branch',
+        Icons.merge_type_rounded,
+      ),
+    };
+
+    final branchTitles = <String>[
+      for (final b in meta.branches)
+        if (_cleanResolved(b.title) != null) _cleanResolved(b.title)!,
+    ];
+    final shortBranch = branchId != null ? formatPolyglotShortId(branchId) : null;
+    final primary = switch (meta.action) {
+      SessionPortalAction.branchFanout =>
+        branchTitles.isNotEmpty
+            ? branchTitles.join(', ')
+            : (meta.branches.isNotEmpty
+                  ? _plural(meta.branches.length, 'branch', 'branches')
+                  : (displayTitle ??
+                        (sid != null ? formatPolyglotShortId(sid) : null))),
+      SessionPortalAction.branchPeek =>
+        shortBranch ??
+            displayTitle ??
+            (sid != null ? formatPolyglotShortId(sid) : null),
+      _ =>
+        displayTitle ?? (sid != null ? formatPolyglotShortId(sid) : null),
+    };
+
+    if (hasError) {
+      return PolyglotToolPresentation(
+        canonicalToolName: effectiveCanonical,
+        category: PolyglotToolCategory.sessionPortal,
+        badgeLabel: badgeLabel,
+        title: isDenied ? '$errorTitle · Denied' : '$errorTitle · Failed',
+        summary: primary,
+        accent: PolyglotToolAccent.primary,
+        icon: icon,
+        isError: true,
+        metadataChips: List<String>.unmodifiable(<String>[
+          if (isDenied) 'denied',
+          if (nodeLabel != null) '@$nodeLabel',
+        ]),
+      );
+    }
+
+    final extraChips = <String>[
+      if (meta.outcome == SessionPortalOutcome.dispatched) 'dispatched',
+      if (meta.outcome == SessionPortalOutcome.queued) 'queued',
+      if (meta.diffCount != null) _plural(meta.diffCount!, 'diff'),
+      if (meta.action == SessionPortalAction.branchFanout) ...branchTitles,
+      if ((meta.action == SessionPortalAction.readSession ||
+              meta.action == SessionPortalAction.branchPeek) &&
+          shortBranch != null)
+        shortBranch,
+    ];
+
+    final cleanPrimary = primary?.trim();
+    final cleanNode = nodeLabel?.trim();
+    final summary = cleanPrimary != null && cleanPrimary.isNotEmpty
+        ? (cleanNode != null && cleanNode.isNotEmpty
+              ? '$cleanPrimary · @$cleanNode'
+              : cleanPrimary)
+        : (cleanNode != null && cleanNode.isNotEmpty ? '@$cleanNode' : null);
+    final targetTitle = meta.action == SessionPortalAction.branchFanout
+        ? (branchTitles.isNotEmpty ? branchTitles.join(', ') : displayTitle)
+        : (meta.action == SessionPortalAction.branchPeek
+              ? (shortBranch ?? displayTitle)
+              : displayTitle);
+    final target = PolyglotSessionPortalTarget(
+      sessionId: sid,
+      nodeId: nodeId,
+      nodeLabel: friendlyNodeName,
+      branchId: branchId,
+      displayTitle: targetTitle,
+    );
+    return PolyglotToolPresentation(
+      canonicalToolName: effectiveCanonical,
+      category: PolyglotToolCategory.sessionPortal,
+      badgeLabel: badgeLabel,
+      title: title,
+      summary: summary,
+      portalTarget: target.isNavigable ? target : null,
+      accent: PolyglotToolAccent.primary,
+      icon: icon,
+      metadataChips: List<String>.unmodifiable(<String>[
+        ...extraChips,
+        if (cleanNode != null && cleanNode.isNotEmpty) '@$cleanNode',
+      ]),
+    );
   }
 
   static PolyglotToolPresentation _presentSessionPortal(

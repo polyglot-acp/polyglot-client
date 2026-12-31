@@ -103,12 +103,14 @@ void main() {
   });
 
   group('HubDeltaOpKind', () {
-    test('covers all 21 canonical acpd/hub-protocol-v1 ops with unique wireNames', () {
+    test('covers all 23 canonical acpd/hub-protocol-v1 ops with unique wireNames', () {
       const expectedWireNames = <String>{
         'entry_append',
         'text_append',
         'entry_finalize',
         'tool_call_patch',
+        'thought_patch',
+        'local_shell_patch',
         'plan_replace',
         'goal_update',
         'usage_update',

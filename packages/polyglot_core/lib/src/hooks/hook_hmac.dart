@@ -158,3 +158,116 @@ abstract final class HookCrypto {
     return buf.toString();
   }
 }
+
+/// Incremental constant-memory SHA-256 hasher (64-byte block buffer) for
+/// streaming base64 assets and multi-part detail fingerprinting.
+final class StreamingSha256 {
+  int _h0 = 0x6a09e667;
+  int _h1 = 0xbb67ae85;
+  int _h2 = 0x3c6ef372;
+  int _h3 = 0xa54ff53a;
+  int _h4 = 0x510e527f;
+  int _h5 = 0x9b05688c;
+  int _h6 = 0x1f83d9ab;
+  int _h7 = 0x5be0cd19;
+
+  final Uint8List _buf = Uint8List(64);
+  int _bufLen = 0;
+  int _totalBytes = 0;
+  final Uint32List _w = Uint32List(64);
+
+  void update(List<int> data, [int start = 0, int? end]) {
+    final stop = end ?? data.length;
+    var i = start;
+    _totalBytes += stop - start;
+    while (i < stop) {
+      final take = (64 - _bufLen) < (stop - i) ? (64 - _bufLen) : (stop - i);
+      _buf.setRange(_bufLen, _bufLen + take, data, i);
+      _bufLen += take;
+      i += take;
+      if (_bufLen == 64) {
+        _compress(_buf);
+        _bufLen = 0;
+      }
+    }
+  }
+
+  void updateUtf8(String text) {
+    if (text.isNotEmpty) {
+      update(utf8.encode(text));
+    }
+  }
+
+  String finalizeHex() {
+    final bitLen = _totalBytes * 8;
+    _buf[_bufLen++] = 0x80;
+    if (_bufLen > 56) {
+      _buf.fillRange(_bufLen, 64, 0);
+      _compress(_buf);
+      _bufLen = 0;
+    }
+    _buf.fillRange(_bufLen, 56, 0);
+    final view = ByteData.sublistView(_buf);
+    view.setUint32(56, (bitLen ~/ 0x100000000) & 0xffffffff, Endian.big);
+    view.setUint32(60, bitLen & 0xffffffff, Endian.big);
+    _compress(_buf);
+
+    final out = Uint8List(32);
+    final outView = ByteData.sublistView(out);
+    outView.setUint32(0, _h0, Endian.big);
+    outView.setUint32(4, _h1, Endian.big);
+    outView.setUint32(8, _h2, Endian.big);
+    outView.setUint32(12, _h3, Endian.big);
+    outView.setUint32(16, _h4, Endian.big);
+    outView.setUint32(20, _h5, Endian.big);
+    outView.setUint32(24, _h6, Endian.big);
+    outView.setUint32(28, _h7, Endian.big);
+    return HookCrypto._toHex(out);
+  }
+
+  void _compress(Uint8List block) {
+    final view = ByteData.sublistView(block);
+    for (var i = 0; i < 16; i++) {
+      _w[i] = view.getUint32(i * 4, Endian.big);
+    }
+    for (var i = 16; i < 64; i++) {
+      final w15 = _w[i - 15];
+      final s0 = HookCrypto._rotr(w15, 7) ^ HookCrypto._rotr(w15, 18) ^ (w15 >>> 3);
+      final w2 = _w[i - 2];
+      final s1 = HookCrypto._rotr(w2, 17) ^ HookCrypto._rotr(w2, 19) ^ (w2 >>> 10);
+      _w[i] = (_w[i - 16] + s0 + _w[i - 7] + s1) & 0xffffffff;
+    }
+    var a = _h0;
+    var b = _h1;
+    var c = _h2;
+    var d = _h3;
+    var e = _h4;
+    var f = _h5;
+    var g = _h6;
+    var h = _h7;
+    for (var i = 0; i < 64; i++) {
+      final s1 = HookCrypto._rotr(e, 6) ^ HookCrypto._rotr(e, 11) ^ HookCrypto._rotr(e, 25);
+      final ch = (e & f) ^ ((~e & 0xffffffff) & g);
+      final temp1 = (h + s1 + ch + HookCrypto._k[i] + _w[i]) & 0xffffffff;
+      final s0 = HookCrypto._rotr(a, 2) ^ HookCrypto._rotr(a, 13) ^ HookCrypto._rotr(a, 22);
+      final maj = (a & b) ^ (a & c) ^ (b & c);
+      final temp2 = (s0 + maj) & 0xffffffff;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) & 0xffffffff;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) & 0xffffffff;
+    }
+    _h0 = (_h0 + a) & 0xffffffff;
+    _h1 = (_h1 + b) & 0xffffffff;
+    _h2 = (_h2 + c) & 0xffffffff;
+    _h3 = (_h3 + d) & 0xffffffff;
+    _h4 = (_h4 + e) & 0xffffffff;
+    _h5 = (_h5 + f) & 0xffffffff;
+    _h6 = (_h6 + g) & 0xffffffff;
+    _h7 = (_h7 + h) & 0xffffffff;
+  }
+}

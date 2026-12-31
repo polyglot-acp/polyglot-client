@@ -16,6 +16,7 @@ import '../../../design/polyglot_theme.dart';
 import '../../../design/primitives.dart';
 import '../../preview/image_lightbox_dialog.dart';
 import '../markdown_view.dart';
+import 'remote_catalog_detail_widgets.dart';
 import 'transcript_entry_primitives.dart';
 
 final class UserPromptCard extends StatefulWidget {
@@ -34,6 +35,7 @@ final class UserPromptCard extends StatefulWidget {
     this.existingSessionIds,
     this.onForkFromPrompt,
     this.onResetMainlineHere,
+    this.isTextIncomplete = false,
   });
 
   final UserPromptEntry entry;
@@ -50,6 +52,7 @@ final class UserPromptCard extends StatefulWidget {
   final Set<String>? existingSessionIds;
   final VoidCallback? onForkFromPrompt;
   final VoidCallback? onResetMainlineHere;
+  final bool isTextIncomplete;
 
   @override
   State<UserPromptCard> createState() => _UserPromptCardState();
@@ -980,6 +983,10 @@ final class _UserPromptCardState extends State<UserPromptCard> {
                         onOpenImage: _handleOpenMarkdownImage,
                         remoteFileLoader: widget.remoteFileLoader,
                       ),
+                    if (widget.isTextIncomplete) ...[
+                      const SizedBox(height: 6),
+                      RemoteCatalogIncompleteBanner(entryKey: entry.id),
+                    ],
                   ],
                 ),
               ),

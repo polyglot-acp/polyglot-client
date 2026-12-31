@@ -77,6 +77,15 @@ final class TranscriptBottomDock extends StatelessWidget {
                           const PermissionCancelled(),
                         ),
                         onViewFullDiff: view.onOpenDiffInReview,
+                        remoteApprovalDetail: state.remoteCatalog
+                            ?.approvalDetail(pending.approvalId),
+                        onLoadMoreDetail: pending.approvalId != null
+                            ? () => unawaited(
+                                view.controller.loadMoreRemoteApprovalDetail(
+                                  pending.approvalId!,
+                                ),
+                              )
+                            : null,
                       )
                     : (state.pendingQuestion != null
                           ? QuestionPromptCard(

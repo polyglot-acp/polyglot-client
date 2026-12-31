@@ -10,7 +10,6 @@ import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/relay/relay_mirror_store.dart';
-import 'package:polyglot/services/relay/relay_models.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
@@ -211,7 +210,7 @@ void main() {
         addTearDown(registry.dispose);
 
         var fetchCount = 0;
-        final requestedBeforeSeqs = <int?>[];
+        final requestedCursors = <CatalogPageCursor?>[];
 
         final store = RelayMirrorStore(
           agentRegistry: registry,
@@ -258,43 +257,58 @@ void main() {
           onFetchEntriesPage: ({
             required nodeId,
             required sessionId,
-            beforeSeq,
-            limit = 60,
+            beforeCursor,
+            maxEntries = 60,
           }) async {
             fetchCount += 1;
-            requestedBeforeSeqs.add(beforeSeq);
+            requestedCursors.add(beforeCursor);
             if (fetchCount == 1) {
               throw StateError('transient relay timeout');
             }
-            final raw = <Map<String, Object?>>[
-              {
-                'id': 'r-1',
-                'type': 'user_prompt',
-                'text': 'Earlier prompt 1',
-                'timestamp': '2026-12-16T09:00:00Z',
-              },
-              {
-                'id': 'r-2',
-                'type': 'assistant_message',
-                'text': 'Earlier reply 2',
-                'timestamp': '2026-12-16T09:00:05Z',
-                'isStreaming': false,
-              },
-              // Overlapping entry already present in snapshot — must be deduplicated.
-              {
-                'id': 'r-3',
-                'type': 'user_prompt',
-                'text': 'Latest prompt 3',
-                'timestamp': '2026-12-16T09:01:00Z',
-              },
-            ];
-            return RemoteSessionEntriesPage(
-              entries: raw
-                  .map(HubRemoteTranscriptEntry.fromJson)
-                  .toList(growable: false),
-              rawEntries: raw,
+            return const SessionEntriesPageResult(
+              sessionId: 'sess-r-long',
+              entries: <CatalogEntry>[
+                UserPromptCatalogEntry(
+                  id: 'r-1',
+                  seq: 0,
+                  timestamp: '2026-12-16T09:00:00Z',
+                  text: 'Earlier prompt 1',
+                  textSlice: TextByteSlice(
+                    offsetBytes: 0,
+                    lengthBytes: 16,
+                    totalBytes: 16,
+                    isComplete: true,
+                  ),
+                ),
+                AssistantMessageCatalogEntry(
+                  id: 'r-2',
+                  seq: 1,
+                  timestamp: '2026-12-16T09:00:05Z',
+                  text: 'Earlier reply 2',
+                  textSlice: TextByteSlice(
+                    offsetBytes: 0,
+                    lengthBytes: 15,
+                    totalBytes: 15,
+                    isComplete: true,
+                  ),
+                  isStreaming: false,
+                ),
+                // Overlapping entry already present in snapshot — must be deduplicated.
+                UserPromptCatalogEntry(
+                  id: 'r-3',
+                  seq: 2,
+                  timestamp: '2026-12-16T09:01:00Z',
+                  text: 'Latest prompt 3',
+                  textSlice: TextByteSlice(
+                    offsetBytes: 0,
+                    lengthBytes: 15,
+                    totalBytes: 15,
+                    isComplete: true,
+                  ),
+                ),
+              ],
               hasMoreBefore: false,
-              oldestSeq: 0,
+              nextBeforeCursor: null,
               totalEntryCount: 4,
             );
           },
@@ -313,8 +327,13 @@ void main() {
               'sessionId': 'sess-r-long',
               'seq': 10,
               'hasMoreBefore': true,
-              'oldestSeq': 2,
+              'nextBeforeCursor': const <String, Object?>{
+                'entrySeq': 2,
+                'textEndByte': null,
+              },
               'totalEntryCount': 4,
+              'touchedFiles': const <Object?>[],
+              'pendingApprovalIds': const <Object?>[],
               'header': <String, Object?>{
                 'id': 'sess-r-long',
                 'nodeId': 'node-win-1',
@@ -326,14 +345,28 @@ void main() {
               'entries': <Map<String, Object?>>[
                 {
                   'id': 'r-3',
+                  'seq': 2,
                   'type': 'user_prompt',
                   'text': 'Latest prompt 3',
+                  'textSlice': {
+                    'offsetBytes': 0,
+                    'lengthBytes': 15,
+                    'totalBytes': 15,
+                    'isComplete': true,
+                  },
                   'timestamp': '2026-12-16T09:01:00Z',
                 },
                 {
                   'id': 'r-4',
+                  'seq': 3,
                   'type': 'assistant_message',
                   'text': 'Latest reply 4',
+                  'textSlice': {
+                    'offsetBytes': 0,
+                    'lengthBytes': 14,
+                    'totalBytes': 14,
+                    'isComplete': true,
+                  },
                   'timestamp': '2026-12-16T09:01:05Z',
                   'isStreaming': false,
                 },
@@ -344,7 +377,6 @@ void main() {
 
         expect(controller.state.entries.map((e) => e.id), ['r-3', 'r-4']);
         expect(controller.state.hasMoreBefore, isTrue);
-        expect(controller.state.oldestLoadedSeq, 2);
         expect(controller.state.totalEntryCount, 4);
 
         // First call fails transiently -> surfaces loadMoreError without losing state.
@@ -356,7 +388,7 @@ void main() {
 
         // Retry succeeds -> prepends deduplicated entries and clears error.
         await controller.loadOlderEntries();
-        expect(requestedBeforeSeqs, [2, 2]);
+        expect(requestedCursors.map((c) => c?.entrySeq), [2, 2]);
         expect(controller.state.loadMoreError, isNull);
         expect(controller.state.hasMoreBefore, isFalse);
         expect(controller.state.entries.map((e) => e.id), [

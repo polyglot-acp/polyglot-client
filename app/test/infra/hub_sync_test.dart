@@ -186,6 +186,10 @@ void main() {
           payload: <String, Object?>{
             'sessionId': 'sess-1',
             'seq': 1,
+            'totalEntryCount': 1,
+            'hasMoreBefore': false,
+            'nextBeforeCursor': null,
+            'pendingApprovalIds': const <String>[],
             'header': <String, Object?>{
               'id': 'sess-1',
               'nodeId': 'node-a',
@@ -196,8 +200,16 @@ void main() {
             'entries': <Map<String, Object?>>[
               <String, Object?>{
                 'id': 'e1',
+                'seq': 0,
+                'timestamp': '2026-12-30T00:00:00Z',
                 'type': 'assistant_message',
                 'text': 'Hello',
+                'textSlice': const <String, Object?>{
+                  'offsetBytes': 0,
+                  'lengthBytes': 5,
+                  'totalBytes': 5,
+                  'isComplete': true,
+                },
                 'isStreaming': true,
               },
             ],
@@ -218,6 +230,7 @@ void main() {
               <String, Object?>{
                 'op': 'text_append',
                 'entryId': 'e1',
+                'field': 'text',
                 'delta': ' world',
                 'isStreaming': true,
               },
@@ -241,6 +254,7 @@ void main() {
               <String, Object?>{
                 'op': 'text_append',
                 'entryId': 'e1',
+                'field': 'text',
                 'delta': ' world',
                 'isStreaming': true,
               },
@@ -263,6 +277,7 @@ void main() {
               <String, Object?>{
                 'op': 'text_append',
                 'entryId': 'e1',
+                'field': 'text',
                 'delta': '!',
                 'isStreaming': false,
               },
@@ -286,6 +301,7 @@ void main() {
               <String, Object?>{
                 'op': 'text_append',
                 'entryId': 'e1',
+                'field': 'text',
                 'delta': ' from Rust',
                 'isStreaming': true,
               },
@@ -305,6 +321,7 @@ void main() {
               <String, Object?>{
                 'op': 'text_append',
                 'entryId': 'e1',
+                'field': 'text',
                 'delta': '!',
                 'isStreaming': false,
               },

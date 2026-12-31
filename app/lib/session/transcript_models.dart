@@ -8,6 +8,7 @@ import '../agents/agent_adapter.dart';
 import '../agents/agent_error.dart';
 import '../agents/composer_attachment.dart';
 import 'agent_state_event.dart';
+import 'remote_catalog_state.dart';
 import 'user_question.dart';
 
 export 'package:polyglot_core/polyglot_core.dart' show ChildCompletionStatus;
@@ -1012,13 +1013,13 @@ final class PendingPermission {
     required this.request,
     required this.receivedAt,
     this.branchId,
+    this.approvalId,
   });
 
   final PermissionRequest request;
   final DateTime receivedAt;
-
-  /// Optional side-branch ID when this approval originated from a side branch.
   final String? branchId;
+  final String? approvalId;
 }
 
 /// Context window, compaction state, throughput, and cache-hit telemetry (`ADR 0004`, `ADR 0009`).
@@ -2100,6 +2101,7 @@ final class SessionSnapshot {
     this.steerPhase = SteerPhase.idle,
     this.steerBuffer = const [],
     this.backgroundTasks = const [],
+    this.remoteCatalog,
     this.createdAt,
     this.updatedAt,
   });
@@ -2220,6 +2222,7 @@ final class SessionSnapshot {
   final SteerPhase steerPhase;
   final List<QueuedPromptItem> steerBuffer;
   final List<BackgroundTaskItem> backgroundTasks;
+  final RemoteSessionCatalogOverlay? remoteCatalog;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -2720,6 +2723,8 @@ final class SessionSnapshot {
   /// `newText` across edits, with live deletion status from [deletedFilePaths]
   /// and `delete` tool calls.
   List<SessionDiffEntry> get consolidatedDiffs {
+    final remoteDiffs = remoteCatalog?.remoteConsolidatedDiffs;
+    if (remoteDiffs != null) return remoteDiffs;
     final cached = _consolidatedDiffsMemo[this];
     if (cached != null) return cached;
     final touchedByKey = <String, SessionFileChange>{
@@ -2888,6 +2893,10 @@ final class SessionSnapshot {
 
   /// Deduplicated files modified or targeted by edit/delete tool calls in this session.
   List<SessionFileChange> get touchedFiles {
+    final catFiles = remoteCatalog?.catalogTouchedFiles;
+    if (catFiles != null && catFiles.isNotEmpty) {
+      return remoteCatalog!.toSessionFileChanges(workspacePath);
+    }
     final cached = _touchedFilesMemo[this];
     if (cached != null) return cached;
     final byKey = <String, _MutableFileChange>{};
@@ -3042,6 +3051,7 @@ final class SessionSnapshot {
     SteerPhase? steerPhase,
     List<QueuedPromptItem>? steerBuffer,
     List<BackgroundTaskItem>? backgroundTasks,
+    RemoteSessionCatalogOverlay? remoteCatalog,
     DateTime? createdAt,
     DateTime? updatedAt,
     bool preserveDiffCaches = false,
@@ -3107,6 +3117,7 @@ final class SessionSnapshot {
       steerPhase: steerPhase ?? this.steerPhase,
       steerBuffer: steerBuffer ?? this.steerBuffer,
       backgroundTasks: backgroundTasks ?? this.backgroundTasks,
+      remoteCatalog: remoteCatalog ?? this.remoteCatalog,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );

@@ -9,6 +9,7 @@ import '../../../session/transcript_models.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import 'markdown_view.dart';
+import 'widgets/remote_catalog_detail_widgets.dart';
 
 /// Shared Aerospace collapsible reasoning row featuring [CelestialStarMark],
 /// Kapton-gold left rail, live duration ticker, Markdown body, and smooth
@@ -26,6 +27,7 @@ final class PolyglotThoughtRow extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImage,
     this.remoteFileLoader,
+    this.remoteCatalog,
   });
 
   final ThoughtEntry entry;
@@ -37,6 +39,7 @@ final class PolyglotThoughtRow extends StatefulWidget {
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
   final RemoteAssetPreviewLoader? remoteFileLoader;
+  final RemoteCatalogEntryBinding? remoteCatalog;
 
   @override
   State<PolyglotThoughtRow> createState() => _PolyglotThoughtRowState();
@@ -176,18 +179,31 @@ final class _PolyglotThoughtRowState extends State<PolyglotThoughtRow> {
                       ),
                     ),
                   ),
-                  child: PolyglotMarkdownView(
-                    data: widget.entry.text.trim(),
-                    isStreaming: !widget.entry.isCompleted,
-                    selectable: true,
-                    workspacePath: widget.workspacePath,
-                    onOpenFileLink: widget.onOpenFileLink,
-                    onOpenImage: widget.onOpenImage,
-                    remoteFileLoader: widget.remoteFileLoader,
-                    baseTextStyle: PolyglotTypography.body(
-                      colors.textMuted,
-                      size: bodyFontSize,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.remoteCatalog != null)
+                        RemoteCatalogDetailStatusBlock(
+                          binding: widget.remoteCatalog!,
+                          hasLoadedBody: widget.entry.text.trim().isNotEmpty,
+                        ),
+                      if (widget.entry.text.trim().isNotEmpty ||
+                          widget.remoteCatalog == null)
+                        PolyglotMarkdownView(
+                          data: widget.entry.text.trim(),
+                          isStreaming: !widget.entry.isCompleted,
+                          selectable: true,
+                          workspacePath: widget.workspacePath,
+                          onOpenFileLink: widget.onOpenFileLink,
+                          onOpenImage: widget.onOpenImage,
+                          remoteFileLoader: widget.remoteFileLoader,
+                          baseTextStyle: PolyglotTypography.body(
+                            colors.textMuted,
+                            size: bodyFontSize,
+                          ),
+                        ),
+                    ],
                   ),
                 )
               : const SizedBox(width: double.infinity),

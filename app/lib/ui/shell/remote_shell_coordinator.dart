@@ -613,6 +613,7 @@ final class RemoteShellCoordinator extends ChangeNotifier {
         (prev.nodeId != nodeId || prev.sessionId != sessionId)) {
       _relay?.unsubscribeRemoteSession(prev.nodeId, prev.sessionId);
     }
+    _relay?.setActiveRemoteSession(nodeId, sessionId);
     _relay?.subscribeRemoteSession(
       nodeId,
       sessionId,
@@ -631,6 +632,7 @@ final class RemoteShellCoordinator extends ChangeNotifier {
   void clearActiveSession() {
     final prev = _activeSession;
     if (prev == null) return;
+    _relay?.setActiveRemoteSession(null, null);
     _relay?.unsubscribeRemoteSession(prev.nodeId, prev.sessionId);
     _activeSession = null;
     _notifyIfAlive();

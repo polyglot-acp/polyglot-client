@@ -1758,6 +1758,9 @@ void main() {
 
         final nodeA = setup!.desktopB.relayService.remoteNodes.first;
         final remoteSess = nodeA.sessions.first;
+        final hostController = setup.desktopA.sessionManager.sessionById(
+          remoteSess.id,
+        )!;
         final remoteController = setup.desktopB.relayService
             .mirrorControllerFor(nodeA.nodeId, remoteSess.id);
         final composerController = TextEditingController();
@@ -1767,7 +1770,37 @@ void main() {
           composerFocusNode.dispose();
         });
 
-        // 1. Mixed-device prompts show both sender device names in TranscriptView.
+        // 1a. Host session retains mixed-device prompt attribution received
+        // over `prompt.send` (both local host and remote sender labels render).
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.light,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: TranscriptView(
+                controller: hostController,
+                composerController: composerController,
+                composerFocusNode: composerFocusNode,
+                recentWorkspaces: const [],
+                hostDeviceName: nodeA.name,
+                onOpenLog: () {},
+                onOpenDiffInReview: (_) {},
+                onRetryConnect: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Mac mini'), findsAtLeastNWidgets(1));
+        expect(find.text('MacBook Pro'), findsAtLeastNWidgets(1));
+
+        // 1b. Remote mirror renders both catalog user prompts cleanly
+        // (note: ADR 0007 UserPromptCatalogEntry schema omits senderDeviceName).
         await tester.pumpWidget(
           MaterialApp(
             locale: const Locale('zh'),
@@ -1792,8 +1825,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Mac mini'), findsAtLeastNWidgets(1));
-        expect(find.text('MacBook Pro'), findsAtLeastNWidgets(1));
+        expect(find.text('local check from mini'), findsAtLeastNWidgets(1));
+        expect(find.text('remote check from macbook'), findsAtLeastNWidgets(1));
 
         // 2. EmptyStateView switches into Deep Space Telemetry uplink mode.
         String? selectedNode = nodeA.nodeId;
@@ -2222,7 +2255,9 @@ void main() {
         expect(skillResult!.skills.any((s) => s.slug == 'ping-remote'), isTrue);
         expect(skillResult.sentToAgent, contains('canary-99'));
 
-        // Also verify remote mirror controller routes runLocalShellCommand -> session.shell RPC!
+        // Also verify remote mirror controller routes runLocalShellCommand ->
+        // session.shell RPC, keeps stdout off catalog frames until expanded,
+        // and fetches stdout on demand via session.entry.detail.get!
         final mirrorShellOk = await tester.runAsync(() async {
           final sessA = setup.desktopA.sessionManager.sessions.first;
           final mirrorCtrl = setup.desktopB.relayService.mirrorControllerFor(
@@ -2235,10 +2270,20 @@ void main() {
           );
           await _waitUntil(
             () => mirrorCtrl.state.entries.any(
+              (e) => e is LocalShellEntry && !e.isRunning && e.exitCode == 0,
+            ),
+          );
+          final shellEntry = mirrorCtrl.state.entries
+              .whereType<LocalShellEntry>()
+              .last;
+          // Catalog-only invariant: stdout stays empty before user expands.
+          expect(shellEntry.combinedOutput, isEmpty);
+          await mirrorCtrl.requestRemoteEntryDetail(shellEntry.id);
+          await _waitUntil(
+            () => mirrorCtrl.state.entries.any(
               (e) =>
                   e is LocalShellEntry &&
-                  !e.isRunning &&
-                  e.exitCode == 0 &&
+                  e.id == shellEntry.id &&
                   e.combinedOutput.contains('MIRROR_SHELL_BRIDGE_OK'),
             ),
           );

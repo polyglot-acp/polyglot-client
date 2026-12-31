@@ -686,12 +686,15 @@ void main() {
             type: HubMessageType.sessionEntriesPage,
             id: 'page-1',
             payload: const <String, Object?>{
+              'nodeId': 'node_desktop_host',
               'sessionId': 'sess-parent-relay',
-              'limit': 10,
+              'beforeCursor': null,
+              'maxEntries': 10,
             },
           ),
         );
         final pageEnv = outbound.lastWhere((e) => e.correlationId == 'page-1');
+        expect(pageEnv.type, HubMessageType.sessionEntriesPageResult);
         final pageEntries = (pageEnv.payload['entries']! as List<Object?>)
             .cast<Map<String, Object?>>();
         expect(pageEntries[0]['sourceNodeId'], 'node_desktop_host');

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -15,7 +14,6 @@ import '../../infra/host_memory_governance.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/polyglot_local_api_server.dart';
 import '../../infra/session_tool_node_identity.dart';
-import '../../session/hub_session_mapper.dart';
 import '../../session/session_controller.dart';
 import '../../session/slash_command_catalog.dart';
 import '../../session/transcript_models.dart';
@@ -26,7 +24,7 @@ import '../shell_assistant_service.dart';
 import '../skills_registry.dart';
 import '../workspace_service.dart';
 import 'relay_file_stream_uploader.dart';
-import 'tool_raw_input_bounds.dart';
+import 'relay_host_catalog_bridge.dart';
 
 part 'relay_host_serialization.dart';
 
@@ -62,6 +60,19 @@ final class RelayHostHandler implements HostMemoryParticipant {
                    acpdEngineBridge?.localEngineNodeId ??
                    kDesktopLocalEngineNodeId)
                .trim() {
+    _catalogBridge = RelayHostCatalogBridge(
+      getSessionManager: getSessionManager,
+      getLocalIdentity: () => localIdentity,
+      serializeSessionHeader: (c) => _serializeSession(
+        c,
+        activeSessionId: getSessionManager().activeSessionId,
+      ),
+      sendEnvelope: sendEnvelope,
+      getActiveApprovalPayloads: () =>
+          acpdEngineBridge?.activeApprovalPayloads ??
+          const <Map<String, Object?>>[],
+      isConnected: () => !_disposed && isConnected(),
+    );
     workspaceService.addListener(_onLocalInventorySourceChanged);
     agentRegistry.addListener(_onAgentsChanged);
     if (acpdEngineBridge != null && acpdEngineBridge!.isAvailable) {
@@ -71,17 +82,10 @@ final class RelayHostHandler implements HostMemoryParticipant {
 
   static const int hardMaxRemoteFileReadBytes = 8 * 1024 * 1024;
   static const int defaultInventorySessionLimit = 50;
-  static const int defaultSnapshotTailLimit = 80;
-  static const int maxSnapshotTailLimit = 200;
-  /// Target UTF-8 JSON byte budget for relayed `session.snapshot` and
-  /// `session.entries.page` payloads, kept well below the 12 MiB outbound frame
-  /// guard and 16 MiB Hub read limit.
-  static const int maxSnapshotPayloadBytes = 8 * 1024 * 1024;
-  /// Headroom reserved inside [maxSnapshotPayloadBytes] for outer `HubEnvelope`
-  /// metadata and serialization overhead.
-  static const int snapshotEnvelopeHeadroomBytes = 64 * 1024;
-  static const int maxSnapshotEntryFieldChars = 64 * 1024;
-  static const int maxSnapshotToolRawInputBytes = maxToolRawInputBytes;
+  static const int defaultSnapshotTailLimit = kDefaultCatalogPageMaxEntries;
+  static const int maxSnapshotTailLimit = kHardCatalogPageMaxEntries;
+  /// Envelope-inclusive wire page budget (`ADR 0007 §2.3`: `256 KiB`).
+  static const int maxWirePageBytes = kMaxWirePageBytes;
   static const int maxTrackedCorrelationIds = 512;
   static const int maxRelayedSessions = 256;
 
@@ -117,7 +121,10 @@ final class RelayHostHandler implements HostMemoryParticipant {
   final BoundedMap<String, String> _rustPendingApprovals = BoundedMap<String, String>(maxEntries: maxRelayedSessions);
   final BoundedSet<String> _forwardedCorrelationIds = BoundedSet<String>(maxEntries: maxTrackedCorrelationIds);
   final Set<String> _resyncInFlightSessions = <String>{};
+  late final RelayHostCatalogBridge _catalogBridge;
   StreamSubscription<Map<String, Object?>>? _rustEventSub;
+
+  RelayHostCatalogBridge get catalogBridge => _catalogBridge;
 
   bool get _hasEngine => acpdEngineBridge != null && acpdEngineBridge!.isAvailable;
   int get trackedCorrelationIdCount => _forwardedCorrelationIds.length;
@@ -251,26 +258,51 @@ final class RelayHostHandler implements HostMemoryParticipant {
     }
 
     if (!shouldForward) return;
+    if (typeStr == HubMessageType.sessionSnapshot) {
+      _catalogBridge.emitSnapshotFromRaw(
+        rawSnapshot: payload,
+        envelopeId: rawEnv['id'] as String?,
+        timestamp: rawEnv['timestamp'] as String?,
+        correlationId: corrId,
+      );
+      return;
+    }
+    if (typeStr == HubMessageType.sessionDelta) {
+      _catalogBridge.emitDeltaFromRaw(
+        rawDelta: payload,
+        envelopeId: rawEnv['id'] as String?,
+        timestamp: rawEnv['timestamp'] as String?,
+      );
+      return;
+    }
+    if (typeStr == HubMessageType.approvalRequested) {
+      _catalogBridge.emitApprovalRequestedFromRaw(
+        rawApproval: payload,
+        envelopeId: rawEnv['id'] as String?,
+        timestamp: rawEnv['timestamp'] as String?,
+        correlationId: corrId,
+      );
+      return;
+    }
+    if (typeStr == HubMessageType.sessionBranchPeekResult) {
+      _catalogBridge.emitBranchPeekResultFromRaw(
+        rawPayload: payload,
+        envelopeId: rawEnv['id'] as String?,
+        timestamp: rawEnv['timestamp'] as String?,
+        correlationId: corrId,
+      );
+      return;
+    }
+
     final identity = localIdentity;
     final localNodeId = identity.pairedDeviceId;
     final rewrittenPayload = Map<String, Object?>.of(payload);
-    if (typeStr == HubMessageType.sessionSnapshot) {
-      _applySnapshotWireBudget(
-        rewrittenPayload,
-        tailLimit:
-            _requestedTailLimits[sessionId] ?? defaultSnapshotTailLimit,
-        localIdentity: identity,
-      );
-    } else if (typeStr == HubMessageType.sessionDelta) {
-      _rewriteOutboundDeltaEntries(rewrittenPayload, identity);
-    }
     if (localNodeId.isNotEmpty) {
       // Only stamp `nodeId` inside payloads that already carry it or explicitly
       // declare `nodeId` in `hub-protocol-v1.schema.json`. Correlated `*.result`,
       // `ack`, and `error` payloads use `additionalProperties: false` and carry
       // the authoritative `nodeId` on the outer `HubEnvelope`.
       if (rewrittenPayload.containsKey('nodeId') ||
-          typeStr == HubMessageType.approvalRequested ||
           typeStr == HubMessageType.approvalResolved) {
         rewrittenPayload['nodeId'] = localNodeId;
       }
@@ -292,10 +324,8 @@ final class RelayHostHandler implements HostMemoryParticipant {
     );
   }
 
-  /// Emits a fresh, UTF-8 byte-budgeted uncorrelated `session.snapshot` for
-  /// [sessionId] when an outbound `session.delta` frame was blocked by the
-  /// transport frame-size guard so subscribers resync instead of silently
-  /// losing updates.
+  /// Emits a fresh, `<= 256 KiB` catalog `session.snapshot` for [sessionId]
+  /// when an outbound frame triggers resync recovery.
   void triggerSessionResync(String sessionId) {
     final trimmed = sessionId.trim();
     if (trimmed.isEmpty || _disposed || !isConnected()) return;
@@ -303,21 +333,12 @@ final class RelayHostHandler implements HostMemoryParticipant {
     try {
       final controller = getSessionManager().sessionById(trimmed);
       if (controller == null) return;
-      final tailLimit = _requestedTailLimits[trimmed] ?? defaultSnapshotTailLimit;
-      final payload = _buildBudgetedLocalSnapshotPayload(
-        controller,
-        tailLimit: tailLimit,
-      );
-      final localNodeId = getLocalNodeId();
       onLog?.call(
-        'Triggering budgeted session.snapshot resync for $trimmed after blocked delta.',
+        'Triggering catalog session.snapshot resync for $trimmed.',
       );
-      sendEnvelope(
-        HubEnvelope(
-          type: HubMessageType.sessionSnapshot,
-          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
-          payload: payload,
-        ),
+      _catalogBridge.emitLocalSnapshot(
+        controller: controller,
+        maxEntries: _requestedTailLimits[trimmed] ?? defaultSnapshotTailLimit,
       );
     } finally {
       _resyncInFlightSessions.remove(trimmed);
@@ -408,24 +429,14 @@ final class RelayHostHandler implements HostMemoryParticipant {
 
     // Re-announce any still-pending local approvals so the Hub immediately
     // restores arbitration entries and `pendingApprovalCount` after a reconnect
-    // or Hub restart.
+    // or Hub restart (strictly projected through the ADR 0007 catalog bridge).
     if (_hasEngine) {
       for (final rawAppr in acpdEngineBridge!.activeApprovalPayloads) {
         final aid = (rawAppr['approvalId'] as String?)?.trim() ?? '';
         final sid = (rawAppr['sessionId'] as String?)?.trim() ?? '';
         if (aid.isEmpty || sid.isEmpty) continue;
         _rustPendingApprovals[aid] = sid;
-        final rewritten = Map<String, Object?>.of(rawAppr);
-        if (localNodeId.isNotEmpty) {
-          rewritten['nodeId'] = localNodeId;
-        }
-        sendEnvelope(
-          HubEnvelope(
-            type: HubMessageType.approvalRequested,
-            nodeId: localNodeId.isNotEmpty ? localNodeId : null,
-            payload: rewritten,
-          ),
-        );
+        _catalogBridge.emitApprovalRequestedFromRaw(rawApproval: rawAppr);
       }
     }
   }
@@ -1056,6 +1067,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
       allowedRoots: _collectAllowedFileStreamRoots(),
       uploadStream: uploader,
       sendEnvelope: sendEnvelope,
+      resolveEntry: _catalogBridge.resolveRawEntryForAsset,
     );
   }
 
@@ -1296,96 +1308,15 @@ final class RelayHostHandler implements HostMemoryParticipant {
   }
 
   Future<void> handleSessionEntriesPage(HubEnvelope env) async {
-    final corr = env.correlationId ?? env.id;
-    try {
-      final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-      if (sessionId.isEmpty) {
-        _sendError(
-          corr,
-          'invalid_payload',
-          'session.entries.page requires sessionId.',
-        );
-        return;
-      }
-      final controller = getSessionManager().sessionById(sessionId);
-      if (controller == null) {
-        _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
-        return;
-      }
+    _catalogBridge.handleSessionEntriesPage(env);
+  }
 
-      final rawLimit = env.payload['limit'];
-      final limit = rawLimit is num
-          ? rawLimit.toInt().clamp(1, maxSnapshotTailLimit)
-          : 50;
-      final rawBefore = env.payload['beforeSeq'];
-      final beforeSeq = rawBefore is num ? rawBefore.toInt() : null;
+  Future<void> handleSessionEntryDetailGet(HubEnvelope env) async {
+    _catalogBridge.handleSessionEntryDetailGet(env);
+  }
 
-      final st = controller.state;
-      final db = controller.database;
-      final List<Map<String, Object?>> serialized;
-      final int totalEntryCount;
-      final bool hasMoreBefore;
-
-      if (!st.entriesLoaded && db != null) {
-        // Indexed SQLite reverse-cursor read without loading entire session into RAM.
-        final page = db.loadSessionEntriesPage(
-          sessionId,
-          limit: limit,
-          beforeSeq: beforeSeq,
-        );
-        final identity = localIdentity;
-        serialized = <Map<String, Object?>>[
-          for (var i = 0; i < page.entries.length; i++)
-            _capWireEntry(
-              <String, Object?>{
-                ...HubSessionMapper.entryToJson(page.entries[i]),
-                'index': page.seqs[i],
-              },
-              localIdentity: identity,
-            ),
-        ];
-        totalEntryCount = page.totalEntryCount;
-        hasMoreBefore = page.hasMoreBefore;
-      } else {
-        if (!st.entriesLoaded) {
-          controller.ensureEntriesLoaded();
-        }
-        final identity = localIdentity;
-        final all = controller.state.entries;
-        totalEntryCount = all.length;
-        final end = beforeSeq == null
-            ? totalEntryCount
-            : beforeSeq.clamp(0, totalEntryCount);
-        final start = (end - limit).clamp(0, end);
-        serialized = <Map<String, Object?>>[
-          for (var i = start; i < end; i++)
-            _capWireEntry(
-              <String, Object?>{
-                ...HubSessionMapper.entryToJson(all[i]),
-                'index': i,
-              },
-              localIdentity: identity,
-            ),
-        ];
-        hasMoreBefore = start > 0;
-      }
-
-      final pagePayload = <String, Object?>{
-        'ok': true,
-        'sessionId': sessionId,
-        'limit': limit,
-      };
-      _applyEntryListWireBudget(
-        pagePayload,
-        candidateEntries: serialized,
-        totalEntryCount: totalEntryCount,
-        hasMoreBeforeCandidates: hasMoreBefore,
-        includeNullOldestSeq: true,
-      );
-      _sendAck(corr, pagePayload);
-    } catch (err) {
-      _sendError(corr, 'entries_page_failed', err.toString());
-    }
+  Future<void> handleSessionDiffsRead(HubEnvelope env) async {
+    _catalogBridge.handleSessionDiffsRead(env);
   }
 
   Future<void> handleSessionSubscribe(HubEnvelope env) async {
@@ -1411,31 +1342,29 @@ final class RelayHostHandler implements HostMemoryParticipant {
         : defaultSnapshotTailLimit;
     _requestedTailLimits[sessionId] = tailLimit;
 
-    final hasFromSeq = env.payload['fromSeq'] is num;
+    // Attempt wire-level delta replay first when `fromSeq` is supplied; wire
+    // sequence numbers are owned by `_catalogBridge`, never raw `engineSeq`.
+    if (env.payload['fromSeq'] is num &&
+        _catalogBridge.tryHandleSubscribeReplay(env)) {
+      _rustRelayedSessions.add(sessionId);
+      return;
+    }
+
     final st = controller.state;
 
     // Fast SQLite tail-snapshot path for cold-restored idle sessions:
-    // avoids full-history SQLite deserialization and 20s FFI hydration simply
-    // to view an archived conversation on Web.
+    // avoids full-history SQLite deserialization and FFI hydration simply
+    // to view an archived conversation remotely.
     if (!controller.isConnectedLocally &&
-        !hasFromSeq &&
         st.isColdRestored &&
         st.status == SessionStatus.idle &&
         controller.database != null) {
       try {
         _rustRelayedSessions.add(sessionId);
-        final localNodeId = localIdentity.pairedDeviceId;
-        final payload = _buildBudgetedLocalSnapshotPayload(
-          controller,
-          tailLimit: tailLimit,
-        );
-        sendEnvelope(
-          HubEnvelope(
-            type: HubMessageType.sessionSnapshot,
-            nodeId: localNodeId.isNotEmpty ? localNodeId : null,
-            correlationId: corr,
-            payload: payload,
-          ),
+        _catalogBridge.emitLocalSnapshot(
+          controller: controller,
+          correlationId: corr,
+          maxEntries: tailLimit,
         );
         return;
       } catch (err) {
@@ -1454,7 +1383,20 @@ final class RelayHostHandler implements HostMemoryParticipant {
     }
     try {
       await _prepareSessionForRustRpc(controller);
-      _forwardRemoteToRust(env);
+      // Strip `fromSeq` before forwarding to embedded `acpd-core`: wire-level
+      // replay was already checked above, so a miss always requires a fresh
+      // baseline snapshot from the engine.
+      final forwardEnv = env.payload.containsKey('fromSeq')
+          ? HubEnvelope(
+              id: env.id,
+              type: env.type,
+              timestamp: env.timestamp,
+              nodeId: env.nodeId,
+              correlationId: env.correlationId,
+              payload: Map<String, Object?>.of(env.payload)..remove('fromSeq'),
+            )
+          : env;
+      _forwardRemoteToRust(forwardEnv);
     } catch (err) {
       _sendError(corr, 'subscribe_failed', err.toString());
     }
@@ -1864,6 +1806,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
     _requestedTailLimits.clear();
     _rustPendingApprovals.clear();
     _forwardedCorrelationIds.clear();
+    _catalogBridge.resetConnection();
   }
 
   static String wirePlatform() {
@@ -1877,6 +1820,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
     unawaited(_rustEventSub?.cancel());
     _rustEventSub = null;
     clearTrackers();
+    _catalogBridge.dispose();
     workspaceService.removeListener(_onLocalInventorySourceChanged);
     agentRegistry.removeListener(_onAgentsChanged);
     if (_sessionManagerAttached) {

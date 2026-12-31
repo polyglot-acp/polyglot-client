@@ -380,37 +380,34 @@ extension HubRelayTurnGraphRpc on HubRelayService {
       timeout: const Duration(seconds: 20),
       timeoutMessage: 'Timed out peeking remote branch.',
     );
-    final rawDelta = res['mainlineDelta'];
-    final rawSiblings = res['siblingSummaries'];
-    final rawPeers = res['peerEntries'];
+    final parsed = CatalogSessionBranchPeekResult.fromJson(res);
+    final metaOut = <String, RemoteCatalogEntryMeta>{};
+    final proseReassemblers = <String, TextSliceReassembler>{};
     return BranchPeekResult(
-      mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt() ?? 0,
-      mainlineDelta: rawDelta is List
-          ? rawDelta
-                .whereType<Map<Object?, Object?>>()
-                .map(
-                  (m) => HubSessionMapper.entryFromJson(
-                    m.map((k, v) => MapEntry(k.toString(), v)),
-                  ),
-                )
-                .toList(growable: false)
-          : const <TranscriptEntry>[],
-      siblingSummaries: rawSiblings is List
-          ? rawSiblings
-                .whereType<Map<Object?, Object?>>()
-                .map(SideBranchSummaryIndex.fromJson)
-                .toList(growable: false)
-          : const <SideBranchSummaryIndex>[],
-      peerEntries: rawPeers is List
-          ? rawPeers
-                .whereType<Map<Object?, Object?>>()
-                .map(
-                  (m) => HubSessionMapper.entryFromJson(
-                    m.map((k, v) => MapEntry(k.toString(), v)),
-                  ),
-                )
-                .toList(growable: false)
-          : const <TranscriptEntry>[],
+      mainlineEpoch: parsed.mainlineEpoch,
+      mainlineDelta: parsed.mainlineDelta
+          .map(
+            (e) => HubCatalogMapper.catalogEntryToNative(
+              e,
+              metaOut: metaOut,
+              proseReassemblers: proseReassemblers,
+            ),
+          )
+          .toList(growable: false),
+      siblingSummaries: parsed.siblingSummaries
+          .map(SideBranchSummaryIndex.fromJson)
+          .toList(growable: false),
+      peerEntries:
+          parsed.peerEntries
+              ?.map(
+                (e) => HubCatalogMapper.catalogEntryToNative(
+                  e,
+                  metaOut: metaOut,
+                  proseReassemblers: proseReassemblers,
+                ),
+              )
+              .toList(growable: false) ??
+          const <TranscriptEntry>[],
     );
   }
 

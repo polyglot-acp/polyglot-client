@@ -9,27 +9,55 @@ import '../../../design/polyglot_icons.dart';
 import '../../../design/polyglot_theme.dart';
 import '../ansi_text.dart';
 import '../transcript_selection.dart';
+import 'remote_catalog_detail_widgets.dart';
 
 final class LocalShellCard extends StatefulWidget {
   const LocalShellCard({
     super.key,
     required this.entry,
+    this.initialExpanded,
+    this.onExpandedChanged,
     this.onCancel,
     this.onQuoteOutput,
+    this.remoteCatalog,
   });
 
   final LocalShellEntry entry;
+  final bool? initialExpanded;
+  final ValueChanged<bool>? onExpandedChanged;
   final VoidCallback? onCancel;
   final ValueChanged<String>? onQuoteOutput;
+  final RemoteCatalogEntryBinding? remoteCatalog;
 
   @override
   State<LocalShellCard> createState() => _LocalShellCardState();
 }
 
 final class _LocalShellCardState extends State<LocalShellCard> {
-  bool _expanded = true;
+  late bool _expanded;
   bool _copied = false;
   Timer? _copiedTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initialExpanded ?? (widget.remoteCatalog == null);
+  }
+
+  @override
+  void didUpdateWidget(covariant LocalShellCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.entry.id != widget.entry.id ||
+        oldWidget.initialExpanded != widget.initialExpanded) {
+      _expanded = widget.initialExpanded ?? (widget.remoteCatalog == null);
+    }
+  }
+
+  void _toggleExpanded() {
+    final next = !_expanded;
+    setState(() => _expanded = next);
+    widget.onExpandedChanged?.call(next);
+  }
 
   @override
   void dispose() {
@@ -60,6 +88,13 @@ final class _LocalShellCardState extends State<LocalShellCard> {
     final accent = isShared ? colors.accentPrimary : colors.accentSecondary;
     final output = e.combinedOutput;
     final hasOutput = output.isNotEmpty;
+    final remoteMeta = widget.remoteCatalog?.meta;
+    final canExpand =
+        hasOutput ||
+        (remoteMeta?.hasAnyDetails ?? false) ||
+        (remoteMeta?.isDetailLoading ?? false) ||
+        remoteMeta?.detailError != null ||
+        (remoteMeta?.isDetailIncomplete ?? false);
 
     final statusLabel = e.isRunning
         ? l10n.transcriptShellRunning
@@ -241,13 +276,14 @@ final class _LocalShellCardState extends State<LocalShellCard> {
                     ),
                   ),
                 ),
-                if (hasOutput) ...[
+                if (canExpand) ...[
                   const SizedBox(width: 2),
                   MouseRegion(
                     cursor: SystemMouseCursors.click,
                     child: GestureDetector(
+                      key: ValueKey<String>('local-shell-toggle-${e.id}'),
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => setState(() => _expanded = !_expanded),
+                      onTap: _toggleExpanded,
                       child: Padding(
                         padding: const EdgeInsets.all(4),
                         child: Icon(
@@ -264,6 +300,18 @@ final class _LocalShellCardState extends State<LocalShellCard> {
               ],
             ),
           ),
+          if (_expanded &&
+              widget.remoteCatalog?.meta != null &&
+              (widget.remoteCatalog!.meta!.isDetailLoading ||
+                  widget.remoteCatalog!.meta!.detailError != null ||
+                  widget.remoteCatalog!.meta!.isDetailIncomplete))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+              child: RemoteCatalogDetailStatusBlock(
+                binding: widget.remoteCatalog!,
+                hasLoadedBody: hasOutput,
+              ),
+            ),
           if (hasOutput && _expanded)
             Container(
               width: double.infinity,

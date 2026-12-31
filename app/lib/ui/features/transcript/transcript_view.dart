@@ -37,6 +37,7 @@ import 'widgets/compaction_divider.dart';
 import 'widgets/error_banner.dart';
 import 'widgets/local_shell_card.dart';
 import 'widgets/merged_branch_group_card.dart';
+import 'widgets/remote_catalog_detail_widgets.dart';
 import 'widgets/transcript_bottom_dock.dart';
 import 'widgets/transcript_entry_primitives.dart';
 import 'widgets/transcript_history_pagination_pill.dart';
@@ -328,6 +329,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   void didUpdateWidget(covariant TranscriptView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
+      collapseAllRemoteExpandedEntries(oldWidget.controller, _expandedEntryIds);
       oldWidget.controller.removeListener(_onSessionChanged);
       widget.controller.addListener(_onSessionChanged);
       final entries = widget.controller.state.activeMainlineEntries;
@@ -420,6 +422,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
 
   @override
   void dispose() {
+    collapseAllRemoteExpandedEntries(widget.controller, _expandedEntryIds);
     _quoteHighlightTimer?.cancel();
     _entryKeys.clear();
     _selectedTextByEntryId.clear();
@@ -1199,6 +1202,17 @@ final class _TranscriptViewState extends State<TranscriptView> {
     );
   }
 
+  void _setExp(String id, bool exp, {String? trace}) =>
+      toggleRemoteTranscriptEntryExpanded(
+        widget.controller, _expandedEntryIds, id, exp, traceEntryId: trace,
+      );
+
+  RemoteCatalogEntryBinding? _rcBind(SessionSnapshot s, String id, {String? trace}) =>
+      buildRemoteCatalogBinding(
+        widget.controller, s, id,
+        traceEntryId: trace, onOpenImageLightbox: widget.onOpenImageLightbox,
+      );
+
   Widget _buildEntry(
     SessionSnapshot state,
     List<TranscriptEntry> entries,
@@ -1246,17 +1260,16 @@ final class _TranscriptViewState extends State<TranscriptView> {
           widget.resolveNodeName?.call(childCompletion.sourceNodeId),
       onOpenSessionPortal: _effectiveSessionPortalHandler,
       initialExpanded: _expandedEntryIds.contains(childCompletion.id),
-      onExpandedChanged: (expanded) {
-        if (expanded) {
-          _expandedEntryIds.add(childCompletion.id);
-        } else {
-          _expandedEntryIds.remove(childCompletion.id);
-        }
-      },
+      onExpandedChanged: (e) => e
+          ? _expandedEntryIds.add(childCompletion.id)
+          : _expandedEntryIds.remove(childCompletion.id),
     ),
     final LocalShellEntry shell => LocalShellCard(
       key: ValueKey<String>(shell.id),
       entry: shell,
+      initialExpanded: widget.controller.isRemoteMirror ? _expandedEntryIds.contains(shell.id) : null,
+      onExpandedChanged: (e) => _setExp(shell.id, e),
+      remoteCatalog: _rcBind(state, shell.id),
       onCancel: shell.isRunning
           ? () => widget.controller.cancelLocalShellCommand(shell.id)
           : null,
@@ -1285,14 +1298,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
         onOpenImageLightbox: widget.onOpenImageLightbox,
       ),
       remoteFileLoader: widget.remoteFileLoader,
+      remoteCatalog: _rcBind(state, thought.id),
       initialExpanded: _expandedEntryIds.contains(thought.id),
-      onExpandedChanged: (expanded) {
-        if (expanded) {
-          _expandedEntryIds.add(thought.id);
-        } else {
-          _expandedEntryIds.remove(thought.id);
-        }
-      },
+      onExpandedChanged: (e) => _setExp(thought.id, e),
     ),
     final AssistantMessageEntry message => AssistantMessageCard(
       state: state,
@@ -1320,19 +1328,16 @@ final class _TranscriptViewState extends State<TranscriptView> {
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImageLightbox: widget.onOpenImageLightbox,
       remoteFileLoader: widget.remoteFileLoader,
+      onTraceExpandedChanged: (t, e) => _setExp(message.id, e, trace: t),
+      remoteCatalogForTrace: (t) => _rcBind(state, message.id, trace: t),
     ),
     final ToolCallEntry tool => ToolCallRow(
       key: ValueKey<String>(tool.id),
       entry: tool,
       workspacePath: workspacePath,
       initialExpanded: _expandedEntryIds.contains(tool.id),
-      onExpandedChanged: (expanded) {
-        if (expanded) {
-          _expandedEntryIds.add(tool.id);
-        } else {
-          _expandedEntryIds.remove(tool.id);
-        }
-      },
+      onExpandedChanged: (e) => _setExp(tool.id, e),
+      remoteCatalog: _rcBind(state, tool.id),
       onOpenDiffInReview: widget.onOpenDiffInReview,
       onOpenTurnGraph: widget.onOpenTurnGraph,
       onOpenSessionPortal: _effectiveSessionPortalHandler,

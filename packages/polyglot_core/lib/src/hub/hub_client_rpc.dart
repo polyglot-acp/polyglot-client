@@ -91,8 +91,67 @@ extension HubClientTransportRpc on HubClientTransport {
     }
   }
 
-  /// Unsubscribes from a remote session.
+  /// Subscribes to live snapshots, deltas, and approvals for a remote session
+  /// via the connection-wide single-flight [pageScheduler] (`ADR 0007 §2.4, §4.3`).
+  ///
+  /// Completes with the correlated `session.snapshot` or `ack` (`up_to_date` /
+  /// `replayed`) envelope. Throws [HubPageTimeoutException] after [deadline]
+  /// (defaults to `15 s`) with zero automatic retry, or
+  /// [HubPageCancelledException] on disconnect/unsubscribe.
+  Future<HubEnvelope> subscribeRemoteSessionScheduled(
+    String nodeId,
+    String sessionId, {
+    required HubSubscribeTrigger trigger,
+    int? fromSeq,
+    HubPagePriority priority = HubPagePriority.activeSnapshot,
+    Duration? deadline,
+  }) async {
+    final envelope = HubEnvelope(
+      type: HubMessageType.sessionSubscribe,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'trigger': trigger.wireValue,
+        'fromSeq': ?fromSeq,
+      },
+    );
+    try {
+      return await pageScheduler.schedule<HubEnvelope>(
+        requestId: envelope.id,
+        sessionId: sessionId,
+        priority: priority,
+        deadline: deadline,
+        onDispatch: (_) {
+          final conn = requireConnection();
+          _pendingSubscribeTargets[envelope.id] = (
+            nodeId: nodeId,
+            sessionId: sessionId,
+          );
+          try {
+            _sendOutbound(conn, envelope, throwOnOversize: true);
+          } catch (_) {
+            _pendingSubscribeTargets.remove(envelope.id);
+            rethrow;
+          }
+        },
+      );
+    } catch (err) {
+      _pendingSubscribeTargets.remove(envelope.id);
+      if (err is HubPageTimeoutException || err is HubPageCancelledException) {
+        _recordExpiredPageRequestId(envelope.id);
+      }
+      rethrow;
+    }
+  }
+
+  /// Unsubscribes from a remote session and cancels any queued or in-flight
+  /// scheduled page requests belonging to [sessionId].
   void unsubscribeRemoteSession(String nodeId, String sessionId) {
+    pageScheduler.cancelSession(
+      sessionId,
+      reason: 'Unsubscribed from remote session.',
+    );
     sendIfOpen(
       HubEnvelope(
         type: HubMessageType.sessionUnsubscribe,
@@ -415,53 +474,129 @@ extension HubClientTransportRpc on HubClientTransport {
     return null;
   }
 
-  /// Requests an older reverse-chronological page of transcript entries for a
-  /// remote session via `session.entries.page`.
-  Future<RemoteSessionEntriesPage> fetchRemoteSessionEntriesPage({
+  /// Requests an older reverse-chronological catalog page for a remote session
+  /// via `session.entries.page` -> `session.entries.page.result`, governed by
+  /// the connection-wide single-flight [pageScheduler] (`ADR 0007 §4.3`).
+  Future<SessionEntriesPageResult> fetchRemoteSessionEntriesPage({
     required String nodeId,
     required String sessionId,
-    int? beforeSeq,
-    int limit = 60,
+    CatalogPageCursor? beforeCursor,
+    int? maxEntries,
+    HubPagePriority priority = HubPagePriority.activeHistoryPage,
+    Duration? deadline,
   }) async {
+    final request = SessionEntriesPageRequest(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      beforeCursor: beforeCursor,
+      maxEntries: maxEntries,
+    );
     final env = HubEnvelope(
       type: HubMessageType.sessionEntriesPage,
       nodeId: nodeId,
-      payload: <String, Object?>{
-        'nodeId': nodeId,
-        'sessionId': sessionId,
-        'beforeSeq': ?beforeSeq,
-        'limit': limit.clamp(1, 200),
-      },
+      payload: request.toJson(),
     );
-    final ackPayload = await sendCorrelatedRpc(
-      env,
-      timeoutMessage: 'Timed out loading earlier remote messages.',
-    );
-    final rawList = ackPayload['entries'];
-    final rawEntries = <Map<String, Object?>>[];
-    final parsedEntries = <HubRemoteTranscriptEntry>[];
-    if (rawList is List) {
-      for (final item in rawList) {
-        if (item is Map) {
-          final map = item.map((k, v) => MapEntry(k.toString(), v));
-          rawEntries.add(map);
-          parsedEntries.add(HubRemoteTranscriptEntry.fromJson(map));
-        }
+    try {
+      final payload = await pageScheduler.schedule<Map<String, Object?>>(
+        requestId: env.id,
+        sessionId: sessionId,
+        priority: priority,
+        deadline: deadline,
+        onDispatch: (_) {
+          final conn = requireConnection();
+          _sendOutbound(conn, env, throwOnOversize: true);
+        },
+      );
+      return SessionEntriesPageResult.fromJson(payload);
+    } catch (err) {
+      if (err is HubPageTimeoutException || err is HubPageCancelledException) {
+        _recordExpiredPageRequestId(env.id);
       }
+      rethrow;
     }
-    final oldestSeq = ackPayload['oldestSeq'] is num
-        ? (ackPayload['oldestSeq']! as num).toInt()
-        : null;
-    final totalEntryCount = ackPayload['totalEntryCount'] is num
-        ? (ackPayload['totalEntryCount']! as num).toInt()
-        : null;
-    return RemoteSessionEntriesPage(
-      entries: List<HubRemoteTranscriptEntry>.unmodifiable(parsedEntries),
-      rawEntries: List<Map<String, Object?>>.unmodifiable(rawEntries),
-      hasMoreBefore: ackPayload['hasMoreBefore'] == true,
-      oldestSeq: oldestSeq,
-      totalEntryCount: totalEntryCount,
+  }
+
+  /// Requests an on-demand paginated entry or approval detail slice via
+  /// `session.entry.detail.get` -> `session.entry.detail.result`, governed by
+  /// the connection-wide single-flight [pageScheduler] (`ADR 0007 §4.5, §4.7`).
+  Future<SessionEntryDetailResult> fetchRemoteSessionEntryDetail({
+    required String nodeId,
+    required String sessionId,
+    required DetailTarget target,
+    List<DetailKind>? kinds,
+    DetailPageCursor? cursor,
+    String? ifNoneMatchTag,
+    HubPagePriority priority = HubPagePriority.activeEntryDetail,
+    Duration? deadline,
+    HubRelayCancellationToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      throw const HubPageCancelledException('detail_cancelled');
+    }
+    final request = SessionEntryDetailGetRequest(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      target: target,
+      kinds: kinds,
+      cursor: cursor,
+      ifNoneMatchTag: ifNoneMatchTag,
     );
+    final env = HubEnvelope(
+      type: HubMessageType.sessionEntryDetailGet,
+      nodeId: nodeId,
+      payload: request.toJson(),
+    );
+    void onCancel() {
+      pageScheduler.cancelRequest(env.id, reason: 'detail_cancelled');
+    }
+    cancelToken?.addListener(onCancel);
+    try {
+      final payload = await pageScheduler.schedule<Map<String, Object?>>(
+        requestId: env.id,
+        sessionId: sessionId,
+        priority: priority,
+        deadline: deadline,
+        onDispatch: (_) {
+          final conn = requireConnection();
+          _sendOutbound(conn, env, throwOnOversize: true);
+        },
+      );
+      return SessionEntryDetailResult.fromJson(payload);
+    } catch (err) {
+      if (err is HubPageTimeoutException || err is HubPageCancelledException) {
+        _recordExpiredPageRequestId(env.id);
+      }
+      rethrow;
+    } finally {
+      cancelToken?.removeListener(onCancel);
+    }
+  }
+
+  /// Reads on-demand aggregated session diffs for Review / Context panels via
+  /// `session.diffs.read` -> `session.diffs.result` (`ADR 0007 §3, §4.2`).
+  Future<SessionDiffsResult> fetchRemoteSessionDiffs({
+    required String nodeId,
+    required String sessionId,
+    bool includeContent = false,
+    int? maxCharsPerDiff,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    final request = SessionDiffsReadRequest(
+      sessionId: sessionId,
+      includeContent: includeContent,
+      maxCharsPerDiff: maxCharsPerDiff,
+    );
+    final env = HubEnvelope(
+      type: HubMessageType.sessionDiffsRead,
+      nodeId: nodeId,
+      payload: request.toJson(),
+    );
+    final payload = await sendCorrelatedRpc(
+      env,
+      timeout: timeout,
+      timeoutMessage: 'Timed out loading remote session diffs.',
+    );
+    return SessionDiffsResult.fromJson(payload);
   }
 
   /// Uploads local file/image bytes to a remote peer node via the canonical
@@ -815,6 +950,42 @@ extension HubClientTransportRpc on HubClientTransport {
       nodeId: nodeId,
       path: path,
       workspacePath: workspacePath,
+      maxWidth: maxWidth,
+      ifNoneMatch: ifNoneMatch,
+      maxBytes: maxBytes,
+      timeout: timeout,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// Streams raw binary image bytes for a catalog entry asset from remote
+  /// [nodeId] via `GET /v1/nodes/{nodeId}/files/raw` (`ADR 0007 §4.5`).
+  Future<HubRemoteFileBytesResult> fetchRemoteEntryAssetBytes({
+    required String nodeId,
+    required String sessionId,
+    required String entryId,
+    required String assetId,
+    String? traceEntryId,
+    int? maxWidth,
+    String? ifNoneMatch,
+    int? maxBytes,
+    Duration? timeout,
+    HubRelayCancellationToken? cancelToken,
+    HubClientConnectionConfig? config,
+  }) async {
+    final effectiveConfig = config ?? _resolveConfig();
+    if (effectiveConfig == null || !effectiveConfig.hasPairing) {
+      throw const HubRelayException('Relay Hub is not paired yet.');
+    }
+    final baseUri = parseHubBaseUri(effectiveConfig.serverUrl);
+    return _client.fetchRemoteEntryAssetBytes(
+      baseUri: baseUri,
+      token: effectiveConfig.token,
+      nodeId: nodeId,
+      sessionId: sessionId,
+      entryId: entryId,
+      assetId: assetId,
+      traceEntryId: traceEntryId,
       maxWidth: maxWidth,
       ifNoneMatch: ifNoneMatch,
       maxBytes: maxBytes,

@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:acp/models.dart';
 
+import '../hub/hub_catalog_types.dart';
+
 /// How answering a [PendingQuestionPrompt] sends the user's response back.
 enum QuestionReplyMode {
   /// Turn-based follow-up prompt (e.g., Antigravity's `ask_question` tool).
@@ -218,6 +220,51 @@ final class PendingQuestionPrompt {
       receivedAt: now,
     );
   }
+
+  /// Converts a canonical ADR 0007 wire [PendingQuestionPayload] received over
+  /// the Hub into a [PendingQuestionPrompt] while preserving `noteFieldId`,
+  /// `otherSentinelValue`, `isSecret`, `isBoolean`, and `isNumeric`.
+  static PendingQuestionPrompt fromWirePayload(
+    PendingQuestionPayload payload, {
+    required DateTime now,
+  }) => PendingQuestionPrompt(
+    id: payload.id,
+    mode: switch (payload.mode) {
+      PendingQuestionMode.followUpPrompt => QuestionReplyMode.followUpPrompt,
+      PendingQuestionMode.elicitationForm => QuestionReplyMode.elicitationForm,
+      PendingQuestionMode.elicitationUrl => QuestionReplyMode.elicitationUrl,
+    },
+    message: payload.message,
+    url: payload.url,
+    receivedAt: now,
+    questions: List<UserQuestionItem>.unmodifiable(
+      payload.questions.map(
+        (q) => UserQuestionItem(
+          id: q.id,
+          question: q.question,
+          header: q.header,
+          options: List<UserQuestionOption>.unmodifiable(
+            q.options.map(
+              (o) => UserQuestionOption(
+                value: o.value,
+                label: o.label,
+                description: o.description,
+                isRecommended: o.isRecommended,
+              ),
+            ),
+          ),
+          isMultiSelect: q.isMultiSelect,
+          allowOther: q.allowOther,
+          customPlaceholder: q.customPlaceholder,
+          isSecret: q.isSecret,
+          noteFieldId: q.noteFieldId,
+          otherSentinelValue: q.otherSentinelValue,
+          isBoolean: q.isBoolean,
+          isNumeric: q.isNumeric,
+        ),
+      ),
+    ),
+  );
 
   /// Parses an incoming ACP `elicitation/create` request (`form` or `url`) into
   /// a unified [PendingQuestionPrompt].
