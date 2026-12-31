@@ -642,6 +642,18 @@ extension CatalogProjectionStateDetailAndDelta on CatalogProjectionState {
         case 'side_branches_replace':
         case 'branch_handles_replace':
           projectedOps.add(Map<String, Object?>.of(op));
+        case 'subagents_replace':
+          final bounded = boundCatalogSubagents(
+            _asMapList(op['subagents'])
+                .map(SubagentRecord.fromJson)
+                .toList(growable: false),
+          );
+          projectedOps.add(<String, Object?>{
+            'op': 'subagents_replace',
+            'subagents': bounded
+                .map((s) => s.toJson())
+                .toList(growable: false),
+          });
         default:
           continue;
       }

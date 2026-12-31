@@ -202,6 +202,7 @@ final class CatalogProjectionState {
           mergeGroupId: _optStr(rawEntry['mergeGroupId']),
           landedTrace: List<LandedTraceCatalogEntry>.unmodifiable(catalogTrace),
           branchId: branchId,
+          subagentId: _optStr(rawEntry['subagentId']),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
         );
@@ -251,6 +252,7 @@ final class CatalogProjectionState {
           toolName: toolName,
           portal: portal,
           branchId: branchId,
+          subagentId: _optStr(rawEntry['subagentId']),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
         );
@@ -276,6 +278,7 @@ final class CatalogProjectionState {
           modelId: _optStr(rawEntry['modelId']),
           modelLabel: _optStr(rawEntry['modelLabel']),
           branchId: branchId,
+          subagentId: _optStr(rawEntry['subagentId']),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
         );
@@ -611,7 +614,13 @@ final class CatalogProjectionState {
               .toList(growable: false)
         : const <String>[];
 
-    final base = CatalogSessionSnapshot(
+    final boundedSubagents = boundCatalogSubagents(
+      _asMapList(rawSnapshot['subagents'])
+          .map(SubagentRecord.fromJson)
+          .toList(growable: false),
+    );
+
+    var base = CatalogSessionSnapshot(
       header: header,
       seq: wireSeq,
       acpSessionId: _optStr(rawSnapshot['acpSessionId']),
@@ -623,6 +632,7 @@ final class CatalogProjectionState {
       mainlineEpoch: _optInt(rawSnapshot['mainlineEpoch']) ?? 0,
       sideBranches: _asMapList(rawSnapshot['sideBranches']),
       branchHandles: _asMapList(rawSnapshot['branchHandles']),
+      subagents: boundedSubagents,
       entries: const <CatalogEntry>[],
       totalEntryCount: total,
       hasMoreBefore: total > 0,
@@ -651,7 +661,16 @@ final class CatalogProjectionState {
       touchedFiles: touchedFiles,
     );
 
-    final baseBytes = shell.encodedByteLength(base.toJson());
+    // Adaptively halve `subagents` if metadata alone breaches the 256 KiB wire
+    // budget, mirroring `acpd-core`'s snapshot budget clamp.
+    var baseBytes = shell.encodedByteLength(base.toJson());
+    while (baseBytes > kMaxWirePageBytes && base.subagents.isNotEmpty) {
+      final nextCap = base.subagents.length ~/ 2;
+      base = base.copyWith(
+        subagents: boundCatalogSubagents(base.subagents, maxCount: nextCap),
+      );
+      baseBytes = shell.encodedByteLength(base.toJson());
+    }
     if (baseBytes > kMaxWirePageBytes) {
       throw const CatalogProtocolException(
         CatalogErrorCode.payloadTooLarge,

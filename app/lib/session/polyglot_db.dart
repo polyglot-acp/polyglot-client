@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   mainline_epoch INTEGER NOT NULL DEFAULT 0,
   side_branches_json TEXT NOT NULL DEFAULT '[]',
   branch_handles_json TEXT NOT NULL DEFAULT '[]',
+  subagents_json TEXT NOT NULL DEFAULT '[]',
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
@@ -198,6 +199,11 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
       if (!cols.any((row) => row['name'] == 'branch_handles_json')) {
         _db.execute(
           "ALTER TABLE sessions ADD COLUMN branch_handles_json TEXT NOT NULL DEFAULT '[]';",
+        );
+      }
+      if (!cols.any((row) => row['name'] == 'subagents_json')) {
+        _db.execute(
+          "ALTER TABLE sessions ADD COLUMN subagents_json TEXT NOT NULL DEFAULT '[]';",
         );
       }
       final entryCols = _db.select('PRAGMA table_info(transcript_entries);');
@@ -338,6 +344,10 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
     try {
       final decoded = jsonDecode(payloadJson);
       if (decoded is Map<Object?, Object?>) {
+        final rawSubagentId = decoded['subagentId'];
+        if (rawSubagentId is String && rawSubagentId.trim().isNotEmpty) {
+          return null;
+        }
         if (kind == 'compaction') {
           final summary = (decoded['summary'] as String?)?.trim() ?? '';
           final error = (decoded['error'] as String?)?.trim() ?? '';
@@ -401,6 +411,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
     final branchHandlesJson = jsonEncode(
       snapshot.branchHandles.map((h) => h.toJson()).toList(growable: false),
     );
+    final subagentsJson = jsonEncode(
+      snapshot.subagents.map((s) => s.toJson()).toList(growable: false),
+    );
 
     _db.execute('BEGIN IMMEDIATE;');
     try {
@@ -411,8 +424,8 @@ INSERT INTO sessions (
   parent_session_id, participating_agents_json, plan_json, config_options_json,
   commands_json, usage_json, active_tier_label, active_goal_json,
   queued_prompts_json, bypass_permissions, mainline_epoch, side_branches_json,
-  branch_handles_json, created_at_ms, updated_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  branch_handles_json, subagents_json, created_at_ms, updated_at_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   workspace_path = excluded.workspace_path,
   title = excluded.title,
@@ -432,6 +445,7 @@ ON CONFLICT(id) DO UPDATE SET
   mainline_epoch = excluded.mainline_epoch,
   side_branches_json = excluded.side_branches_json,
   branch_handles_json = excluded.branch_handles_json,
+  subagents_json = excluded.subagents_json,
   updated_at_ms = excluded.updated_at_ms;
 ''',
         [
@@ -454,6 +468,7 @@ ON CONFLICT(id) DO UPDATE SET
           snapshot.mainlineEpoch,
           sideBranchesJson,
           branchHandlesJson,
+          subagentsJson,
           createdMs,
           updatedMs,
         ],
@@ -836,7 +851,9 @@ INSERT INTO session_provider_sessions (
   }
 
   static ({String kind, String text})? _ftsRowForEntry(TranscriptEntry entry) {
-    if (entry.detached || entry.branchId != null) return null;
+    if (entry.detached || entry.branchId != null || entry.subagentId != null) {
+      return null;
+    }
     if (entry is UserPromptEntry) {
       final t = entry.text.trim();
       return t.isNotEmpty ? (kind: 'user', text: t) : null;
@@ -1285,6 +1302,14 @@ INNER JOIN (
       row['branch_handles_json'] as String?,
       (m) => BranchHandle.fromJson(m),
     );
+    final subagents = _decodeList(row['subagents_json'] as String?, (m) {
+      final record = SubagentRecord.fromJson(m);
+      // Cold-restored sessions have no live provider subagent processes after
+      // restart; settle orphaned `running` records to `cancelled`.
+      return record.status.isRunning
+          ? record.copyWith(status: SubagentStatus.cancelled)
+          : record;
+    });
     final createdMs = row['created_at_ms'] as int? ?? 0;
     final updatedMs = row['updated_at_ms'] as int? ?? createdMs;
     final activeAgentId = row['active_agent_id'] as String;
@@ -1312,6 +1337,7 @@ INNER JOIN (
       mainlineEpoch: mainlineEpoch,
       sideBranches: List<SideBranch>.unmodifiable(sideBranches),
       branchHandles: List<BranchHandle>.unmodifiable(branchHandles),
+      subagents: List<SubagentRecord>.unmodifiable(subagents),
       title: (rawTitle != null && rawTitle.trim().isNotEmpty)
           ? rawTitle
           : fallbackTitle,

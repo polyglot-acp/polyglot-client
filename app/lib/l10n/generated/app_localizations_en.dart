@@ -189,6 +189,40 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tabPlan => 'Plan';
 
   @override
+  String get tabSubagents => 'Subagents';
+
+  @override
+  String get subagentsEmptyTitle => 'No subagents in this session';
+
+  @override
+  String get subagentsEmptySubtitle =>
+      'Background subagent activity spawned by the provider appears here isolated from the main transcript.';
+
+  @override
+  String get subagentsReadOnlyNotice =>
+      'Read-only trace · managed by parent agent';
+
+  @override
+  String subagentsStepCount(int count) {
+    return '$count steps';
+  }
+
+  @override
+  String get subagentStatusRunning => 'Running';
+
+  @override
+  String get subagentStatusIdle => 'Idle';
+
+  @override
+  String get subagentStatusCompleted => 'Completed';
+
+  @override
+  String get subagentStatusFailed => 'Failed';
+
+  @override
+  String get subagentStatusCancelled => 'Cancelled';
+
+  @override
   String get tabChanges => 'Changes';
 
   @override

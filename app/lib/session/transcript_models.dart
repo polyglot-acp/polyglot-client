@@ -2,7 +2,8 @@ import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:path/path.dart' as p;
-import 'package:polyglot_core/polyglot_core.dart' show ChildCompletionStatus;
+import 'package:polyglot_core/polyglot_core.dart'
+    show ChildCompletionStatus, SubagentRecord;
 
 import '../agents/agent_adapter.dart';
 import '../agents/agent_error.dart';
@@ -11,7 +12,8 @@ import 'agent_state_event.dart';
 import 'remote_catalog_state.dart';
 import 'user_question.dart';
 
-export 'package:polyglot_core/polyglot_core.dart' show ChildCompletionStatus;
+export 'package:polyglot_core/polyglot_core.dart'
+    show ChildCompletionStatus, SubagentRecord, SubagentStatus;
 
 part 'transcript_child_completion_entry.dart';
 
@@ -101,6 +103,10 @@ sealed class TranscriptEntry {
 
   /// Non-null when this entry belongs to an attached side branch (ADR 0007).
   final String? branchId;
+
+  /// Non-null when this entry belongs to an in-provider subagent stream
+  /// (`PLG-24` / `PLG-25`), keeping subagent traffic isolated from mainline.
+  String? get subagentId => null;
 
   /// `true` when soft-detached by a `Reset Mainline` operation (tombstone).
   final bool detached;
@@ -568,6 +574,7 @@ final class ThoughtEntry extends TranscriptEntry {
     this.modelId,
     this.modelLabel,
     super.branchId,
+    this.subagentId,
     super.detached = false,
     super.detachedAtEpoch,
   });
@@ -578,6 +585,8 @@ final class ThoughtEntry extends TranscriptEntry {
   final String? agentId;
   final String? modelId;
   final String? modelLabel;
+  @override
+  final String? subagentId;
 
   bool get isCompleted => completedAt != null;
 
@@ -598,6 +607,7 @@ final class ThoughtEntry extends TranscriptEntry {
     modelId: modelId,
     modelLabel: modelLabel,
     branchId: branchId,
+    subagentId: subagentId,
     detached: detached,
     detachedAtEpoch: detachedAtEpoch,
   );
@@ -613,6 +623,7 @@ final class ThoughtEntry extends TranscriptEntry {
     modelId: modelId,
     modelLabel: modelLabel,
     branchId: branchId,
+    subagentId: subagentId,
     detached: isDetached,
     detachedAtEpoch: isDetached ? atEpoch : null,
   );
@@ -636,6 +647,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
     this.mergeGroupId,
     this.landedTrace = const <TranscriptEntry>[],
     super.branchId,
+    this.subagentId,
     super.detached = false,
     super.detachedAtEpoch,
   });
@@ -665,6 +677,9 @@ final class AssistantMessageEntry extends TranscriptEntry {
   /// time (ADR 0003 §2.3).
   final List<TranscriptEntry> landedTrace;
 
+  @override
+  final String? subagentId;
+
   AssistantMessageEntry copyWith({
     String? text,
     bool? isStreaming,
@@ -693,6 +708,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
         : (mergeGroupId ?? this.mergeGroupId),
     landedTrace: landedTrace ?? this.landedTrace,
     branchId: branchId,
+    subagentId: subagentId,
     detached: detached,
     detachedAtEpoch: detachedAtEpoch,
   );
@@ -715,6 +731,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
         mergeGroupId: mergeGroupId,
         landedTrace: landedTrace,
         branchId: branchId,
+        subagentId: subagentId,
         detached: isDetached,
         detachedAtEpoch: isDetached ? atEpoch : null,
       );
@@ -735,6 +752,7 @@ final class ToolCallEntry extends TranscriptEntry {
     this.rawOutput,
     this.agentId,
     super.branchId,
+    this.subagentId,
     super.detached = false,
     super.detachedAtEpoch,
   });
@@ -748,6 +766,8 @@ final class ToolCallEntry extends TranscriptEntry {
   final Object? rawInput;
   final Object? rawOutput;
   final String? agentId;
+  @override
+  final String? subagentId;
 
   /// All diff payloads attached to this tool call.
   List<ToolCallDiffContent> get diffs =>
@@ -896,6 +916,7 @@ final class ToolCallEntry extends TranscriptEntry {
     rawOutput: updateRawOutput ? rawOutput : this.rawOutput,
     agentId: agentId,
     branchId: branchId,
+    subagentId: subagentId,
     detached: detached,
     detachedAtEpoch: detachedAtEpoch,
   );
@@ -914,6 +935,7 @@ final class ToolCallEntry extends TranscriptEntry {
     rawOutput: rawOutput,
     agentId: agentId,
     branchId: branchId,
+    subagentId: subagentId,
     detached: isDetached,
     detachedAtEpoch: isDetached ? atEpoch : null,
   );
@@ -2064,6 +2086,7 @@ final class SessionSnapshot {
     this.mainlineEpoch = 0,
     this.sideBranches = const <SideBranch>[],
     this.branchHandles = const <BranchHandle>[],
+    this.subagents = const <SubagentRecord>[],
     this.title,
     this.isTitleCustom = false,
     this.status = SessionStatus.idle,
@@ -2124,12 +2147,25 @@ final class SessionSnapshot {
   final int mainlineEpoch;
   final List<SideBranch> sideBranches;
   final List<BranchHandle> branchHandles;
+
+  /// In-provider subagents tracked for this session (`PLG-24` / `PLG-25`).
+  final List<SubagentRecord> subagents;
   final String? title;
 
-  /// Active non-detached mainline entries (excluding side-branch and reset-detached entries).
+  /// Active non-detached mainline entries (excluding side-branch, subagent,
+  /// and reset-detached entries).
   List<TranscriptEntry> get activeMainlineEntries => entries
-      .where((e) => !e.detached && e.branchId == null)
+      .where((e) => !e.detached && e.branchId == null && e.subagentId == null)
       .toList(growable: false);
+
+  /// Active non-detached entries belonging to [subagentId].
+  List<TranscriptEntry> entriesForSubagent(String subagentId) => entries
+      .where((e) => !e.detached && e.subagentId == subagentId)
+      .toList(growable: false);
+
+  /// Currently running subagents in this session.
+  List<SubagentRecord> get activeSubagents =>
+      subagents.where((s) => s.status.isRunning).toList(growable: false);
 
   /// `true` only when [title] was explicitly chosen by the user (manual rename
   /// or explicit non-placeholder `initialTitle`), `false` for Agent-generated
@@ -2386,7 +2422,9 @@ final class SessionSnapshot {
       // activity can never evict prior user/assistant conversation turns.
       final chronological = <({bool isDialogue, String line})>[];
       for (final entry in scopedEntries) {
-        if (entry.detached || entry.branchId != null) continue;
+        if (entry.detached || entry.branchId != null || entry.subagentId != null) {
+          continue;
+        }
         switch (entry) {
           case UserPromptEntry(:final text):
             chronological.add((
@@ -3003,6 +3041,7 @@ final class SessionSnapshot {
     int? mainlineEpoch,
     List<SideBranch>? sideBranches,
     List<BranchHandle>? branchHandles,
+    List<SubagentRecord>? subagents,
     String? title,
     bool clearTitle = false,
     bool? isTitleCustom,
@@ -3067,6 +3106,7 @@ final class SessionSnapshot {
       mainlineEpoch: mainlineEpoch ?? this.mainlineEpoch,
       sideBranches: sideBranches ?? this.sideBranches,
       branchHandles: branchHandles ?? this.branchHandles,
+      subagents: subagents ?? this.subagents,
       title: clearTitle ? null : (title ?? this.title),
       isTitleCustom: clearTitle ? false : (isTitleCustom ?? this.isTitleCustom),
       status: status ?? this.status,

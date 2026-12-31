@@ -699,6 +699,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
         for (var i = entries.length - 1; i >= 0; i--) {
           final e = entries[i];
           if (e.branchId == null &&
+              e.subagentId == null &&
               !e.detached &&
               (e is UserPromptEntry || e is AssistantMessageEntry)) {
             resolvedEntryId = e.id;
@@ -711,6 +712,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
           final mainlineIds = <String>{
             for (final e in widget.controller.state.entries)
               if (e.branchId == null &&
+                  e.subagentId == null &&
                   !e.detached &&
                   (e is UserPromptEntry || e is AssistantMessageEntry))
                 e.id,

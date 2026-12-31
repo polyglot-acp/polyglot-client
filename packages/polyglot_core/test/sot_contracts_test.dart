@@ -103,7 +103,7 @@ void main() {
   });
 
   group('HubDeltaOpKind', () {
-    test('covers all 23 canonical acpd/hub-protocol-v1 ops with unique wireNames', () {
+    test('covers all 24 canonical acpd/hub-protocol-v1 ops with unique wireNames', () {
       const expectedWireNames = <String>{
         'entry_append',
         'text_append',
@@ -128,6 +128,7 @@ void main() {
         'mainline_undo_reset',
         'side_branches_replace',
         'branch_handles_replace',
+        'subagents_replace',
       };
       final actualWireNames = HubDeltaOpKind.values
           .map((k) => k.wireName)
@@ -141,6 +142,30 @@ void main() {
       expect(HubDeltaOpKind.tryParse('thought_append'), isNull);
       expect(HubDeltaOpKind.tryParse('tool_output_append'), isNull);
       expect(HubDeltaOpKind.tryParse(null), isNull);
+    });
+
+    test('boundCatalogSubagents enforces maxCount, active-first retention, and UTF-8 field caps', () {
+      final records = <SubagentRecord>[
+        for (var i = 0; i < 80; i++)
+          SubagentRecord(
+            id: 'sub-$i',
+            title: 'T' * 400,
+            description: 'D' * 700,
+            status: i == 3 ? SubagentStatus.running : SubagentStatus.completed,
+            entryCount: i,
+          ),
+      ];
+      final bounded = boundCatalogSubagents(records);
+      expect(bounded.length, kMaxCatalogSubagents);
+      expect(bounded.any((r) => r.id == 'sub-3'), isTrue);
+      expect(bounded.last.id, 'sub-79');
+      expect(bounded.first.title!.length, lessThanOrEqualTo(kMaxSubagentTitleBytes));
+      expect(bounded.first.description!.length, lessThanOrEqualTo(kMaxSubagentDescriptionBytes));
+
+      // Omitted status defaults cleanly to idle (matches schema required=["id"]).
+      final minimal = SubagentRecord.fromJson(const <String, Object?>{'id': 'sub-min'});
+      expect(minimal.status, SubagentStatus.idle);
+      expect(minimal.entryCount, 0);
     });
 
     test('isStreamingOnlyOp treats terminalExitCode and structural fields as non-streaming', () {

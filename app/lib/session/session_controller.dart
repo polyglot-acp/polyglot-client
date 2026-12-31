@@ -349,6 +349,7 @@ final class SessionController extends ChangeNotifier {
       _state.usage.compactionInProgress ||
       _state.hasPendingSteer ||
       _state.activeBackgroundTasks.isNotEmpty ||
+      _state.activeSubagents.isNotEmpty ||
       _state.sideBranches.any((b) => b.turnStatus == BranchTurnStatus.running);
 
   /// Whether this session is safe to disconnect during idle memory reaping

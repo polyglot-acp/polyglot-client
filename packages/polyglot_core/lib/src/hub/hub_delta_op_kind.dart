@@ -144,6 +144,12 @@ enum HubDeltaOpKind {
     isStreamingOnly: false,
     affectsInventory: false,
     persisted: true,
+  ),
+  subagentsReplace(
+    'subagents_replace',
+    isStreamingOnly: false,
+    affectsInventory: false,
+    persisted: true,
   );
 
   const HubDeltaOpKind(

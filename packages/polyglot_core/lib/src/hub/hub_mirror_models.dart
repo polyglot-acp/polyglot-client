@@ -20,6 +20,7 @@ final class RemoteSessionMirror {
     required this.sessionId,
     this.header,
     this.entries = const <HubRemoteTranscriptEntry>[],
+    this.subagents = const <SubagentRecord>[],
     this.configOptions = const <HubRemoteConfigOption>[],
     this.pendingApprovals = const <HubRemoteApprovalRequest>[],
     this.lastSeq = 0,
@@ -36,6 +37,7 @@ final class RemoteSessionMirror {
   final String sessionId;
   final HubRemoteSession? header;
   final List<HubRemoteTranscriptEntry> entries;
+  final List<SubagentRecord> subagents;
   final List<HubRemoteConfigOption> configOptions;
   final List<HubRemoteApprovalRequest> pendingApprovals;
   final int lastSeq;
@@ -52,6 +54,7 @@ final class RemoteSessionMirror {
   RemoteSessionMirror copyWith({
     HubRemoteSession? header,
     List<HubRemoteTranscriptEntry>? entries,
+    List<SubagentRecord>? subagents,
     List<HubRemoteConfigOption>? configOptions,
     List<HubRemoteApprovalRequest>? pendingApprovals,
     int? lastSeq,
@@ -70,6 +73,7 @@ final class RemoteSessionMirror {
     sessionId: sessionId,
     header: header ?? this.header,
     entries: entries ?? this.entries,
+    subagents: subagents ?? this.subagents,
     configOptions: configOptions ?? this.configOptions,
     pendingApprovals: pendingApprovals ?? this.pendingApprovals,
     lastSeq: lastSeq ?? this.lastSeq,

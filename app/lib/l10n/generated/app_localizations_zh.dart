@@ -186,6 +186,38 @@ class AppLocalizationsZh extends AppLocalizations {
   String get tabPlan => '计划';
 
   @override
+  String get tabSubagents => '子代理';
+
+  @override
+  String get subagentsEmptyTitle => '当前会话暂无子代理';
+
+  @override
+  String get subagentsEmptySubtitle => '由当前 Agent 派生的子代理执行轨迹会隔离展示在此，不打断主时间线。';
+
+  @override
+  String get subagentsReadOnlyNotice => '只读轨迹 · 由父代理统一调度';
+
+  @override
+  String subagentsStepCount(int count) {
+    return '$count 步';
+  }
+
+  @override
+  String get subagentStatusRunning => '运行中';
+
+  @override
+  String get subagentStatusIdle => '空闲';
+
+  @override
+  String get subagentStatusCompleted => '已完成';
+
+  @override
+  String get subagentStatusFailed => '失败';
+
+  @override
+  String get subagentStatusCancelled => '已取消';
+
+  @override
   String get tabChanges => '变更';
 
   @override
