@@ -1,6 +1,6 @@
-import 'polyglot_local_api_server.dart';
+import 'local_api/local_api_contracts.dart';
 
-/// Opt-in host MCP extension tool provider mounted onto [PolyglotLocalApiServer]
+/// Opt-in host MCP extension tool provider mounted onto `PolyglotLocalApiServer`
 /// (`ADR 0005` / `ADR 0016`).
 ///
 /// Decouples optional tool families (such as `polyglot_taxonomy_*`) from the
