@@ -9,6 +9,7 @@ import '../../../agents/agent_detector.dart';
 import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../infra/platform_browser.dart';
+import '../../../infra/safe_uri.dart';
 import '../../../l10n/l10n.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -283,7 +284,9 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
     if (match != null) return match.group(1)?.toUpperCase();
     if (url != null && url.isNotEmpty) {
       final parsed = Uri.tryParse(url);
-      final q = parsed?.queryParameters['user_code']?.trim();
+      final q = parsed != null
+          ? safeUriQueryParameters(parsed)['user_code']?.trim()
+          : null;
       if (q != null && q.isNotEmpty) return q.toUpperCase();
     }
     return null;

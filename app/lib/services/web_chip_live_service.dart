@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../infra/host_memory_governance.dart';
 import '../infra/process_runner.dart';
+import '../infra/safe_uri.dart';
 import 'app_settings.dart';
 import 'built_in_browser_service.dart';
 import 'web_chip_actions.dart';
@@ -334,8 +335,8 @@ final class WebChipLiveService extends ChangeNotifier
     final aliasedPresetId = settings.resolveAliasedWebChipPresetId(uri);
 
     for (final plugin in _plugins) {
-      if (!plugin.canEnrichWithContext(uri, ctx)) continue;
       try {
+        if (!plugin.canEnrichWithContext(uri, ctx)) continue;
         final info = await plugin.enrich(uri, ctx);
         if (info != null) {
           final withActions = info.actions.isNotEmpty
@@ -417,12 +418,12 @@ final class GitHubLiveChipEnricher extends WebChipLiveEnricherPlugin {
   @override
   bool canEnrich(Uri uri) {
     final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
-    return host == 'github.com' && uri.pathSegments.length >= 2;
+    return host == 'github.com' && safeUriPathSegments(uri).length >= 2;
   }
 
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
-    final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final segs = safeUriPathSegments(uri).where((s) => s.isNotEmpty).toList();
     if (segs.length < 2) return null;
     final owner = segs[0];
     final repo = segs[1];
@@ -636,12 +637,12 @@ final class GitLabLiveChipEnricher extends WebChipLiveEnricherPlugin {
   bool canEnrich(Uri uri) {
     final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
     return (host == 'gitlab.com' || host.startsWith('gitlab.')) &&
-        uri.pathSegments.length >= 2;
+        safeUriPathSegments(uri).length >= 2;
   }
 
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
-    final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final segs = safeUriPathSegments(uri).where((s) => s.isNotEmpty).toList();
     if (segs.length < 2) return null;
 
     final dashIdx = segs.indexOf('-');
@@ -797,12 +798,12 @@ final class PyPiLiveChipEnricher extends WebChipLiveEnricherPlugin {
   @override
   bool canEnrich(Uri uri) =>
       uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '') == 'pypi.org' &&
-      uri.pathSegments.length >= 2 &&
-      uri.pathSegments[0] == 'project';
+      safeUriPathSegments(uri).length >= 2 &&
+      safeUriPathSegments(uri)[0] == 'project';
 
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
-    final pkg = uri.pathSegments[1];
+    final pkg = safeUriPathSegments(uri)[1];
     final fetched = await context.browserService.fetchWithSession(
       Uri.parse('https://pypi.org/pypi/${Uri.encodeComponent(pkg)}/json'),
     );
@@ -844,12 +845,12 @@ final class CratesIoLiveChipEnricher extends WebChipLiveEnricherPlugin {
   @override
   bool canEnrich(Uri uri) =>
       uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '') == 'crates.io' &&
-      uri.pathSegments.length >= 2 &&
-      uri.pathSegments[0] == 'crates';
+      safeUriPathSegments(uri).length >= 2 &&
+      safeUriPathSegments(uri)[0] == 'crates';
 
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
-    final name = uri.pathSegments[1];
+    final name = safeUriPathSegments(uri)[1];
     final fetched = await context.browserService.fetchWithSession(
       Uri.parse('https://crates.io/api/v1/crates/${Uri.encodeComponent(name)}'),
     );
@@ -892,12 +893,12 @@ final class HuggingFaceLiveChipEnricher extends WebChipLiveEnricherPlugin {
   bool canEnrich(Uri uri) {
     final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
     return (host == 'huggingface.co' || host == 'hf.co') &&
-        uri.pathSegments.length >= 2;
+        safeUriPathSegments(uri).length >= 2;
   }
 
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
-    final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final segs = safeUriPathSegments(uri).where((s) => s.isNotEmpty).toList();
     final isDataset = segs[0] == 'datasets' && segs.length >= 3;
     final isSpace = segs[0] == 'spaces' && segs.length >= 3;
     if (isSpace) return null;
@@ -941,12 +942,12 @@ final class WikipediaLiveChipEnricher extends WebChipLiveEnricherPlugin {
   @override
   bool canEnrich(Uri uri) =>
       uri.host.toLowerCase().endsWith('.wikipedia.org') &&
-      uri.pathSegments.length >= 2 &&
-      uri.pathSegments[0] == 'wiki';
+      safeUriPathSegments(uri).length >= 2 &&
+      safeUriPathSegments(uri)[0] == 'wiki';
 
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
-    final slug = uri.pathSegments[1];
+    final slug = safeUriPathSegments(uri)[1];
     final fetched = await context.browserService.fetchWithSession(
       Uri.parse('https://${uri.host}/api/rest_v1/page/summary/$slug'),
     );
@@ -977,11 +978,11 @@ final class HackerNewsLiveChipEnricher extends WebChipLiveEnricherPlugin {
   @override
   bool canEnrich(Uri uri) =>
       uri.host.toLowerCase() == 'news.ycombinator.com' &&
-      uri.queryParameters['id'] != null;
+      safeUriQueryParameters(uri)['id'] != null;
 
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
-    final itemId = uri.queryParameters['id']!;
+    final itemId = safeUriQueryParameters(uri)['id']!;
     if (!RegExp(r'^\d+$').hasMatch(itemId)) return null;
     final fetched = await context.browserService.fetchWithSession(
       Uri.parse('https://hacker-news.firebaseio.com/v0/item/$itemId.json'),
@@ -1024,12 +1025,12 @@ final class PubDevLiveChipEnricher extends WebChipLiveEnricherPlugin {
   @override
   bool canEnrich(Uri uri) =>
       uri.host.toLowerCase() == 'pub.dev' &&
-      uri.pathSegments.length >= 2 &&
-      uri.pathSegments[0] == 'packages';
+      safeUriPathSegments(uri).length >= 2 &&
+      safeUriPathSegments(uri)[0] == 'packages';
 
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
-    final pkg = uri.pathSegments[1];
+    final pkg = safeUriPathSegments(uri)[1];
     final apiUri = Uri.parse('https://pub.dev/api/packages/$pkg');
     final fetched = await context.browserService.fetchWithSession(apiUri);
     if (!fetched.isOk) return null;
@@ -1080,13 +1081,13 @@ final class NpmLiveChipEnricher extends WebChipLiveEnricherPlugin {
   bool canEnrich(Uri uri) {
     final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
     return host == 'npmjs.com' &&
-        uri.pathSegments.length >= 2 &&
-        uri.pathSegments[0] == 'package';
+        safeUriPathSegments(uri).length >= 2 &&
+        safeUriPathSegments(uri)[0] == 'package';
   }
 
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
-    final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final segs = safeUriPathSegments(uri).where((s) => s.isNotEmpty).toList();
     final pkgName = segs[1].startsWith('@') && segs.length >= 3
         ? '${segs[1]}/${segs[2]}'
         : segs[1];
@@ -1133,12 +1134,16 @@ final class ArxivLiveChipEnricher extends WebChipLiveEnricherPlugin {
   bool canEnrich(Uri uri) =>
       uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '') ==
           'arxiv.org' &&
-      uri.pathSegments.length >= 2 &&
-      (uri.pathSegments[0] == 'abs' || uri.pathSegments[0] == 'pdf');
+      safeUriPathSegments(uri).length >= 2 &&
+      (safeUriPathSegments(uri)[0] == 'abs' ||
+          safeUriPathSegments(uri)[0] == 'pdf');
 
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
-    final paperId = uri.pathSegments[1].replaceFirst(RegExp(r'\.pdf$'), '');
+    final paperId = safeUriPathSegments(uri)[1].replaceFirst(
+      RegExp(r'\.pdf$'),
+      '',
+    );
     final apiUri = Uri.parse(
       'https://export.arxiv.org/api/query?id_list=${Uri.encodeQueryComponent(paperId)}',
     );

@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../infra/safe_uri.dart';
+
 /// Execution kind for a site-contextual interactive chip quick action.
 enum WebChipActionKind {
   /// Open a derived hot-path URL (e.g. PR `/files`, `/checks`, MR `/pipelines`,
@@ -302,7 +304,12 @@ final class WebChipSiteActionsRegistry {
     // 1. Check O(1)-indexed YAML action providers first so user plugins can
     //    either augment or completely override both built-in and live actions.
     for (final provider in _yamlCandidatesFor(uri)) {
-      final yamlMatched = provider.actionsFor(uri, title: title);
+      List<WebChipQuickAction>? yamlMatched;
+      try {
+        yamlMatched = provider.actionsFor(uri, title: title);
+      } on Object {
+        continue;
+      }
       if (yamlMatched == null || yamlMatched.isEmpty) continue;
       if (!provider.mergeWithFallbackActions) {
         return List<WebChipQuickAction>.unmodifiable(yamlMatched.take(6));
@@ -343,9 +350,13 @@ final class WebChipSiteActionsRegistry {
       for (final provider in _providers) {
         if (provider.id.startsWith('yaml:')) continue;
         if (provider.id == normalizedPreset) {
-          final matched = provider.actionsForAliased(uri, title: title);
-          if (matched != null && matched.isNotEmpty) {
-            return List<WebChipQuickAction>.unmodifiable(matched.take(3));
+          try {
+            final matched = provider.actionsForAliased(uri, title: title);
+            if (matched != null && matched.isNotEmpty) {
+              return List<WebChipQuickAction>.unmodifiable(matched.take(3));
+            }
+          } on Object {
+            // Fall through to generic actions on malformed URI segments.
           }
           break;
         }
@@ -353,7 +364,12 @@ final class WebChipSiteActionsRegistry {
     }
     for (final provider in _providers) {
       if (provider.id.startsWith('yaml:')) continue;
-      final matched = provider.actionsFor(uri, title: title);
+      List<WebChipQuickAction>? matched;
+      try {
+        matched = provider.actionsFor(uri, title: title);
+      } on Object {
+        continue;
+      }
       if (matched != null && matched.isNotEmpty) {
         return List<WebChipQuickAction>.unmodifiable(matched.take(3));
       }
@@ -394,7 +410,7 @@ String _originOf(Uri uri) {
 }
 
 List<String> _segs(Uri uri) =>
-    uri.pathSegments.where((s) => s.isNotEmpty).toList(growable: false);
+    safeUriPathSegments(uri).where((s) => s.isNotEmpty).toList(growable: false);
 
 bool _isDigits(String s) => s.isNotEmpty && RegExp(r'^\d+$').hasMatch(s);
 
@@ -1164,7 +1180,7 @@ final class JiraSiteActions extends WebChipSiteActionProvider {
     if (idx >= 0 && idx + 1 < segs.length) {
       key = segs[idx + 1].toUpperCase();
     } else {
-      key = uri.queryParameters['selectedIssue']?.toUpperCase();
+      key = safeUriQueryParameters(uri)['selectedIssue']?.toUpperCase();
     }
     if (key == null || !RegExp(r'^[A-Z][A-Z0-9]+-\d+$').hasMatch(key)) {
       return null;
@@ -1206,7 +1222,7 @@ final class FigmaSiteActions extends WebChipSiteActionProvider {
     if (_normHost(uri) != 'figma.com') return null;
     final segs = _segs(uri);
     if (segs.length < 2) return null;
-    final nodeId = uri.queryParameters['node-id'];
+    final nodeId = safeUriQueryParameters(uri)['node-id'];
     final protoUrl = segs[0] == 'design' || segs[0] == 'file'
         ? uri.replace(pathSegments: ['proto', ...segs.skip(1)]).toString()
         : null;

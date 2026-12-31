@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../infra/safe_uri.dart';
 import '../../services/app_settings.dart';
 import '../../services/web_chip_yaml_plugin.dart';
 import '../features/markdown/markdown_perf_cache.dart';
@@ -457,7 +458,12 @@ final class WebChipPresetRegistry extends ChangeNotifier {
       } else {
         next = nonYaml[ni++];
       }
-      final candidate = next.match(uri);
+      WebChipDescriptor? candidate;
+      try {
+        candidate = next.match(uri);
+      } on Object {
+        continue;
+      }
       if (candidate != null) {
         matched = candidate;
         break;
@@ -1013,7 +1019,7 @@ final class GitHubWebChipPlugin extends WebChipPresetPlugin {
         );
       }
       if (section == 'releases' && target == 'tag' && segs.length >= 5) {
-        final tag = Uri.decodeComponent(segs.sublist(4).join('/'));
+        final tag = safeUriDecodeComponent(segs.sublist(4).join('/'));
         return WebChipDescriptor(
           pluginId: id,
           siteName: site,
@@ -2071,7 +2077,7 @@ final class WikipediaWebChipPlugin extends WebChipPresetPlugin {
     final locale = host.endsWith('.wikipedia.org')
         ? host.split('.').first.toUpperCase()
         : 'WIKI';
-    final rawTitle = Uri.decodeComponent(segs.sublist(1).join('/'));
+    final rawTitle = safeUriDecodeComponent(segs.sublist(1).join('/'));
     final cleanTitle = rawTitle.replaceAll('_', ' ').trim();
     if (cleanTitle.isEmpty) return null;
     return WebChipDescriptor(
@@ -2108,7 +2114,7 @@ final class HackerNewsWebChipPlugin extends WebChipPresetPlugin {
   @override
   WebChipDescriptor? match(Uri uri) {
     if (_normalizeHost(uri.host) != 'news.ycombinator.com') return null;
-    final itemId = uri.queryParameters['id'];
+    final itemId = safeUriQueryParameters(uri)['id'];
     if (itemId != null && _isDigits(itemId)) {
       return WebChipDescriptor(
         pluginId: id,
@@ -2286,7 +2292,7 @@ final class YouTubeWebChipPlugin extends WebChipPresetPlugin {
     if (!isYt) return null;
 
     final segs = _nonEmptySegments(uri);
-    final ts = _formatTimestamp(uri.queryParameters['t']);
+    final ts = _formatTimestamp(safeUriQueryParameters(uri)['t']);
 
     if (host == 'youtu.be' && segs.isNotEmpty) {
       final videoId = segs[0];
@@ -2304,7 +2310,7 @@ final class YouTubeWebChipPlugin extends WebChipPresetPlugin {
       );
     }
     if (segs.isNotEmpty && segs[0] == 'watch') {
-      final videoId = uri.queryParameters['v'];
+      final videoId = safeUriQueryParameters(uri)['v'];
       if (videoId != null && videoId.isNotEmpty) {
         return WebChipDescriptor(
           pluginId: id,
@@ -2414,7 +2420,7 @@ final class FigmaWebChipPlugin extends WebChipPresetPlugin {
     final title = segs.length >= 3 && segs[2].isNotEmpty
         ? _humanizeSlug(segs[2])
         : 'Figma $kind';
-    final nodeId = uri.queryParameters['node-id'];
+    final nodeId = safeUriQueryParameters(uri)['node-id'];
     final subtitle = nodeId != null && nodeId.isNotEmpty
         ? 'Figma $kind · node $nodeId'
         : 'Figma $kind';
@@ -2528,7 +2534,7 @@ final class JiraWebChipPlugin extends WebChipPresetPlugin {
         ticket = candidate;
       }
     }
-    ticket ??= uri.queryParameters['selectedIssue']?.toUpperCase();
+    ticket ??= safeUriQueryParameters(uri)['selectedIssue']?.toUpperCase();
     if (ticket == null || !RegExp(r'^[A-Z][A-Z0-9]+-\d+$').hasMatch(ticket)) {
       if (!aliased) return null;
       return WebChipDescriptor(
@@ -2578,7 +2584,7 @@ final class NotionWebChipPlugin extends WebChipPresetPlugin {
     if (host != 'notion.so' && !host.endsWith('.notion.site')) return null;
     final segs = _nonEmptySegments(uri);
     if (segs.isEmpty) return null;
-    final rawLast = Uri.decodeComponent(segs.last);
+    final rawLast = safeUriDecodeComponent(segs.last);
     final stripped = rawLast
         .replaceFirst(RegExp(r'-?[0-9a-fA-F]{32}$'), '')
         .trim();
@@ -2742,7 +2748,7 @@ final class MajorNewsWebChipPlugin extends WebChipPresetPlugin {
 
   static String? _extractArticleSlug(List<String> segs) {
     for (var i = segs.length - 1; i >= 0; i--) {
-      final candidate = Uri.decodeComponent(segs[i])
+      final candidate = safeUriDecodeComponent(segs[i])
           .replaceFirst(RegExp(r'\.(?:html?|shtml|php|amp)$', caseSensitive: false), '')
           .replaceFirst(RegExp(r'-\d{4}-\d{2}-\d{2}$'), '')
           .replaceFirst(RegExp(r'-[0-9a-f]{8,}$', caseSensitive: false), '')
@@ -2773,7 +2779,7 @@ String _normalizeHost(String rawHost) {
   return h;
 }
 
-List<String> _nonEmptySegments(Uri uri) => uri.pathSegments
+List<String> _nonEmptySegments(Uri uri) => safeUriPathSegments(uri)
     .map((s) => s.trim())
     .where((s) => s.isNotEmpty)
     .toList(growable: false);
@@ -2781,12 +2787,7 @@ List<String> _nonEmptySegments(Uri uri) => uri.pathSegments
 bool _isDigits(String s) => s.isNotEmpty && RegExp(r'^\d+$').hasMatch(s);
 
 String _humanizeSlug(String raw) {
-  var decoded = raw;
-  try {
-    decoded = Uri.decodeComponent(raw);
-  } catch (_) {
-    // Keep raw segment if malformed percent encoding.
-  }
+  final decoded = safeUriDecodeComponent(raw);
   final words = decoded
       .replaceAll(RegExp(r'[-_+]+'), ' ')
       .replaceAll(RegExp(r'\s+'), ' ')

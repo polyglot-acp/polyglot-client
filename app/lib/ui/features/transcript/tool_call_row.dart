@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../../infra/desktop_window.dart';
+import '../../../infra/safe_uri.dart';
 import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/provider_icon.dart';
@@ -1513,7 +1514,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     final uri = Uri.tryParse(rawUrl);
     if (uri == null || uri.host.isEmpty) return rawUrl;
     final host = uri.host.replaceFirst(RegExp(r'^www\.'), '');
-    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final segments = safeUriPathSegments(uri).where((s) => s.isNotEmpty).toList();
     if (segments.isEmpty) return host;
     final tail = segments.last;
     return '$host/$tail';

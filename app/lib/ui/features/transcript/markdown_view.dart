@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../infra/desktop_window.dart';
 import '../../../infra/file_preview_loader.dart';
 import '../../../infra/platform_browser.dart';
+import '../../../infra/safe_uri.dart';
 import '../../../services/app_settings.dart';
 import '../../../session/goal_format.dart';
 import '../../design/file_icon_theme.dart';
@@ -929,7 +930,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
   static final RegExp _whitespaceRe = RegExp(r'\s+');
 
   static String _shortWebUrlLabel(Uri uri, String host) {
-    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final segments = safeUriPathSegments(uri).where((s) => s.isNotEmpty).toList();
     if (segments.isEmpty) return host;
     if (segments.length == 1) return '$host/${segments.first}';
     return '$host/…/${segments.last}';
