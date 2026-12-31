@@ -975,7 +975,7 @@ void main() {
         expect(delegate.calls.last.args['modeId'], 'plan');
 
         // POST /v1/sessions/{id}/messages caller precedence:
-        // fromSessionId > callerSessionId > X-Polyglot-Session-Id.
+        // callerSessionId > X-Polyglot-Session-Id.
         await _sendRaw(
           client,
           'POST',
@@ -986,17 +986,14 @@ void main() {
           },
           rawBody: jsonEncode(const <String, Object?>{
             'prompt': 'hello',
-            'fromSessionId': 'from-body-primary',
-            'callerSessionId': 'from-body-secondary',
+            'callerSessionId': 'from-body',
             'queueIfBusy': false,
             'timeoutSec': 45,
           }),
         );
         expect(delegate.calls.last.method, 'sendToSession');
-        expect(
-          delegate.calls.last.args['callerSessionId'],
-          'from-body-primary',
-        );
+        expect(delegate.calls.last.args['prompt'], 'hello');
+        expect(delegate.calls.last.args['callerSessionId'], 'from-body');
         expect(delegate.calls.last.args['queueIfBusy'], isFalse);
         expect(delegate.calls.last.args['timeoutSec'], 45);
 
@@ -1008,30 +1005,11 @@ void main() {
           extraHeaders: const <String, String>{
             'X-Polyglot-Session-Id': 'from-header',
           },
-          rawBody: jsonEncode(const <String, Object?>{
-            'text': 'fallback text',
-            'callerSessionId': 'from-body-secondary',
-          }),
-        );
-        expect(delegate.calls.last.args['prompt'], 'fallback text');
-        expect(
-          delegate.calls.last.args['callerSessionId'],
-          'from-body-secondary',
-        );
-        expect(delegate.calls.last.args['queueIfBusy'], isTrue);
-
-        await _sendRaw(
-          client,
-          'POST',
-          '${server.baseUrl!}/v1/sessions/sess-target/messages',
-          authHeader: auth,
-          extraHeaders: const <String, String>{
-            'X-Polyglot-Session-Id': 'from-header',
-          },
-          rawBody: jsonEncode(const <String, Object?>{'message': 'via header'}),
+          rawBody: jsonEncode(const <String, Object?>{'prompt': 'via header'}),
         );
         expect(delegate.calls.last.args['prompt'], 'via header');
         expect(delegate.calls.last.args['callerSessionId'], 'from-header');
+        expect(delegate.calls.last.args['queueIfBusy'], isTrue);
 
         // POST /v1/sessions/reap-idle empty body defaults.
         await _sendRaw(
@@ -1370,24 +1348,6 @@ void main() {
         );
         expect(delegate.calls.single.method, 'sendToSession');
         expect(delegate.calls.single.args['callerSessionId'], 'sess-verified');
-
-        // On unscoped /mcp without header, polyglot_send_to_session falls back to args.fromSessionId.
-        delegate.calls.clear();
-        await _callMcpTool(
-          client,
-          server,
-          path: '/mcp',
-          name: 'polyglot_send_to_session',
-          arguments: const <String, Object?>{
-            'sessionId': 'sess-target',
-            'prompt': 'hi',
-            'fromSessionId': 'sess-unscoped-arg',
-          },
-        );
-        expect(
-          delegate.calls.single.args['callerSessionId'],
-          'sess-unscoped-arg',
-        );
       },
     );
   });
@@ -1500,7 +1460,7 @@ void main() {
           path: '/mcp/sessions/sess-1/branches/br-default',
           name: 'polyglot_branch_return',
           arguments: const <String, Object?>{
-            'message': 'Fallback summary text',
+            'summary': 'Agent branch conclusion',
             'landedBy': 'user',
             'switchAdopted': true,
           },
@@ -1510,7 +1470,7 @@ void main() {
         expect(delegate.calls.single.args, const <String, Object?>{
           'sessionId': 'sess-1',
           'branchId': 'br-default',
-          'summary': 'Fallback summary text',
+          'summary': 'Agent branch conclusion',
           'disposeUpstream': true,
           'switchAdopted': true,
           'landedBy': 'agent',
