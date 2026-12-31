@@ -5,7 +5,7 @@ import 'local_api_contracts.dart';
 
 /// HTTP+JSON REST router for `/v1/*` endpoints served by
 /// `PolyglotLocalApiServer` (projects, worktrees, sessions, search, diffs,
-/// idle-session reaping, and legacy `/v1/folders` aliases).
+/// and idle-session reaping).
 final class LocalApiRestRouter {
   const LocalApiRestRouter({required this.delegate});
 
@@ -26,7 +26,7 @@ final class LocalApiRestRouter {
       return;
     }
 
-    if (resource == 'projects' || resource == 'folders') {
+    if (resource == 'projects') {
       final handled = await _handleProjectsResource(
         request,
         restSegments,
@@ -88,11 +88,6 @@ final class LocalApiRestRouter {
       return true;
     }
 
-    if (restSegments.length == 2 && restSegments[1] == 'search') {
-      await _handleSessionSearch(request, method);
-      return true;
-    }
-
     if (restSegments.length == 2) {
       await _handleProjectById(
         request,
@@ -102,21 +97,13 @@ final class LocalApiRestRouter {
       return true;
     }
 
-    if (restSegments.length == 3) {
-      final id = Uri.decodeComponent(restSegments[1]);
-      final sub = restSegments[2];
-      if (sub == 'worktrees' || sub == 'workspaces') {
-        await _handleProjectWorktrees(request, id, method);
-        return true;
-      }
-      if (sub == 'transcript') {
-        await _handleSessionTranscript(request, id, method);
-        return true;
-      }
-      if (sub == 'diffs') {
-        await _handleSessionDiffs(request, id, method);
-        return true;
-      }
+    if (restSegments.length == 3 && restSegments[2] == 'worktrees') {
+      await _handleProjectWorktrees(
+        request,
+        Uri.decodeComponent(restSegments[1]),
+        method,
+      );
+      return true;
     }
 
     return false;
@@ -469,7 +456,6 @@ final class LocalApiRestRouter {
       return;
     }
     final rawFrom =
-        body['fromSessionId'] ??
         body['callerSessionId'] ??
         request.headers.value('x-polyglot-session-id');
     final rawTimeout = body['timeoutSec'];

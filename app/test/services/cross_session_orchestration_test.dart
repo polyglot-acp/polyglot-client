@@ -574,7 +574,7 @@ void main() {
           bearerToken: apiServer.authToken!,
           payload: <String, Object?>{
             'prompt': 'Hello via REST',
-            'fromSessionId': sessionA.state.id,
+            'callerSessionId': sessionA.state.id,
             'waitForTurn': true,
           },
         );

@@ -345,10 +345,6 @@ final class LocalApiMcpExecutor {
     }
     final rawSessionId = args['sessionId'] ?? args['id'];
     final rawWs = args['workspacePath'] ?? args['folderPath'];
-    // Prefer server-verified MCP session ID; only fall back to explicit
-    // argument when invoked via the unscoped /mcp endpoint.
-    final effectiveCaller =
-        callerSessionId ?? _nonEmptyTrimmed(args['fromSessionId']);
     return delegate.sendToSession(
       sessionId: _nonEmptyTrimmed(rawSessionId),
       projectId: _optionalString(args, 'projectId'),
@@ -357,7 +353,7 @@ final class LocalApiMcpExecutor {
       title: _optionalString(args, 'title'),
       prompt: prompt,
       callerNodeId: callerNodeId,
-      callerSessionId: effectiveCaller,
+      callerSessionId: callerSessionId,
       notifyParentOnComplete: _optionalBool(args, 'notifyParentOnComplete'),
       waitForTurn: args['waitForTurn'] == true,
       timeoutSec: _optionalInt(args, 'timeoutSec'),
