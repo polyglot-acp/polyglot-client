@@ -309,8 +309,8 @@ final class WorkspaceService extends ChangeNotifier {
     if (_disposed) return const <GitWorktreeEntry>[];
     _worktreeCache[project.id] = discovered;
 
-    final rootExists = _directoryExistsSyncSafe(project.rootPath);
-    final healedRoot = !rootExists
+    final rootProbe = _probeDirectorySync(project.rootPath);
+    final healedRoot = rootProbe == _DirectoryProbeState.missing
         ? GitWorktreeInspector.resolveBestSurvivingRoot(discovered)
         : null;
     final effectiveRoot = healedRoot ?? project.rootPath;
@@ -938,17 +938,25 @@ final class WorkspaceService extends ChangeNotifier {
         continue;
       }
       final worktreesDir = p.join(commonDir, 'worktrees');
-      final worktreesExists = _directoryExistsSyncSafe(worktreesDir);
+      final worktreesProbe = _probeDirectorySync(worktreesDir);
+      final worktreesExists = worktreesProbe == _DirectoryProbeState.exists;
       final existing = _worktreeWatchers[project.id];
       if (existing != null && _samePath(existing.gitCommonDir, commonDir)) {
-        if (existing.watchingWorktreesDir == worktreesExists) {
+        if (worktreesProbe == _DirectoryProbeState.missing) {
+          // Directory confirmed absent: release any handle and clear a prior
+          // stream-error latch so future `git worktree add` recreations attach.
+          existing.detachWorktreesSub();
+          existing.worktreesWatchFailed = false;
           continue;
         }
-        if (!worktreesExists) {
+        if (worktreesProbe == _DirectoryProbeState.probeFailed) {
           // Release only the recursive `worktrees` watcher handle immediately
           // so Windows can finish deleting a STATUS_DELETE_PENDING directory,
-          // while keeping `<gitCommonDir>` watched for future recreations.
+          // while keeping `<gitCommonDir>` watched and preserving any latch.
           existing.detachWorktreesSub();
+          continue;
+        }
+        if (existing.watchingWorktreesDir || existing.worktreesWatchFailed) {
           continue;
         }
         _attachWorktreesSub(
@@ -995,6 +1003,7 @@ final class WorkspaceService extends ChangeNotifier {
               final name = p.basename(event.path);
               if (name == 'worktrees' || name == 'HEAD') {
                 if (name == 'worktrees') {
+                  handle.worktreesWatchFailed = false;
                   try {
                     _syncWorktreeWatchers();
                   } on FileSystemException {
@@ -1061,6 +1070,7 @@ final class WorkspaceService extends ChangeNotifier {
                   handle.worktreesEpoch != epoch) {
                 return;
               }
+              handle.worktreesWatchFailed = true;
               handle.detachWorktreesSub();
               _scheduleWorktreeRefresh(projectId);
             },
@@ -1070,6 +1080,7 @@ final class WorkspaceService extends ChangeNotifier {
                   handle.worktreesEpoch != epoch) {
                 return;
               }
+              handle.worktreesWatchFailed = true;
               handle.detachWorktreesSub();
               _scheduleWorktreeRefresh(projectId);
             },
@@ -1082,22 +1093,28 @@ final class WorkspaceService extends ChangeNotifier {
     }
   }
 
-  /// Safely checks whether [dirPath] currently exists as a directory.
-  ///
-  /// On Windows, an external `git worktree remove` on a watched directory can
-  /// place it in `STATUS_DELETE_PENDING`, where `Directory.existsSync()` throws
-  /// `FileSystemException` (`OS Error: Access is denied, errno = 5`) instead of
-  /// returning `false`. Treat any [FileSystemException] during read-only
-  /// existence probing as absent so watcher reconciliation releases stale
-  /// handles cleanly and never throws uncaught exceptions out of stream
-  /// callbacks.
-  static bool _directoryExistsSyncSafe(String dirPath) {
+  /// Probes [dirPath] with three-state semantics so callers can distinguish a
+  /// confirmed missing directory from a transient [FileSystemException] (such
+  /// as Win32 `STATUS_DELETE_PENDING` / `OS Error: Access is denied, errno 5`).
+  static _DirectoryProbeState _probeDirectorySync(String dirPath) {
     try {
-      return Directory(dirPath).existsSync();
+      return Directory(dirPath).existsSync()
+          ? _DirectoryProbeState.exists
+          : _DirectoryProbeState.missing;
     } on FileSystemException {
-      return false;
+      return _DirectoryProbeState.probeFailed;
     }
   }
+
+  /// Safely checks whether [dirPath] currently exists as a directory.
+  ///
+  /// For read-only display/watcher probing, treats transient
+  /// [FileSystemException]s as absent so watcher reconciliation releases stale
+  /// handles cleanly and never throws uncaught exceptions out of stream
+  /// callbacks. Callers performing destructive or persistent mutations (such as
+  /// `rootPath` auto-healing) must use [_probeDirectorySync] directly.
+  static bool _directoryExistsSyncSafe(String dirPath) =>
+      _probeDirectorySync(dirPath) == _DirectoryProbeState.exists;
 
   void _scheduleWorktreeRefresh(String projectId) {
     if (_disposed) return;
@@ -1139,6 +1156,8 @@ final class WorkspaceService extends ChangeNotifier {
   }
 }
 
+enum _DirectoryProbeState { exists, missing, probeFailed }
+
 final class _ProjectWorktreeWatchHandle {
   _ProjectWorktreeWatchHandle({required this.gitCommonDir});
 
@@ -1146,6 +1165,13 @@ final class _ProjectWorktreeWatchHandle {
   StreamSubscription<FileSystemEvent>? commonSub;
   StreamSubscription<FileSystemEvent>? worktreesSub;
   int worktreesEpoch = 0;
+
+  /// Latched when `worktreesSub` terminates with a stream error/close so
+  /// `_syncWorktreeWatchers` does not enter an unbounded detach -> refresh ->
+  /// re-attach loop while the directory remains unreadable. Cleared only when
+  /// `<gitCommonDir>` observes a `worktrees` event or the directory is
+  /// confirmed absent ([_DirectoryProbeState.missing]).
+  bool worktreesWatchFailed = false;
 
   bool get watchingWorktreesDir => worktreesSub != null;
 
