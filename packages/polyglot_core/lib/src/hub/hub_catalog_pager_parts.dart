@@ -1,22 +1,58 @@
-part of 'hub_catalog_pager.dart';
+import 'dart:convert';
+import 'dart:typed_data';
 
+import '../hooks/hook_hmac.dart';
+import 'hub_catalog_projection_helpers.dart';
+import 'hub_catalog_types.dart';
+
+// ============================================================================
+// Pure JSON Coercion & Status Helpers (Internal to Catalog Pager)
+// ============================================================================
+
+Map<String, Object?> catalogAsMap(Object? raw) {
+  if (raw is Map<String, Object?>) return raw;
+  if (raw is Map) return raw.map((k, v) => MapEntry(k.toString(), v));
+  return const <String, Object?>{};
+}
+
+List<Map<String, Object?>> catalogAsMapList(Object? raw) {
+  if (raw is! List) return const <Map<String, Object?>>[];
+  final out = <Map<String, Object?>>[];
+  for (final item in raw) {
+    if (item is Map) out.add(catalogAsMap(item));
+  }
+  return out;
+}
+
+String catalogStr(Object? raw, [String fallback = '']) =>
+    raw is String ? raw : fallback;
+
+String? catalogOptStr(Object? raw) => raw is String ? raw : null;
+
+int? catalogOptInt(Object? raw) =>
+    raw is int ? raw : (raw is num ? raw.toInt() : null);
+
+bool isRunningToolStatus(String status) {
+  final s = status.trim().toLowerCase();
+  return s == 'pending' || s == 'in_progress';
+}
 
 // ============================================================================
 // Internal Part Extraction & UTF-8 Slicing Engine
 // ============================================================================
 
-String? _rawEntrySliceableProse(Map<String, Object?> raw) {
+String? rawEntrySliceableProse(Map<String, Object?> raw) {
   final type = raw['type'];
   if (type == 'user_prompt' || type == 'assistant_message') {
-    return _str(raw['text']);
+    return catalogStr(raw['text']);
   }
   if (type == 'compaction' || type == 'child_completion') {
-    return _optStr(raw['summary']);
+    return catalogOptStr(raw['summary']);
   }
   return null;
 }
 
-int? _catalogEntryProseByteLen(CatalogEntry entry) => switch (entry) {
+int? catalogEntryProseByteLen(CatalogEntry entry) => switch (entry) {
   UserPromptCatalogEntry(:final text) => utf8.encode(text).length,
   AssistantMessageCatalogEntry(:final text) => utf8.encode(text).length,
   CompactionCatalogEntry(:final summary) =>
@@ -27,7 +63,7 @@ int? _catalogEntryProseByteLen(CatalogEntry entry) => switch (entry) {
 };
 
 ({CatalogEntry entry, CatalogPageCursor? nextCursor})
-_sliceCatalogEntryBackward(
+sliceCatalogEntryBackward(
   CatalogEntry entry,
   int endByte,
   bool Function(CatalogEntry candidate, CatalogPageCursor? nextCursor) fits,
@@ -105,7 +141,7 @@ _sliceCatalogEntryBackward(
   return buildWithStart(best);
 }
 
-void _expandOversizedDeltaOp({
+void expandOversizedDeltaOp({
   required String sessionId,
   required int sizingSeq,
   required int coalesceWindowMs,
@@ -128,10 +164,10 @@ void _expandOversizedDeltaOp({
     return;
   }
 
-  final kind = _str(op['op']);
+  final kind = catalogStr(op['op']);
   if (kind == 'subagents_replace') {
     var records = boundCatalogSubagents(
-      _asMapList(op['subagents'])
+      catalogAsMapList(op['subagents'])
           .map(SubagentRecord.fromJson)
           .toList(growable: false),
     );
@@ -150,7 +186,7 @@ void _expandOversizedDeltaOp({
     return;
   }
   if (kind == 'entry_append' || kind == 'entry_update') {
-    final entryMap = _asMap(op['entry']);
+    final entryMap = catalogAsMap(op['entry']);
     final entry = CatalogEntry.fromJson(entryMap);
     final String? fullText;
     final bool supportsTextAppend;
@@ -182,7 +218,7 @@ void _expandOversizedDeltaOp({
         ? <String, Object?>{'op': 'entry_append', 'entry': e.toJson()}
         : <String, Object?>{
             'op': 'entry_update',
-            'entryId': _str(op['entryId'], e.id),
+            'entryId': catalogStr(op['entryId'], e.id),
             'entry': e.toJson(),
           };
     CatalogEntry withHead(int endByte) {
@@ -239,9 +275,9 @@ void _expandOversizedDeltaOp({
   }
 
   if (kind == 'text_append') {
-    final eid = _str(op['entryId']);
-    final field = _str(op['field'], 'text');
-    final bytes = Uint8List.fromList(utf8.encode(_str(op['delta'])));
+    final eid = catalogStr(op['entryId']);
+    final field = catalogStr(op['field'], 'text');
+    final bytes = Uint8List.fromList(utf8.encode(catalogStr(op['delta'])));
     final isStreaming = op['isStreaming'] is bool ? op['isStreaming'] : null;
     var off = 0;
     while (off < bytes.length) {
@@ -270,7 +306,11 @@ void _expandOversizedDeltaOp({
   out.add(op);
 }
 
-sealed class _RawDetailPart {
+/// Stateless extracted detail part representation used by
+/// `CatalogProjectionState` for hashing, summarizing, and 256 KiB UTF-8
+/// boundary slicing (`ADR 0007 §4.5`).
+
+sealed class RawDetailPart {
   DetailKind get kind;
 
   bool get isSliceable => kind != DetailKind.image;
@@ -304,7 +344,7 @@ sealed class _RawDetailPart {
   });
 }
 
-final class _TextRawPart extends _RawDetailPart {
+final class _TextRawPart extends RawDetailPart {
   _TextRawPart({
     required this.kind,
     required this.text,
@@ -491,7 +531,7 @@ final class _TextRawPart extends _RawDetailPart {
   }
 }
 
-final class _DiffRawPart extends _RawDetailPart {
+final class _DiffRawPart extends RawDetailPart {
   _DiffRawPart({
     required this.path,
     required this.isDeleted,
@@ -737,7 +777,7 @@ final class _DiffRawPart extends _RawDetailPart {
   }
 }
 
-final class _ImageRawPart extends _RawDetailPart {
+final class _ImageRawPart extends RawDetailPart {
   _ImageRawPart({
     required this.assetId,
     required this.mimeType,
@@ -817,7 +857,7 @@ final class _ImageRawPart extends _RawDetailPart {
   return (encoding: DetailTextEncoding.json, data: jsonEncode(value));
 }
 
-List<_RawDetailPart> _extractToolCallParts({
+List<RawDetailPart> extractToolCallParts({
   required String sessionId,
   required String entryId,
   required String? traceEntryId,
@@ -825,7 +865,7 @@ List<_RawDetailPart> _extractToolCallParts({
   required Object? rawOutput,
   required List<Object?> rawContent,
 }) {
-  final parts = <_RawDetailPart>[];
+  final parts = <RawDetailPart>[];
 
   // 1. tool_input
   if (rawInput != null) {
@@ -842,10 +882,10 @@ List<_RawDetailPart> _extractToolCallParts({
   }
 
   final exactImageRefs = <String, String>{};
-  final terminalParts = <_RawDetailPart>[];
-  final diffParts = <_RawDetailPart>[];
-  final contentTextOutputs = <_RawDetailPart>[];
-  final imageParts = <_RawDetailPart>[];
+  final terminalParts = <RawDetailPart>[];
+  final diffParts = <RawDetailPart>[];
+  final contentTextOutputs = <RawDetailPart>[];
+  final imageParts = <RawDetailPart>[];
 
   var imgIdx = 0;
   for (final rawBlock in rawContent) {
@@ -855,16 +895,16 @@ List<_RawDetailPart> _extractToolCallParts({
       terminalParts.add(
         _TextRawPart(
           kind: DetailKind.terminal,
-          terminalId: _str(rawBlock['terminalId']),
-          terminalCommand: _optStr(rawBlock['command']),
-          terminalExitCode: _optInt(rawBlock['exitCode']),
-          text: _str(rawBlock['output']),
+          terminalId: catalogStr(rawBlock['terminalId']),
+          terminalCommand: catalogOptStr(rawBlock['command']),
+          terminalExitCode: catalogOptInt(rawBlock['exitCode']),
+          text: catalogStr(rawBlock['output']),
         ),
       );
     } else if (bType == 'diff') {
-      final path = _str(rawBlock['path']);
-      final oldText = _optStr(rawBlock['oldText']);
-      final newText = _str(rawBlock['newText']);
+      final path = catalogStr(rawBlock['path']);
+      final oldText = catalogOptStr(rawBlock['oldText']);
+      final newText = catalogStr(rawBlock['newText']);
       final counts = countDiffLines(oldText, newText);
       diffParts.add(
         _DiffRawPart(
@@ -881,7 +921,7 @@ List<_RawDetailPart> _extractToolCallParts({
       if (inner is! Map) continue;
       final cType = inner['type'];
       if (cType == 'image') {
-        final data = _str(inner['data']);
+        final data = catalogStr(inner['data']);
         final assetId = 'img-$imgIdx';
         imgIdx++;
         if (data.isNotEmpty && !exactImageRefs.containsKey(data)) {
@@ -897,7 +937,7 @@ List<_RawDetailPart> _extractToolCallParts({
           sha = null;
           byteSize = estimateBase64DecodedBytes(data);
         }
-        final rawMime = _str(inner['mimeType']).trim();
+        final rawMime = catalogStr(inner['mimeType']).trim();
         imageParts.add(
           _ImageRawPart(
             assetId: assetId,
@@ -913,7 +953,7 @@ List<_RawDetailPart> _extractToolCallParts({
           ),
         );
       } else if (cType == 'text') {
-        final text = _str(inner['text']);
+        final text = catalogStr(inner['text']);
         if (text.isNotEmpty) {
           contentTextOutputs.add(
             _TextRawPart(
@@ -926,7 +966,7 @@ List<_RawDetailPart> _extractToolCallParts({
         }
       } else if (cType == 'resource') {
         final resource = inner['resource'];
-        final text = resource is Map ? _optStr(resource['text']) : null;
+        final text = resource is Map ? catalogOptStr(resource['text']) : null;
         if (text != null && text.isNotEmpty) {
           contentTextOutputs.add(
             _TextRawPart(
@@ -938,8 +978,8 @@ List<_RawDetailPart> _extractToolCallParts({
           );
         }
       } else if (cType == 'resource_link') {
-        final name = _str(inner['name']);
-        final uri = _str(inner['uri']);
+        final name = catalogStr(inner['name']);
+        final uri = catalogStr(inner['uri']);
         contentTextOutputs.add(
           _TextRawPart(
             kind: DetailKind.toolOutput,
@@ -980,29 +1020,29 @@ List<_RawDetailPart> _extractToolCallParts({
   return parts;
 }
 
-List<_RawDetailPart> _extractThoughtParts(String text) => text.isEmpty
-    ? const <_RawDetailPart>[]
-    : <_RawDetailPart>[_TextRawPart(kind: DetailKind.thought, text: text)];
+List<RawDetailPart> extractThoughtParts(String text) => text.isEmpty
+    ? const <RawDetailPart>[]
+    : <RawDetailPart>[_TextRawPart(kind: DetailKind.thought, text: text)];
 
-List<_RawDetailPart> _extractLocalShellParts(String stdout, String stderr) =>
-    <_RawDetailPart>[
+List<RawDetailPart> extractLocalShellParts(String stdout, String stderr) =>
+    <RawDetailPart>[
       if (stdout.isNotEmpty)
         _TextRawPart(kind: DetailKind.shellStdout, text: stdout),
       if (stderr.isNotEmpty)
         _TextRawPart(kind: DetailKind.shellStderr, text: stderr),
     ];
 
-List<_RawDetailPart> _extractPermissionParts(
+List<RawDetailPart> extractPermissionParts(
   String sessionId,
   String approvalId,
   Map<String, Object?> perm,
 ) {
   final tc = perm['toolCall'];
-  final tcMap = tc is Map ? _asMap(tc) : const <String, Object?>{};
+  final tcMap = tc is Map ? catalogAsMap(tc) : const <String, Object?>{};
   final rawContent = tcMap['content'] is List
       ? List<Object?>.from(tcMap['content']! as List)
       : const <Object?>[];
-  final parts = _extractToolCallParts(
+  final parts = extractToolCallParts(
     sessionId: sessionId,
     entryId: approvalId,
     traceEntryId: null,
@@ -1025,12 +1065,12 @@ List<_RawDetailPart> _extractPermissionParts(
   return parts;
 }
 
-List<_RawDetailPart> _extractCrossSessionDispatchParts(
+List<RawDetailPart> extractCrossSessionDispatchParts(
   Map<String, Object?> dispatch,
 ) {
-  final prompt = _str(dispatch['prompt']);
-  if (prompt.isEmpty) return const <_RawDetailPart>[];
-  return <_RawDetailPart>[
+  final prompt = catalogStr(dispatch['prompt']);
+  if (prompt.isEmpty) return const <RawDetailPart>[];
+  return <RawDetailPart>[
     _TextRawPart(
       kind: DetailKind.toolInput,
       encoding: DetailTextEncoding.text,
@@ -1039,29 +1079,29 @@ List<_RawDetailPart> _extractCrossSessionDispatchParts(
   ];
 }
 
-List<_RawDetailPart> _extractApprovalParts(
+List<RawDetailPart> extractApprovalParts(
   String sessionId,
   Map<String, Object?> rawApproval,
 ) {
-  final kind = _str(rawApproval['kind']);
-  final approvalId = _str(rawApproval['approvalId']);
+  final kind = catalogStr(rawApproval['kind']);
+  final approvalId = catalogStr(rawApproval['approvalId']);
   if (kind == 'permission' && rawApproval['permission'] is Map) {
-    return _extractPermissionParts(
+    return extractPermissionParts(
       sessionId,
       approvalId,
-      _asMap(rawApproval['permission']),
+      catalogAsMap(rawApproval['permission']),
     );
   }
   if (kind == 'cross_session_dispatch' &&
       rawApproval['crossSessionDispatch'] is Map) {
-    return _extractCrossSessionDispatchParts(
-      _asMap(rawApproval['crossSessionDispatch']),
+    return extractCrossSessionDispatchParts(
+      catalogAsMap(rawApproval['crossSessionDispatch']),
     );
   }
-  return const <_RawDetailPart>[];
+  return const <RawDetailPart>[];
 }
 
-List<DetailPartSummary> _summarizeParts(List<_RawDetailPart> parts) {
+List<DetailPartSummary> summarizeDetailParts(List<RawDetailPart> parts) {
   final order = <DetailKind>[];
   final totals = <DetailKind, ({int bytes, int count})>{};
   for (final p in parts) {
@@ -1088,8 +1128,8 @@ List<DetailPartSummary> _summarizeParts(List<_RawDetailPart> parts) {
 }
 
 ({List<DetailPageItem> items, DetailPageCursor? nextCursor})
-_packDetailPartsIntoBudget({
-  required List<({_RawDetailPart part, String gen})> parts,
+packDetailPartsIntoBudget({
+  required List<({RawDetailPart part, String gen})> parts,
   required int startPartIdx,
   required int startOffset,
   required bool firstItemReplaced,

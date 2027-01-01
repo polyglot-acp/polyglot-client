@@ -4,41 +4,11 @@ import 'dart:typed_data';
 
 import '../hooks/hook_hmac.dart';
 import 'host_turn_meta.dart';
+import 'hub_catalog_pager_parts.dart';
 import 'hub_catalog_projection_helpers.dart';
 import 'hub_catalog_types.dart';
 
-part 'hub_catalog_pager_detail.dart';
-part 'hub_catalog_pager_parts.dart';
-
 const int _kMaxTrackedEntries = 4096;
-
-Map<String, Object?> _asMap(Object? raw) {
-  if (raw is Map<String, Object?>) return raw;
-  if (raw is Map) return raw.map((k, v) => MapEntry(k.toString(), v));
-  return const <String, Object?>{};
-}
-
-List<Map<String, Object?>> _asMapList(Object? raw) {
-  if (raw is! List) return const <Map<String, Object?>>[];
-  final out = <Map<String, Object?>>[];
-  for (final item in raw) {
-    if (item is Map) out.add(_asMap(item));
-  }
-  return out;
-}
-
-String _str(Object? raw, [String fallback = '']) =>
-    raw is String ? raw : fallback;
-
-String? _optStr(Object? raw) => raw is String ? raw : null;
-
-int? _optInt(Object? raw) =>
-    raw is int ? raw : (raw is num ? raw.toInt() : null);
-
-bool _isRunningToolStatus(String status) {
-  final s = status.trim().toLowerCase();
-  return s == 'pending' || s == 'in_progress';
-}
 
 /// Source object passed to [CatalogProjectionState.buildEntryDetailPage].
 sealed class CatalogDetailSource {
@@ -140,20 +110,20 @@ final class CatalogProjectionState {
     required Map<String, Object?> rawEntry,
     required int seq,
   }) {
-    final type = _str(rawEntry['type']);
-    final id = _str(rawEntry['id'], 'entry-$seq');
-    final timestamp = _str(
+    final type = catalogStr(rawEntry['type']);
+    final id = catalogStr(rawEntry['id'], 'entry-$seq');
+    final timestamp = catalogStr(
       rawEntry['timestamp'],
       DateTime.fromMillisecondsSinceEpoch(0, isUtc: true).toIso8601String(),
     );
-    final branchId = _optStr(rawEntry['branchId']);
+    final branchId = catalogOptStr(rawEntry['branchId']);
     final detached = rawEntry['detached'] == true;
-    final detachedAtEpoch = _optInt(rawEntry['detachedAtEpoch']);
+    final detachedAtEpoch = catalogOptInt(rawEntry['detachedAtEpoch']);
     final turnMeta = HostTurnMeta.tryFromJson(rawEntry['turnMeta']);
 
     switch (type) {
       case 'user_prompt':
-        final text = _str(rawEntry['text']);
+        final text = catalogStr(rawEntry['text']);
         return UserPromptCatalogEntry(
           id: id,
           seq: seq,
@@ -161,20 +131,20 @@ final class CatalogProjectionState {
           text: text,
           textSlice: TextByteSlice.fullByteLength(utf8.encode(text).length),
           attachments: sanitizeWireAttachments(rawEntry['attachments']),
-          invokedSkillLabel: _optStr(rawEntry['invokedSkillLabel']),
-          compatNotice: _optStr(rawEntry['compatNotice']),
+          invokedSkillLabel: catalogOptStr(rawEntry['invokedSkillLabel']),
+          compatNotice: catalogOptStr(rawEntry['compatNotice']),
           isSteered: rawEntry['isSteered'] == true,
-          sourceSessionId: _optStr(rawEntry['sourceSessionId']),
-          sourceSessionTitle: _optStr(rawEntry['sourceSessionTitle']),
-          delegationDepth: _optInt(rawEntry['delegationDepth']),
+          sourceSessionId: catalogOptStr(rawEntry['sourceSessionId']),
+          sourceSessionTitle: catalogOptStr(rawEntry['sourceSessionTitle']),
+          delegationDepth: catalogOptInt(rawEntry['delegationDepth']),
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
           turnMeta: turnMeta,
         );
       case 'assistant_message':
-        final text = _str(rawEntry['text']);
-        final rawTrace = _asMapList(rawEntry['landedTrace']);
+        final text = catalogStr(rawEntry['text']);
+        final rawTrace = catalogAsMapList(rawEntry['landedTrace']);
         final catalogTrace = <LandedTraceCatalogEntry>[];
         for (var i = 0; i < rawTrace.length; i++) {
           final projected = _projectLandedTraceEntry(
@@ -192,32 +162,32 @@ final class CatalogProjectionState {
           text: text,
           textSlice: TextByteSlice.fullByteLength(utf8.encode(text).length),
           isStreaming: rawEntry['isStreaming'] == true,
-          messageId: _optStr(rawEntry['messageId']),
-          agentId: _optStr(rawEntry['agentId']),
-          modelId: _optStr(rawEntry['modelId']),
-          modelLabel: _optStr(rawEntry['modelLabel']),
+          messageId: catalogOptStr(rawEntry['messageId']),
+          agentId: catalogOptStr(rawEntry['agentId']),
+          modelId: catalogOptStr(rawEntry['modelId']),
+          modelLabel: catalogOptStr(rawEntry['modelLabel']),
           turnUsage: rawEntry['turnUsage'] is Map
-              ? _asMap(rawEntry['turnUsage'])
+              ? catalogAsMap(rawEntry['turnUsage'])
               : null,
-          turnDurationMs: _optInt(rawEntry['turnDurationMs']),
-          summaryOfBranchId: _optStr(rawEntry['summaryOfBranchId']),
-          landedBy: _optStr(rawEntry['landedBy']),
-          mergeGroupId: _optStr(rawEntry['mergeGroupId']),
+          turnDurationMs: catalogOptInt(rawEntry['turnDurationMs']),
+          summaryOfBranchId: catalogOptStr(rawEntry['summaryOfBranchId']),
+          landedBy: catalogOptStr(rawEntry['landedBy']),
+          mergeGroupId: catalogOptStr(rawEntry['mergeGroupId']),
           landedTrace: List<LandedTraceCatalogEntry>.unmodifiable(catalogTrace),
           branchId: branchId,
-          subagentId: _optStr(rawEntry['subagentId']),
+          subagentId: catalogOptStr(rawEntry['subagentId']),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
           turnMeta: turnMeta,
         );
       case 'tool_call':
         final key = '$sessionId/$id';
-        final status = _str(rawEntry['status'], 'pending');
-        final isRunning = _isRunningToolStatus(status);
+        final status = catalogStr(rawEntry['status'], 'pending');
+        final isRunning = isRunningToolStatus(status);
         final rawContent = rawEntry['content'] is List
             ? List<Object?>.from(rawEntry['content']! as List)
             : const <Object?>[];
-        final extracted = _extractToolCallParts(
+        final extracted = extractToolCallParts(
           sessionId: sessionId,
           entryId: id,
           traceEntryId: null,
@@ -226,10 +196,10 @@ final class CatalogProjectionState {
           rawContent: rawContent,
         );
         final resolved = _resolveTags(key, isRunning, extracted);
-        final details = _summarizeParts(extracted);
+        final details = summarizeDetailParts(extracted);
         final changedFiles = extractChangedFilesFromRawContent(rawContent);
-        final title = _str(rawEntry['title']);
-        final explicitToolName = _optStr(rawEntry['toolName']);
+        final title = catalogStr(rawEntry['title']);
+        final explicitToolName = catalogOptStr(rawEntry['toolName']);
         final toolName =
             (explicitToolName != null && explicitToolName.trim().isNotEmpty)
             ? explicitToolName.trim()
@@ -244,29 +214,29 @@ final class CatalogProjectionState {
           id: id,
           seq: seq,
           timestamp: timestamp,
-          toolCallId: _str(rawEntry['toolCallId'], id),
+          toolCallId: catalogStr(rawEntry['toolCallId'], id),
           title: title,
-          kind: ToolCallKind.fromRaw(_optStr(rawEntry['kind'])),
+          kind: ToolCallKind.fromRaw(catalogOptStr(rawEntry['kind'])),
           status: status,
-          durationMs: _optInt(rawEntry['durationMs']),
+          durationMs: catalogOptInt(rawEntry['durationMs']),
           changedFiles: changedFiles,
           details: details,
           detailTag: resolved.detailTag,
-          agentId: _optStr(rawEntry['agentId']),
+          agentId: catalogOptStr(rawEntry['agentId']),
           toolName: toolName,
           portal: portal,
           branchId: branchId,
-          subagentId: _optStr(rawEntry['subagentId']),
+          subagentId: catalogOptStr(rawEntry['subagentId']),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
           turnMeta: turnMeta,
         );
       case 'thought':
         final key = '$sessionId/$id';
-        final startedAt = _str(rawEntry['startedAt'], timestamp);
-        final completedAt = _optStr(rawEntry['completedAt']);
+        final startedAt = catalogStr(rawEntry['startedAt'], timestamp);
+        final completedAt = catalogOptStr(rawEntry['completedAt']);
         final isRunning = completedAt == null;
-        final extracted = _extractThoughtParts(_str(rawEntry['text']));
+        final extracted = extractThoughtParts(catalogStr(rawEntry['text']));
         final resolved = _resolveTags(key, isRunning, extracted);
         return ThoughtCatalogEntry(
           id: id,
@@ -275,15 +245,15 @@ final class CatalogProjectionState {
           startedAt: startedAt,
           completedAt: completedAt,
           durationMs:
-              _optInt(rawEntry['durationMs']) ??
+              catalogOptInt(rawEntry['durationMs']) ??
               computeDurationMs(startedAt, completedAt),
-          details: _summarizeParts(extracted),
+          details: summarizeDetailParts(extracted),
           detailTag: resolved.detailTag,
-          agentId: _optStr(rawEntry['agentId']),
-          modelId: _optStr(rawEntry['modelId']),
-          modelLabel: _optStr(rawEntry['modelLabel']),
+          agentId: catalogOptStr(rawEntry['agentId']),
+          modelId: catalogOptStr(rawEntry['modelId']),
+          modelLabel: catalogOptStr(rawEntry['modelLabel']),
           branchId: branchId,
-          subagentId: _optStr(rawEntry['subagentId']),
+          subagentId: catalogOptStr(rawEntry['subagentId']),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
           turnMeta: turnMeta,
@@ -291,23 +261,23 @@ final class CatalogProjectionState {
       case 'local_shell':
         final key = '$sessionId/$id';
         final isRunning = rawEntry['isRunning'] == true;
-        final extracted = _extractLocalShellParts(
-          _str(rawEntry['stdout']),
-          _str(rawEntry['stderr']),
+        final extracted = extractLocalShellParts(
+          catalogStr(rawEntry['stdout']),
+          catalogStr(rawEntry['stderr']),
         );
         final resolved = _resolveTags(key, isRunning, extracted);
         return LocalShellCatalogEntry(
           id: id,
           seq: seq,
           timestamp: timestamp,
-          command: _str(rawEntry['command']),
-          workingDirectory: _str(rawEntry['workingDirectory']),
-          exitCode: _optInt(rawEntry['exitCode']),
+          command: catalogStr(rawEntry['command']),
+          workingDirectory: catalogStr(rawEntry['workingDirectory']),
+          exitCode: catalogOptInt(rawEntry['exitCode']),
           isRunning: isRunning,
-          durationMs: _optInt(rawEntry['durationMs']),
+          durationMs: catalogOptInt(rawEntry['durationMs']),
           sharedWithAgent: rawEntry['sharedWithAgent'] == true,
           contextDelivered: rawEntry['contextDelivered'] == true,
-          details: _summarizeParts(extracted),
+          details: summarizeDetailParts(extracted),
           detailTag: resolved.detailTag,
           branchId: branchId,
           detached: detached,
@@ -318,49 +288,49 @@ final class CatalogProjectionState {
           id: id,
           seq: seq,
           timestamp: timestamp,
-          fromAgentId: _str(rawEntry['fromAgentId']),
-          toAgentId: _str(rawEntry['toAgentId']),
-          toAgentName: _str(rawEntry['toAgentName']),
-          toModelLabel: _optStr(rawEntry['toModelLabel']),
-          summaryNote: _optStr(rawEntry['summaryNote']),
+          fromAgentId: catalogStr(rawEntry['fromAgentId']),
+          toAgentId: catalogStr(rawEntry['toAgentId']),
+          toAgentName: catalogStr(rawEntry['toAgentName']),
+          toModelLabel: catalogOptStr(rawEntry['toModelLabel']),
+          summaryNote: catalogOptStr(rawEntry['summaryNote']),
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
         );
       case 'compaction':
-        final summary = _optStr(rawEntry['summary']);
+        final summary = catalogOptStr(rawEntry['summary']);
         return CompactionCatalogEntry(
           id: id,
           seq: seq,
           timestamp: timestamp,
-          status: _str(rawEntry['status'], 'completed'),
-          trigger: _str(rawEntry['trigger'], 'manual'),
+          status: catalogStr(rawEntry['status'], 'completed'),
+          trigger: catalogStr(rawEntry['trigger'], 'manual'),
           summary: summary,
           summarySlice: summary == null
               ? null
               : TextByteSlice.fullByteLength(utf8.encode(summary).length),
-          tokensBefore: _optInt(rawEntry['tokensBefore']),
-          tokensAfter: _optInt(rawEntry['tokensAfter']),
-          error: _optStr(rawEntry['error']),
+          tokensBefore: catalogOptInt(rawEntry['tokensBefore']),
+          tokensAfter: catalogOptInt(rawEntry['tokensAfter']),
+          error: catalogOptStr(rawEntry['error']),
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
         );
       case 'child_completion':
-        final summary = _optStr(rawEntry['summary']);
+        final summary = catalogOptStr(rawEntry['summary']);
         return ChildCompletionCatalogEntry(
           id: id,
           seq: seq,
           timestamp: timestamp,
-          childSessionId: _str(rawEntry['childSessionId']),
-          childTitle: _optStr(rawEntry['childTitle']),
-          sourceNodeId: _str(rawEntry['sourceNodeId']),
-          status: _str(rawEntry['status'], 'completed'),
+          childSessionId: catalogStr(rawEntry['childSessionId']),
+          childTitle: catalogOptStr(rawEntry['childTitle']),
+          sourceNodeId: catalogStr(rawEntry['sourceNodeId']),
+          status: catalogStr(rawEntry['status'], 'completed'),
           summary: summary,
           summarySlice: summary == null
               ? null
               : TextByteSlice.fullByteLength(utf8.encode(summary).length),
-          error: _optStr(rawEntry['error']),
+          error: catalogOptStr(rawEntry['error']),
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
@@ -379,21 +349,21 @@ final class CatalogProjectionState {
     required Map<String, Object?> rawTraceEntry,
     required int seq,
   }) {
-    final type = _str(rawTraceEntry['type']);
-    final id = _str(rawTraceEntry['id'], 'trace-$seq');
-    final timestamp = _str(
+    final type = catalogStr(rawTraceEntry['type']);
+    final id = catalogStr(rawTraceEntry['id'], 'trace-$seq');
+    final timestamp = catalogStr(
       rawTraceEntry['timestamp'],
       DateTime.fromMillisecondsSinceEpoch(0, isUtc: true).toIso8601String(),
     );
-    final branchId = _optStr(rawTraceEntry['branchId']);
+    final branchId = catalogOptStr(rawTraceEntry['branchId']);
     final detached = rawTraceEntry['detached'] == true;
-    final detachedAtEpoch = _optInt(rawTraceEntry['detachedAtEpoch']);
+    final detachedAtEpoch = catalogOptInt(rawTraceEntry['detachedAtEpoch']);
 
     if (type == 'thought') {
       final key = '$sessionId/$parentEntryId/$id';
-      final startedAt = _str(rawTraceEntry['startedAt'], timestamp);
-      final completedAt = _optStr(rawTraceEntry['completedAt']);
-      final extracted = _extractThoughtParts(_str(rawTraceEntry['text']));
+      final startedAt = catalogStr(rawTraceEntry['startedAt'], timestamp);
+      final completedAt = catalogOptStr(rawTraceEntry['completedAt']);
+      final extracted = extractThoughtParts(catalogStr(rawTraceEntry['text']));
       final resolved = _resolveTags(key, false, extracted);
       return ThoughtLandedTraceCatalogEntry(
         id: id,
@@ -402,13 +372,13 @@ final class CatalogProjectionState {
         startedAt: startedAt,
         completedAt: completedAt,
         durationMs:
-            _optInt(rawTraceEntry['durationMs']) ??
+            catalogOptInt(rawTraceEntry['durationMs']) ??
             computeDurationMs(startedAt, completedAt),
-        details: _summarizeParts(extracted),
+        details: summarizeDetailParts(extracted),
         detailTag: resolved.detailTag,
-        agentId: _optStr(rawTraceEntry['agentId']),
-        modelId: _optStr(rawTraceEntry['modelId']),
-        modelLabel: _optStr(rawTraceEntry['modelLabel']),
+        agentId: catalogOptStr(rawTraceEntry['agentId']),
+        modelId: catalogOptStr(rawTraceEntry['modelId']),
+        modelLabel: catalogOptStr(rawTraceEntry['modelLabel']),
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
@@ -416,11 +386,11 @@ final class CatalogProjectionState {
     }
     if (type == 'tool_call') {
       final key = '$sessionId/$parentEntryId/$id';
-      final status = _str(rawTraceEntry['status'], 'completed');
+      final status = catalogStr(rawTraceEntry['status'], 'completed');
       final rawContent = rawTraceEntry['content'] is List
           ? List<Object?>.from(rawTraceEntry['content']! as List)
           : const <Object?>[];
-      final extracted = _extractToolCallParts(
+      final extracted = extractToolCallParts(
         sessionId: sessionId,
         entryId: parentEntryId,
         traceEntryId: id,
@@ -429,8 +399,8 @@ final class CatalogProjectionState {
         rawContent: rawContent,
       );
       final resolved = _resolveTags(key, false, extracted);
-      final title = _str(rawTraceEntry['title']);
-      final explicitToolName = _optStr(rawTraceEntry['toolName']);
+      final title = catalogStr(rawTraceEntry['title']);
+      final explicitToolName = catalogOptStr(rawTraceEntry['toolName']);
       final toolName =
           (explicitToolName != null && explicitToolName.trim().isNotEmpty)
           ? explicitToolName.trim()
@@ -445,15 +415,15 @@ final class CatalogProjectionState {
         id: id,
         seq: seq,
         timestamp: timestamp,
-        toolCallId: _str(rawTraceEntry['toolCallId'], id),
+        toolCallId: catalogStr(rawTraceEntry['toolCallId'], id),
         title: title,
-        kind: ToolCallKind.fromRaw(_optStr(rawTraceEntry['kind'])),
+        kind: ToolCallKind.fromRaw(catalogOptStr(rawTraceEntry['kind'])),
         status: status,
-        durationMs: _optInt(rawTraceEntry['durationMs']),
+        durationMs: catalogOptInt(rawTraceEntry['durationMs']),
         changedFiles: extractChangedFilesFromRawContent(rawContent),
-        details: _summarizeParts(extracted),
+        details: summarizeDetailParts(extracted),
         detailTag: resolved.detailTag,
-        agentId: _optStr(rawTraceEntry['agentId']),
+        agentId: catalogOptStr(rawTraceEntry['agentId']),
         toolName: toolName,
         portal: portal,
         branchId: branchId,
@@ -467,7 +437,7 @@ final class CatalogProjectionState {
   ({String detailTag, List<String> partGenerations}) _resolveTags(
     String key,
     bool isRunning,
-    List<_RawDetailPart> parts,
+    List<RawDetailPart> parts,
   ) {
     if (parts.isEmpty) {
       if (!isRunning) {
@@ -594,23 +564,23 @@ final class CatalogProjectionState {
     int windowBaseSeq = 0,
     int? totalEntryCountOverride,
   }) {
-    final header = _asMap(rawSnapshot['header']);
-    final sessionId = _str(header['id']);
-    final rawEntries = _asMapList(rawSnapshot['entries']);
+    final header = catalogAsMap(rawSnapshot['header']);
+    final sessionId = catalogStr(header['id']);
+    final rawEntries = catalogAsMapList(rawSnapshot['entries']);
     final total = totalEntryCountOverride ?? (windowBaseSeq + rawEntries.length);
     final touchedFiles = aggregateTouchedFilesFromRawEntries(rawEntries);
 
     final effectivePendingIds =
         pendingApprovalIds ??
-        _asMapList(rawSnapshot['pendingApprovals'])
-            .map((a) => _str(a['approvalId']))
+        catalogAsMapList(rawSnapshot['pendingApprovals'])
+            .map((a) => catalogStr(a['approvalId']))
             .where((id) => id.isNotEmpty)
             .toList(growable: false);
 
-    final rawQueued = _asMapList(rawSnapshot['queuedPrompts'])
+    final rawQueued = catalogAsMapList(rawSnapshot['queuedPrompts'])
         .map(projectWireQueuedPrompt)
         .toList(growable: false);
-    final rawSteer = _asMapList(rawSnapshot['steerBuffer'])
+    final rawSteer = catalogAsMapList(rawSnapshot['steerBuffer'])
         .map(projectWireQueuedPrompt)
         .toList(growable: false);
 
@@ -621,7 +591,7 @@ final class CatalogProjectionState {
         : const <String>[];
 
     final boundedSubagents = boundCatalogSubagents(
-      _asMapList(rawSnapshot['subagents'])
+      catalogAsMapList(rawSnapshot['subagents'])
           .map(SubagentRecord.fromJson)
           .toList(growable: false),
     );
@@ -629,15 +599,15 @@ final class CatalogProjectionState {
     var base = CatalogSessionSnapshot(
       header: header,
       seq: wireSeq,
-      acpSessionId: _optStr(rawSnapshot['acpSessionId']),
+      acpSessionId: catalogOptStr(rawSnapshot['acpSessionId']),
       providerSessions: rawSnapshot['providerSessions'] is Map
-          ? _asMap(rawSnapshot['providerSessions'])
+          ? catalogAsMap(rawSnapshot['providerSessions'])
           : (rawSnapshot['providerAffinities'] is Map
-                ? _asMap(rawSnapshot['providerAffinities'])
+                ? catalogAsMap(rawSnapshot['providerAffinities'])
                 : const <String, Object?>{}),
-      mainlineEpoch: _optInt(rawSnapshot['mainlineEpoch']) ?? 0,
-      sideBranches: _asMapList(rawSnapshot['sideBranches']),
-      branchHandles: _asMapList(rawSnapshot['branchHandles']),
+      mainlineEpoch: catalogOptInt(rawSnapshot['mainlineEpoch']) ?? 0,
+      sideBranches: catalogAsMapList(rawSnapshot['sideBranches']),
+      branchHandles: catalogAsMapList(rawSnapshot['branchHandles']),
       subagents: boundedSubagents,
       entries: const <CatalogEntry>[],
       totalEntryCount: total,
@@ -647,23 +617,23 @@ final class CatalogProjectionState {
           : null,
       pendingApprovalIds: List<String>.unmodifiable(effectivePendingIds),
       bypassPermissions: rawSnapshot['bypassPermissions'] == true,
-      configOptions: _asMapList(rawSnapshot['configOptions']),
-      availableCommands: _asMapList(rawSnapshot['availableCommands']),
-      plan: _asMapList(rawSnapshot['plan']),
+      configOptions: catalogAsMapList(rawSnapshot['configOptions']),
+      availableCommands: catalogAsMapList(rawSnapshot['availableCommands']),
+      plan: catalogAsMapList(rawSnapshot['plan']),
       activeGoal: rawSnapshot['activeGoal'] is Map
-          ? _asMap(rawSnapshot['activeGoal'])
-          : (rawSnapshot['goal'] is Map ? _asMap(rawSnapshot['goal']) : null),
-      usage: rawSnapshot['usage'] is Map ? _asMap(rawSnapshot['usage']) : null,
-      lastStopReason: _optStr(rawSnapshot['lastStopReason']),
-      error: rawSnapshot['error'] is Map ? _asMap(rawSnapshot['error']) : null,
-      recoveryNotice: _optStr(rawSnapshot['recoveryNotice']),
+          ? catalogAsMap(rawSnapshot['activeGoal'])
+          : (rawSnapshot['goal'] is Map ? catalogAsMap(rawSnapshot['goal']) : null),
+      usage: rawSnapshot['usage'] is Map ? catalogAsMap(rawSnapshot['usage']) : null,
+      lastStopReason: catalogOptStr(rawSnapshot['lastStopReason']),
+      error: rawSnapshot['error'] is Map ? catalogAsMap(rawSnapshot['error']) : null,
+      recoveryNotice: catalogOptStr(rawSnapshot['recoveryNotice']),
       deletedFilePaths: deletedPaths,
       queuedPrompts: rawQueued,
       isQueuePaused: rawSnapshot['isQueuePaused'] == true,
-      queuePauseReason: _optStr(rawSnapshot['queuePauseReason']),
-      steerPhase: _optStr(rawSnapshot['steerPhase']),
+      queuePauseReason: catalogOptStr(rawSnapshot['queuePauseReason']),
+      steerPhase: catalogOptStr(rawSnapshot['steerPhase']),
       steerBuffer: rawSteer,
-      backgroundTasks: _asMapList(rawSnapshot['backgroundTasks']),
+      backgroundTasks: catalogAsMapList(rawSnapshot['backgroundTasks']),
       touchedFiles: touchedFiles,
     );
 
@@ -757,7 +727,7 @@ final class CatalogProjectionState {
             'beforeCursor.entrySeq outside window.',
           );
         }
-        final prose = _rawEntrySliceableProse(windowEntries[localIdx]);
+        final prose = rawEntrySliceableProse(windowEntries[localIdx]);
         if (prose == null) {
           throw const CatalogProtocolException(
             CatalogErrorCode.invalidCursor,
@@ -845,7 +815,7 @@ final class CatalogProjectionState {
         rawEntry: windowEntries[localIdx],
         seq: beforeCursor.entrySeq,
       );
-      final sliced = _sliceCatalogEntryBackward(
+      final sliced = sliceCatalogEntryBackward(
         fullProj,
         beforeCursor.textEndByte!,
         (cand, nextCur) =>
@@ -916,9 +886,9 @@ final class CatalogProjectionState {
         );
       }
 
-      final fullProseBytes = _catalogEntryProseByteLen(candidate);
+      final fullProseBytes = catalogEntryProseByteLen(candidate);
       if (fullProseBytes != null) {
-        final sliced = _sliceCatalogEntryBackward(
+        final sliced = sliceCatalogEntryBackward(
           candidate,
           fullProseBytes,
           (cand, nextCur) =>
@@ -950,4 +920,748 @@ final class CatalogProjectionState {
     );
   }
 
+  /// Builds a strict `<= 256 KiB` outer-envelope [SessionEntryDetailResult]
+  /// (`ADR 0007 §4.5`).
+  SessionEntryDetailResult buildEntryDetailPage({
+    required String sessionId,
+    required DetailTarget target,
+    required CatalogDetailSource source,
+    required List<DetailKind>? kindsFilter,
+    required DetailPageCursor? cursor,
+    required String? ifNoneMatchTag,
+    required HubEnvelopeShell shell,
+  }) {
+    late final String trackerKey;
+    late final bool isRunning;
+    late final List<RawDetailPart> parts;
+
+    switch (source) {
+      case EntryDetailSource(:final rawEntry, :final entryId, :final traceEntryId):
+        trackerKey = traceEntryId == null
+            ? '$sessionId/$entryId'
+            : '$sessionId/$entryId/$traceEntryId';
+        final type = catalogStr(rawEntry['type']);
+        if (type == 'tool_call') {
+          isRunning =
+              traceEntryId == null &&
+              isRunningToolStatus(catalogStr(rawEntry['status'], 'pending'));
+          final rawContent = rawEntry['content'] is List
+              ? List<Object?>.from(rawEntry['content']! as List)
+              : const <Object?>[];
+          parts = extractToolCallParts(
+            sessionId: sessionId,
+            entryId: entryId,
+            traceEntryId: traceEntryId,
+            rawInput: rawEntry['rawInput'],
+            rawOutput: rawEntry['rawOutput'],
+            rawContent: rawContent,
+          );
+        } else if (type == 'thought') {
+          isRunning =
+              traceEntryId == null &&
+              catalogOptStr(rawEntry['completedAt']) == null;
+          parts = extractThoughtParts(catalogStr(rawEntry['text']));
+        } else if (type == 'local_shell') {
+          isRunning = rawEntry['isRunning'] == true;
+          parts = extractLocalShellParts(
+            catalogStr(rawEntry['stdout']),
+            catalogStr(rawEntry['stderr']),
+          );
+        } else {
+          isRunning = false;
+          parts = const <RawDetailPart>[];
+        }
+      case ApprovalDetailSource(:final rawApproval):
+        final approvalId = catalogStr(rawApproval['approvalId']);
+        trackerKey = '$sessionId/approval/$approvalId';
+        isRunning = false;
+        parts = extractApprovalParts(sessionId, rawApproval);
+    }
+
+    final prevGenKinds = Map<String, DetailKind>.of(
+      _tracked[trackerKey]?.genKinds ?? const <String, DetailKind>{},
+    );
+    final resolved = _resolveTags(trackerKey, isRunning, parts);
+
+    final filteredParts = <({RawDetailPart part, String gen})>[];
+    for (var i = 0; i < parts.length; i++) {
+      if (kindsFilter == null || kindsFilter.contains(parts[i].kind)) {
+        filteredParts.add((part: parts[i], gen: resolved.partGenerations[i]));
+      }
+    }
+
+    if (cursor == null && ifNoneMatchTag == resolved.detailTag) {
+      return SessionEntryDetailResult(
+        sessionId: sessionId,
+        target: target,
+        detailTag: resolved.detailTag,
+        notModified: true,
+        resetToStart: false,
+        items: const <DetailPageItem>[],
+        hasMore: false,
+        nextCursor: null,
+      );
+    }
+
+    if (filteredParts.isEmpty) {
+      throw const CatalogProtocolException(
+        CatalogErrorCode.detailNotAvailable,
+        'Target has no detail parts available.',
+      );
+    }
+
+    var resetToStart = false;
+    var curPartIdx = 0;
+    var curOffset = 0;
+    var firstItemReplaced = false;
+
+    if (cursor != null) {
+      final pIdx = cursor.partIndex;
+      if (pIdx < 0 || pIdx >= filteredParts.length) {
+        resetToStart = true;
+      } else {
+        final pair = filteredParts[pIdx];
+        if (cursor.partGeneration != pair.gen) {
+          final prevKind = prevGenKinds[cursor.partGeneration];
+          final kindChanged = prevKind != null && prevKind != pair.part.kind;
+          var shiftedElsewhere = false;
+          for (var j = 0; j < filteredParts.length; j++) {
+            if (j != pIdx && filteredParts[j].gen == cursor.partGeneration) {
+              shiftedElsewhere = true;
+              break;
+            }
+          }
+          if (kindChanged || shiftedElsewhere) {
+            resetToStart = true;
+          } else {
+            curPartIdx = pIdx;
+            curOffset = 0;
+            firstItemReplaced = true;
+          }
+        } else {
+          if (!pair.part.isValidOffset(cursor.byteOffset)) {
+            throw const CatalogProtocolException(
+              CatalogErrorCode.invalidCursor,
+              'Detail cursor byteOffset is invalid or not on a UTF-8 boundary.',
+            );
+          }
+          curPartIdx = pIdx;
+          curOffset = cursor.byteOffset;
+        }
+      }
+    }
+
+    final packed = packDetailPartsIntoBudget(
+      parts: filteredParts,
+      startPartIdx: curPartIdx,
+      startOffset: curOffset,
+      firstItemReplaced: firstItemReplaced,
+      failOnEmptyOverflow: true,
+      fitsPage: (candItems, candNext) {
+        final probe = SessionEntryDetailResult(
+          sessionId: sessionId,
+          target: target,
+          detailTag: resolved.detailTag,
+          notModified: false,
+          resetToStart: resetToStart,
+          items: candItems,
+          hasMore: candNext != null,
+          nextCursor: candNext,
+        );
+        return shell.encodedByteLength(probe.toJson()) <= kMaxWirePageBytes;
+      },
+    );
+
+    return SessionEntryDetailResult(
+      sessionId: sessionId,
+      target: target,
+      detailTag: resolved.detailTag,
+      notModified: false,
+      resetToStart: resetToStart,
+      items: packed.items,
+      hasMore: packed.nextCursor != null,
+      nextCursor: packed.nextCursor,
+    );
+  }
+
+  /// Converts an internal raw `approval.requested` map into a strict `<= 256 KiB`
+  /// [PaginatedApprovalRequestedEvent] (`ADR 0007 §4.7`).
+  PaginatedApprovalRequestedEvent buildPaginatedApprovalRequested({
+    required Map<String, Object?> rawApproval,
+    required HubEnvelopeShell shell,
+  }) {
+    final approvalId = catalogStr(rawApproval['approvalId']);
+    final nodeId = catalogOptStr(rawApproval['nodeId']);
+    final sessionId = catalogStr(rawApproval['sessionId']);
+    final branchId = catalogOptStr(rawApproval['branchId']);
+    final kind = catalogStr(rawApproval['kind']);
+    final receivedAt = catalogStr(
+      rawApproval['receivedAt'],
+      DateTime.now().toUtc().toIso8601String(),
+    );
+    final expiresAt = catalogOptStr(rawApproval['expiresAt']);
+
+    if (kind == 'question') {
+      final rawQuestion = rawApproval['question'];
+      if (rawQuestion is! Map) {
+        throw const CatalogProtocolException(
+          CatalogErrorCode.invalidPayload,
+          'Question approval missing "question" object.',
+        );
+      }
+      final qMap = catalogAsMap(rawQuestion);
+      // Accept either already-projected PendingQuestionPayload or raw
+      // in-process ElicitationRequest (converting strictly at wire boundary).
+      final PendingQuestionPayload wireQuestion;
+      if (qMap.containsKey('requestedSchema') ||
+          !qMap.containsKey('questions')) {
+        wireQuestion = projectElicitationJsonToQuestionPayload(
+          qMap,
+          fallbackId: approvalId,
+        );
+      } else {
+        wireQuestion = PendingQuestionPayload.fromJson(qMap);
+      }
+      final out = PaginatedApprovalRequestedEvent(
+        approvalId: approvalId,
+        nodeId: nodeId,
+        sessionId: sessionId,
+        branchId: branchId,
+        kind: 'question',
+        receivedAt: receivedAt,
+        expiresAt: expiresAt,
+        question: wireQuestion,
+      );
+      if (shell.encodedByteLength(out.toJson()) > kMaxWirePageBytes) {
+        throw const CatalogProtocolException(
+          CatalogErrorCode.payloadTooLarge,
+          'Question approval exceeds 256 KiB.',
+        );
+      }
+      return out;
+    }
+
+    if (kind == 'permission') {
+      final rawPerm = rawApproval['permission'];
+      if (rawPerm is! Map) {
+        throw const CatalogProtocolException(
+          CatalogErrorCode.invalidPayload,
+          'Permission approval missing "permission" object.',
+        );
+      }
+      final perm = catalogAsMap(rawPerm);
+      final parts = extractPermissionParts(sessionId, approvalId, perm);
+      final trackerKey = '$sessionId/approval/$approvalId';
+      final resolved = _resolveTags(trackerKey, false, parts);
+      final details = summarizeDetailParts(parts);
+      final totalDetailBytes = details.fold<int>(0, (s, d) => s + d.byteSize);
+      final rawToolCall = catalogAsMap(perm['toolCall']);
+      final rawContent = rawToolCall['content'] is List
+          ? List<Object?>.from(rawToolCall['content']! as List)
+          : const <Object?>[];
+      final changedFiles = extractChangedFilesFromRawContent(rawContent);
+      final options = catalogAsMapList(perm['options']);
+
+      PaginatedApprovalRequestedEvent buildEvent(
+        List<DetailPageItem> inlineDetail,
+        bool hasMore,
+        DetailPageCursor? nextCur,
+      ) => PaginatedApprovalRequestedEvent(
+        approvalId: approvalId,
+        nodeId: nodeId,
+        sessionId: sessionId,
+        branchId: branchId,
+        kind: 'permission',
+        receivedAt: receivedAt,
+        expiresAt: expiresAt,
+        permission: PaginatedPendingPermissionPayload(
+          toolCallId: catalogOptStr(perm['toolCallId']),
+          toolName: catalogOptStr(perm['toolName']),
+          title: catalogOptStr(perm['title']),
+          kind: catalogOptStr(perm['kind']),
+          commandPreview: catalogOptStr(perm['commandPreview']),
+          options: options,
+          changedFiles: changedFiles,
+          details: details,
+          inlineDetail: inlineDetail,
+          hasMoreDetail: hasMore,
+          nextDetailCursor: nextCur,
+          totalDetailBytes: totalDetailBytes,
+        ),
+      );
+
+      final pairs = <({RawDetailPart part, String gen})>[
+        for (var i = 0; i < parts.length; i++)
+          (part: parts[i], gen: resolved.partGenerations[i]),
+      ];
+      final packed = packDetailPartsIntoBudget(
+        parts: pairs,
+        startPartIdx: 0,
+        startOffset: 0,
+        firstItemReplaced: false,
+        failOnEmptyOverflow: false,
+        fitsPage: (candItems, candNext) =>
+            shell.encodedByteLength(
+              buildEvent(candItems, candNext != null, candNext).toJson(),
+            ) <=
+            kMaxWirePageBytes,
+      );
+      final finalEvent = buildEvent(
+        packed.items,
+        packed.nextCursor != null,
+        packed.nextCursor,
+      );
+      if (shell.encodedByteLength(finalEvent.toJson()) > kMaxWirePageBytes) {
+        throw const CatalogProtocolException(
+          CatalogErrorCode.payloadTooLarge,
+          'Permission approval metadata alone exceeds 256 KiB.',
+        );
+      }
+      return finalEvent;
+    }
+
+    if (kind == 'cross_session_dispatch') {
+      final rawDispatch = rawApproval['crossSessionDispatch'];
+      if (rawDispatch is! Map) {
+        throw const CatalogProtocolException(
+          CatalogErrorCode.invalidPayload,
+          'Cross-session dispatch approval missing "crossSessionDispatch".',
+        );
+      }
+      final dispatch = catalogAsMap(rawDispatch);
+      final fullPrompt = catalogStr(dispatch['prompt']);
+      final fullBytes = Uint8List.fromList(utf8.encode(fullPrompt));
+      final parts = extractCrossSessionDispatchParts(dispatch);
+      final trackerKey = '$sessionId/approval/$approvalId';
+      final resolved = _resolveTags(trackerKey, false, parts);
+      final partGen = resolved.partGenerations.isNotEmpty
+          ? resolved.partGenerations.first
+          : 'empty';
+      final delegationChain = dispatch['delegationChain'] is List
+          ? (dispatch['delegationChain']! as List)
+                .whereType<String>()
+                .toList(growable: false)
+          : const <String>[];
+
+      PaginatedApprovalRequestedEvent buildEvent(
+        String promptChunk,
+        TextByteSlice slice,
+        DetailPageCursor? nextCur,
+      ) => PaginatedApprovalRequestedEvent(
+        approvalId: approvalId,
+        nodeId: nodeId,
+        sessionId: sessionId,
+        branchId: branchId,
+        kind: 'cross_session_dispatch',
+        receivedAt: receivedAt,
+        expiresAt: expiresAt,
+        crossSessionDispatch: PaginatedPendingCrossSessionDispatch(
+          id: catalogStr(dispatch['id'], approvalId),
+          callerSessionId: catalogOptStr(dispatch['callerSessionId']),
+          callerSessionTitle: catalogOptStr(dispatch['callerSessionTitle']),
+          targetSessionId: catalogOptStr(dispatch['targetSessionId']),
+          targetSessionTitle: catalogStr(dispatch['targetSessionTitle']),
+          targetWorkspacePath: catalogOptStr(dispatch['targetWorkspacePath']),
+          targetProjectName: catalogOptStr(dispatch['targetProjectName']),
+          prompt: promptChunk,
+          promptSlice: slice,
+          delegationChain: delegationChain,
+          delegationDepth: (catalogOptInt(dispatch['delegationDepth']) ?? 1)
+              .clamp(1, 1000),
+          maxDelegationDepth:
+              (catalogOptInt(dispatch['maxDelegationDepth']) ?? 1).clamp(
+                1,
+                1000,
+              ),
+          isSameProject: dispatch['isSameProject'] == true,
+          willCreateSession: dispatch['willCreateSession'] == true,
+          hasMoreDetail: nextCur != null,
+          nextDetailCursor: nextCur,
+          totalDetailBytes: fullBytes.length,
+        ),
+      );
+
+      final fullEvent = buildEvent(
+        fullPrompt,
+        TextByteSlice.fullByteLength(fullBytes.length),
+        null,
+      );
+      if (shell.encodedByteLength(fullEvent.toJson()) <= kMaxWirePageBytes) {
+        return fullEvent;
+      }
+
+      final fitted = binarySearchUtf8ForwardEnd(fullBytes, 0, (endByte, done) {
+        final chunk = utf8.decode(fullBytes.sublist(0, endByte));
+        final slice = TextByteSlice(
+          offsetBytes: 0,
+          lengthBytes: endByte,
+          totalBytes: fullBytes.length,
+          isComplete: done,
+        );
+        final nextCur = done
+            ? null
+            : DetailPageCursor(
+                partIndex: 0,
+                partGeneration: partGen,
+                byteOffset: endByte,
+              );
+        return shell.encodedByteLength(
+              buildEvent(chunk, slice, nextCur).toJson(),
+            ) <=
+            kMaxWirePageBytes;
+      });
+      if (fitted == null) {
+        throw const CatalogProtocolException(
+          CatalogErrorCode.payloadTooLarge,
+          'Cross-session dispatch metadata exceeds 256 KiB.',
+        );
+      }
+      final chunk = utf8.decode(fullBytes.sublist(0, fitted.end));
+      final slice = TextByteSlice(
+        offsetBytes: 0,
+        lengthBytes: fitted.end,
+        totalBytes: fullBytes.length,
+        isComplete: fitted.isDone,
+      );
+      final nextCur = fitted.isDone
+          ? null
+          : DetailPageCursor(
+              partIndex: 0,
+              partGeneration: partGen,
+              byteOffset: fitted.end,
+            );
+      return buildEvent(chunk, slice, nextCur);
+    }
+
+    throw CatalogProtocolException(
+      CatalogErrorCode.invalidPayload,
+      'Unknown approval kind "$kind".',
+    );
+  }
+
+  /// Projects a single live running entry into its catalog patch delta op.
+  Map<String, Object?>? projectSingleRunningPatch({
+    required String sessionId,
+    required Map<String, Object?> rawEntry,
+    required int seq,
+  }) {
+    final projected = projectEntry(
+      sessionId: sessionId,
+      rawEntry: rawEntry,
+      seq: seq,
+    );
+    return switch (projected) {
+      ToolCallCatalogEntry() => <String, Object?>{
+        'op': 'tool_call_patch',
+        'entryId': projected.id,
+        'toolCallId': projected.toolCallId,
+        'title': projected.title,
+        'kind': projected.kind.wireName,
+        'status': projected.status,
+        'durationMs': ?projected.durationMs,
+        'changedFiles': projected.changedFiles
+            .map((f) => f.toJson())
+            .toList(growable: false),
+        'details': projected.details
+            .map((d) => d.toJson())
+            .toList(growable: false),
+        'detailTag': projected.detailTag,
+        'toolName': ?projected.toolName,
+        if (projected.portal != null) 'portal': projected.portal!.toJson(),
+      },
+      ThoughtCatalogEntry() => <String, Object?>{
+        'op': 'thought_patch',
+        'entryId': projected.id,
+        'completedAt': ?projected.completedAt,
+        'durationMs': ?projected.durationMs,
+        'details': projected.details
+            .map((d) => d.toJson())
+            .toList(growable: false),
+        'detailTag': projected.detailTag,
+      },
+      LocalShellCatalogEntry() => <String, Object?>{
+        'op': 'local_shell_patch',
+        'entryId': projected.id,
+        'exitCode': ?projected.exitCode,
+        'isRunning': projected.isRunning,
+        'durationMs': ?projected.durationMs,
+        'details': projected.details
+            .map((d) => d.toJson())
+            .toList(growable: false),
+        'detailTag': projected.detailTag,
+      },
+      _ => null,
+    };
+  }
+
+  /// Projects a raw `session.delta` payload into one or more `<= 256 KiB`
+  /// [CatalogSessionDelta] batches.
+  List<CatalogSessionDelta> projectCatalogDelta({
+    required String sessionId,
+    required int sizingSeq,
+    required int coalesceWindowMs,
+    required List<Map<String, Object?>> rawOps,
+    required HubEnvelopeShell shell,
+    required ({Map<String, Object?> entry, int seq})? Function(String entryId)
+    lookupEntry,
+  }) {
+    final projectedOps = <Map<String, Object?>>[];
+
+    for (final op in rawOps) {
+      final kind = catalogStr(op['op']);
+      switch (kind) {
+        case 'entry_append':
+          final rawEntry = catalogAsMap(op['entry']);
+          final eid = catalogStr(rawEntry['id']);
+          final seq =
+              lookupEntry(eid)?.seq ?? (catalogOptInt(rawEntry['seq']) ?? 0);
+          final cat = projectEntry(
+            sessionId: sessionId,
+            rawEntry: rawEntry,
+            seq: seq,
+          );
+          projectedOps.add(<String, Object?>{
+            'op': 'entry_append',
+            'entry': cat.toJson(),
+          });
+        case 'entry_update':
+          final eid = catalogStr(op['entryId']);
+          final rawEntry = catalogAsMap(op['entry']);
+          final seq =
+              lookupEntry(eid)?.seq ?? (catalogOptInt(rawEntry['seq']) ?? 0);
+          final cat = projectEntry(
+            sessionId: sessionId,
+            rawEntry: rawEntry,
+            seq: seq,
+          );
+          projectedOps.add(<String, Object?>{
+            'op': 'entry_update',
+            'entryId': eid,
+            'entry': cat.toJson(),
+          });
+        case 'text_append':
+          final eid = catalogStr(op['entryId']);
+          final field = catalogStr(op['field'], 'text');
+          final found = lookupEntry(eid);
+          if (found != null &&
+              (found.entry['type'] == 'thought' ||
+                  found.entry['type'] == 'local_shell')) {
+            final patch = projectSingleRunningPatch(
+              sessionId: sessionId,
+              rawEntry: found.entry,
+              seq: found.seq,
+            );
+            if (patch != null) projectedOps.add(patch);
+          } else if (field == 'text') {
+            projectedOps.add(<String, Object?>{
+              'op': 'text_append',
+              'entryId': eid,
+              'field': 'text',
+              'delta': catalogStr(op['delta']),
+              if (op['isStreaming'] is bool) 'isStreaming': op['isStreaming'],
+            });
+          }
+        case 'entry_finalize':
+          final eid = catalogStr(op['entryId']);
+          final found = lookupEntry(eid);
+          if (found != null &&
+              (found.entry['type'] == 'thought' ||
+                  found.entry['type'] == 'local_shell')) {
+            final patch = projectSingleRunningPatch(
+              sessionId: sessionId,
+              rawEntry: found.entry,
+              seq: found.seq,
+            );
+            if (patch != null) {
+              if (found.entry['type'] == 'thought' &&
+                  patch['completedAt'] == null &&
+                  op['completedAt'] is String) {
+                patch['completedAt'] = op['completedAt'];
+              }
+              if (found.entry['type'] == 'local_shell' &&
+                  patch['exitCode'] == null &&
+                  op['exitCode'] is int) {
+                patch['exitCode'] = op['exitCode'];
+              }
+              if (patch['durationMs'] == null && op['durationMs'] is int) {
+                patch['durationMs'] = op['durationMs'];
+              }
+              projectedOps.add(patch);
+              continue;
+            }
+          }
+          projectedOps.add(<String, Object?>{
+            'op': 'entry_finalize',
+            'entryId': eid,
+            if (op['completedAt'] != null) 'completedAt': op['completedAt'],
+            if (op['isStreaming'] is bool) 'isStreaming': op['isStreaming'],
+            if (op['exitCode'] != null) 'exitCode': op['exitCode'],
+            if (op['durationMs'] != null) 'durationMs': op['durationMs'],
+            if (op['turnUsage'] != null) 'turnUsage': op['turnUsage'],
+            if (op['turnDurationMs'] != null)
+              'turnDurationMs': op['turnDurationMs'],
+          });
+        case 'tool_call_patch':
+          final eid = catalogStr(op['entryId']);
+          final found = lookupEntry(eid);
+          if (found != null && found.entry['type'] == 'tool_call') {
+            final patch = projectSingleRunningPatch(
+              sessionId: sessionId,
+              rawEntry: found.entry,
+              seq: found.seq,
+            );
+            if (patch != null) {
+              projectedOps.add(patch);
+              continue;
+            }
+          }
+          projectedOps.add(<String, Object?>{
+            'op': 'tool_call_patch',
+            'entryId': eid,
+            'toolCallId': catalogStr(op['toolCallId'], eid),
+            if (op['title'] is String) 'title': op['title'],
+            if (op['kind'] is String)
+              'kind': ToolCallKind.fromRaw(op['kind'] as String).wireName,
+            if (op['status'] is String) 'status': op['status'],
+            'detailTag': nextLiveToken(),
+          });
+        case 'title_update':
+          projectedOps.add(<String, Object?>{
+            'op': 'session_meta_update',
+            'title': catalogStr(op['title']),
+          });
+        case 'queue_replace':
+          projectedOps.add(<String, Object?>{
+            'op': 'queue_replace',
+            'queuedPrompts': catalogAsMapList(op['queuedPrompts'])
+                .map(projectWireQueuedPrompt)
+                .toList(growable: false),
+            'isPaused': op['isPaused'] == true,
+            if (op['pauseReason'] is String) 'pauseReason': op['pauseReason'],
+          });
+        case 'steer_state_update':
+          projectedOps.add(<String, Object?>{
+            'op': 'steer_state_update',
+            'phase': catalogStr(op['phase'], 'idle'),
+            'bufferedPrompts': catalogAsMapList(op['bufferedPrompts'])
+                .map(projectWireQueuedPrompt)
+                .toList(growable: false),
+          });
+        case 'affinities_replace':
+          // Host-persistence-only affinity maps are not emitted on wire.
+          continue;
+        case 'plan_replace':
+        case 'goal_update':
+        case 'usage_update':
+        case 'config_options_replace':
+        case 'commands_replace':
+        case 'status_update':
+        case 'session_meta_update':
+        case 'background_tasks_replace':
+        case 'mainline_reset':
+        case 'mainline_undo_reset':
+        case 'side_branches_replace':
+        case 'branch_handles_replace':
+          projectedOps.add(Map<String, Object?>.of(op));
+        case 'subagents_replace':
+          final bounded = boundCatalogSubagents(
+            catalogAsMapList(op['subagents'])
+                .map(SubagentRecord.fromJson)
+                .toList(growable: false),
+          );
+          projectedOps.add(<String, Object?>{
+            'op': 'subagents_replace',
+            'subagents': bounded
+                .map((s) => s.toJson())
+                .toList(growable: false),
+          });
+        default:
+          continue;
+      }
+    }
+
+    if (projectedOps.isEmpty) return const <CatalogSessionDelta>[];
+
+    final expandedOps = <Map<String, Object?>>[];
+    for (final op in projectedOps) {
+      expandOversizedDeltaOp(
+        sessionId: sessionId,
+        sizingSeq: sizingSeq,
+        coalesceWindowMs: coalesceWindowMs,
+        shell: shell,
+        op: op,
+        out: expandedOps,
+      );
+    }
+
+    final batches = <CatalogSessionDelta>[];
+    var current = <Map<String, Object?>>[];
+    for (final op in expandedOps) {
+      final trial = <Map<String, Object?>>[...current, op];
+      final probe = CatalogSessionDelta(
+        sessionId: sessionId,
+        seq: sizingSeq,
+        coalesceWindowMs: coalesceWindowMs,
+        ops: trial,
+      );
+      if (shell.encodedByteLength(probe.toJson()) <= kMaxWirePageBytes ||
+          current.isEmpty) {
+        current.add(op);
+      } else {
+        batches.add(
+          CatalogSessionDelta(
+            sessionId: sessionId,
+            seq: sizingSeq,
+            coalesceWindowMs: coalesceWindowMs,
+            ops: List<Map<String, Object?>>.unmodifiable(current),
+          ),
+        );
+        current = <Map<String, Object?>>[op];
+      }
+    }
+    if (current.isNotEmpty) {
+      batches.add(
+        CatalogSessionDelta(
+          sessionId: sessionId,
+          seq: sizingSeq,
+          coalesceWindowMs: coalesceWindowMs,
+          ops: List<Map<String, Object?>>.unmodifiable(current),
+        ),
+      );
+    }
+    return batches;
+  }
+
+  /// Projects a raw `session.branch.peek.result` into strict catalog form.
+  CatalogSessionBranchPeekResult projectBranchPeekResult({
+    required String sessionId,
+    required int mainlineEpoch,
+    required List<Map<String, Object?>> mainlineDelta,
+    required List<Map<String, Object?>> siblingSummaries,
+    List<Map<String, Object?>>? peerEntries,
+  }) {
+    final catalogMainline = <CatalogEntry>[
+      for (var i = 0; i < mainlineDelta.length; i++)
+        projectEntry(sessionId: sessionId, rawEntry: mainlineDelta[i], seq: i),
+    ];
+    final catalogPeer = peerEntries == null
+        ? null
+        : <CatalogEntry>[
+            for (var i = 0; i < peerEntries.length; i++)
+              projectEntry(
+                sessionId: sessionId,
+                rawEntry: peerEntries[i],
+                seq: i,
+              ),
+          ];
+    return CatalogSessionBranchPeekResult(
+      sessionId: sessionId,
+      mainlineEpoch: mainlineEpoch,
+      mainlineDelta: List<CatalogEntry>.unmodifiable(catalogMainline),
+      siblingSummaries: siblingSummaries,
+      peerEntries: catalogPeer == null
+          ? null
+          : List<CatalogEntry>.unmodifiable(catalogPeer),
+    );
+  }
 }
