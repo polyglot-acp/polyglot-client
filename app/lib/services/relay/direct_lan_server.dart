@@ -73,6 +73,7 @@ final class DirectLanServer {
     this.onFileTransferChunk,
     this.onPeerAuthenticated,
     this.onPeerDisconnected,
+    this.onUnknownPeerPublicKey,
     this.onLog,
     Random? random,
   }) : assert(maxConnections > 0),
@@ -150,6 +151,7 @@ final class DirectLanServer {
   final DirectLanFileTransferChunkHandler? onFileTransferChunk;
   final void Function(String linkId, PeerTrustRecord peer)? onPeerAuthenticated;
   final void Function(String linkId)? onPeerDisconnected;
+  final void Function(String peerPublicKeyHex)? onUnknownPeerPublicKey;
   final void Function(String message)? onLog;
   final Random _random;
 
@@ -866,6 +868,7 @@ final class DirectLanServer {
     final trustCache = getTrustCache();
     final trustRecord = trustCache.byPublicKey(peerPubKeyHex);
     if (trustRecord == null) {
+      onUnknownPeerPublicKey?.call(peerPubKeyHex);
       return (
         trustRecord: null,
         transcript: null,

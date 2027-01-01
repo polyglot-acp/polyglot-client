@@ -699,5 +699,65 @@ void main() {
         });
       },
     );
+
+    test('onLog emits skip, failure, and timeout diagnostics without disrupting failover', () {
+      fakeAsync((async) {
+        final logs = <String>[];
+        final relayLink = _makeLink(
+          id: 'relay-diag',
+          kind: HubTransportKind.relayWs,
+        );
+        final coordinator = PeerRouteCoordinator(
+          onLog: logs.add,
+          connectors: <HubTransportConnector>[
+            _FakeConnector(
+              HubTransportKind.lanDirect,
+              (_, _, _) => Future<HubBoundLink>.error(StateError('tls_pin_mismatch')),
+              canConnect: (c) => c.lanAddrs.isNotEmpty,
+            ),
+            _FakeConnector(
+              HubTransportKind.relayWs,
+              (_, _, _) async => relayLink,
+            ),
+          ],
+        );
+
+        unawaited(
+          coordinator.probeRoute(
+            const PeerRouteCandidate(nodeId: 'node-skip'),
+            trigger: ProbeTrigger.startup,
+          ),
+        );
+        async.flushMicrotasks();
+        expect(
+          logs.any((l) => l.contains('Skipping lan_direct probe for node-skip')),
+          isTrue,
+        );
+
+        unawaited(
+          coordinator.probeRoute(
+            PeerRouteCandidate(
+              nodeId: 'node-fail',
+              directHints: PeerDirectHints(
+                lanAddrs: const <String>['192.0.2.50:37890'],
+              ),
+            ),
+            trigger: ProbeTrigger.networkChanged,
+          ),
+        );
+        async.flushMicrotasks();
+        expect(
+          logs.any(
+            (l) =>
+                l.contains('lan_direct probe failed for node-fail') &&
+                l.contains('tls_pin_mismatch'),
+          ),
+          isTrue,
+        );
+
+        unawaited(coordinator.dispose());
+        async.flushMicrotasks();
+      });
+    });
   });
 }

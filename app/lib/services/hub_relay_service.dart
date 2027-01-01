@@ -134,7 +134,10 @@ final class HubRelayService extends ChangeNotifier
       maxReconnectDelay: maxReconnectDelay,
       autoReconnect: autoReconnect,
       hardMaxRemoteFileReadBytes: RelayHostHandler.hardMaxRemoteFileReadBytes,
-      onStateChanged: _notifyIfAlive,
+      onStateChanged: () {
+        _checkForUnknownOnlinePeerKeys();
+        _notifyIfAlive();
+      },
       onBeforeConnect: attachSessionManager,
       onConnected: ({
         required config,
@@ -324,6 +327,9 @@ final class HubRelayService extends ChangeNotifier
             targetLinkId: linkId,
           );
         },
+        onUnknownPeerPublicKey: (peerPubKeyHex) {
+          _scheduleTrustedPeersRefresh(reason: 'unknown_lan_peer');
+        },
         onLog: _log,
       );
       _ownsDirectLanServer = true;
@@ -429,6 +435,9 @@ final class HubRelayService extends ChangeNotifier
       <String, Future<RemoteNodeSkillsSnapshot>>{};
   String? _activeRemoteSessionKey;
   bool _disposed = false;
+  DateTime? _lastAutoTrustRefreshAt;
+  Future<void>? _autoTrustRefreshInFlight;
+  static const Duration _autoTrustRefreshMinInterval = Duration(seconds: 10);
 
   /// Records the currently focused remote session so multi-session reconnects
   /// schedule its snapshot ahead of background mirrors through the
@@ -2195,6 +2204,10 @@ final class HubRelayService extends ChangeNotifier
           await lanServer.start();
           if (!_disposed && isConnected && isRegisteredAsNode) {
             _hostHandler.sendNodeInventory();
+            _scheduleTrustedPeersRefresh(
+              reason: 'lan_server_started',
+              bypassThrottle: true,
+            );
           }
         } catch (err) {
           _log('Failed to start Direct LAN TLS server: $err');
@@ -2203,6 +2216,53 @@ final class HubRelayService extends ChangeNotifier
     } else if (lanServer.isRunning) {
       await lanServer.stop(reason: 'sharing_disabled');
     }
+  }
+
+  void _checkForUnknownOnlinePeerKeys() {
+    if (_disposed || !isConnected) return;
+    final localPub = _peerIdentityStore.cachedIdentity?.publicKeyHex;
+    final cache = _peerTrustSync.cache;
+    for (final node in allNodes) {
+      if (!node.online) continue;
+      if (node.nodeId == localNodeId) continue;
+      final pub = node.peerPublicKey?.trim() ?? '';
+      if (pub.isEmpty || pub == localPub) continue;
+      if (!cache.isPublicKeyTrusted(pub)) {
+        _scheduleTrustedPeersRefresh(reason: 'unknown_online_peer_key');
+        return;
+      }
+    }
+  }
+
+  void _scheduleTrustedPeersRefresh({
+    required String reason,
+    bool bypassThrottle = false,
+  }) {
+    if (_disposed || !isConnected) return;
+    if (_autoTrustRefreshInFlight != null) return;
+    final now = DateTime.now().toUtc();
+    if (!bypassThrottle &&
+        _lastAutoTrustRefreshAt != null &&
+        now.difference(_lastAutoTrustRefreshAt!) <
+            _autoTrustRefreshMinInterval) {
+      return;
+    }
+    final config = _buildConnectionConfig();
+    if (!config.hasPairing) return;
+    _lastAutoTrustRefreshAt = now;
+    _log('Scheduling trusted-peers sync ($reason)...');
+    final future = _syncPeerIdentityAndTrustOnConnect(
+      config: config,
+      hadCachedPubKeyAtRegister: _peerIdentityStore.cachedIdentity != null,
+    );
+    _autoTrustRefreshInFlight = future;
+    unawaited(
+      future.whenComplete(() {
+        if (identical(_autoTrustRefreshInFlight, future)) {
+          _autoTrustRefreshInFlight = null;
+        }
+      }),
+    );
   }
 
   List<String> _collectAllowedFileStreamRoots() {
