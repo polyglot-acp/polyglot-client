@@ -22,24 +22,21 @@ import '../infra/log_buffer.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../knowledge/knowledge_mcp_handler.dart';
 import '../knowledge/knowledge_service.dart';
-import '../session/hub_catalog_mapper.dart';
-import '../session/remote_catalog_state.dart';
 import '../session/session_controller.dart';
 import '../session/transcript_models.dart';
 import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
 import 'local_api_service.dart';
+import 'relay/relay_catalog_rpc.dart';
 import 'relay/relay_host_handler.dart';
 import 'relay/relay_mirror_store.dart';
 import 'relay/relay_models.dart';
+import 'relay/relay_turn_graph_rpc.dart';
 import 'shell_assistant_service.dart';
 import 'skills_registry.dart';
 import 'workspace_service.dart';
 
 export 'relay/relay_models.dart';
-
-part 'relay/relay_catalog_rpc.dart';
-part 'relay/relay_turn_graph_rpc.dart';
 
 /// Event-driven M6.1 C2C Relay Hub connector bridging this Polyglot desktop
 /// instance with a self-hosted `polyglot-server` over Polyglot Node/Hub Protocol v1.
@@ -135,6 +132,8 @@ final class HubRelayService extends ChangeNotifier
       buildHeartbeatPayload: _buildHeartbeatPayload,
       onLog: _log,
     );
+    _catalogRpc = RelayCatalogRpcClient(transport: _transport);
+    _turnGraphRpc = RelayTurnGraphRpcClient(transport: _transport);
     _mirrorStore = RelayMirrorStore(
       agentRegistry: agentRegistry,
       isConnected: () => isConnected,
@@ -242,6 +241,8 @@ final class HubRelayService extends ChangeNotifier
   final bool autoReconnect;
 
   late final HubClientTransport _transport;
+  late final RelayCatalogRpcClient _catalogRpc;
+  late final RelayTurnGraphRpcClient _turnGraphRpc;
   late final RelayMirrorStore _mirrorStore;
   late final RelayHostHandler _hostHandler;
 
@@ -1411,6 +1412,332 @@ final class HubRelayService extends ChangeNotifier
     timeoutSec: timeoutSec,
     delegationChain: delegationChain,
     notifyParentOnComplete: notifyParentOnComplete,
+  );
+
+  // ---------------------------------------------------------------------------
+  // Catalog Pagination, Detail, Diff & Asset RPCs (ADR 0007)
+  // ---------------------------------------------------------------------------
+
+  /// Requests an older reverse-chronological catalog page for a remote session
+  /// via `session.entries.page` governed by the single-flight page scheduler
+  /// (`ADR 0007 §4.3`).
+  Future<SessionEntriesPageResult> fetchRemoteSessionEntriesPage({
+    required String nodeId,
+    required String sessionId,
+    CatalogPageCursor? beforeCursor,
+    int? maxEntries = 60,
+    HubPagePriority priority = HubPagePriority.activeHistoryPage,
+    Duration? deadline,
+  }) => _catalogRpc.fetchRemoteSessionEntriesPage(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    beforeCursor: beforeCursor,
+    maxEntries: maxEntries,
+    priority: priority,
+    deadline: deadline,
+  );
+
+  /// Requests paginated entry or approval detail slices on demand via
+  /// `session.entry.detail.get` (`ADR 0007 §4.5, §4.7`).
+  Future<SessionEntryDetailResult> fetchRemoteSessionEntryDetail({
+    required String nodeId,
+    required String sessionId,
+    required DetailTarget target,
+    List<DetailKind>? kinds,
+    DetailPageCursor? cursor,
+    String? ifNoneMatchTag,
+    HubPagePriority priority = HubPagePriority.activeEntryDetail,
+    Duration? deadline,
+    HubRelayCancellationToken? cancelToken,
+  }) => _catalogRpc.fetchRemoteSessionEntryDetail(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    target: target,
+    kinds: kinds,
+    cursor: cursor,
+    ifNoneMatchTag: ifNoneMatchTag,
+    priority: priority,
+    deadline: deadline,
+    cancelToken: cancelToken,
+  );
+
+  /// Loads consolidated diffs on demand for a remote session via
+  /// `session.diffs.read` (`ADR 0007 §3.2`).
+  Future<SessionDiffsResult> fetchRemoteSessionDiffs({
+    required String nodeId,
+    required String sessionId,
+    bool includeContent = true,
+    int? maxCharsPerDiff,
+  }) => _catalogRpc.fetchRemoteSessionDiffs(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    includeContent: includeContent,
+    maxCharsPerDiff: maxCharsPerDiff,
+  );
+
+  /// Streams raw image/attachment bytes for an expanded `ImageAssetRef` over
+  /// the HTTP binary channel (`GET /v1/nodes/{nodeId}/files/raw`).
+  Future<HubRemoteFileBytesResult> fetchRemoteEntryAssetBytes({
+    required String nodeId,
+    required String sessionId,
+    required String entryId,
+    required String assetId,
+    String? traceEntryId,
+    int? maxWidth,
+    String? ifNoneMatch,
+    Duration? timeout,
+    HubRelayCancellationToken? cancelToken,
+  }) => _catalogRpc.fetchRemoteEntryAssetBytes(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    entryId: entryId,
+    assetId: assetId,
+    traceEntryId: traceEntryId,
+    maxWidth: maxWidth,
+    ifNoneMatch: ifNoneMatch,
+    timeout: timeout,
+    cancelToken: cancelToken,
+  );
+
+  // ---------------------------------------------------------------------------
+  // Turn Graph & Side-Branch Remote RPCs (ADR 0007)
+  // ---------------------------------------------------------------------------
+
+  /// Resets the remote session's linear mainline to [anchorEntryId] via
+  /// `session.mainline.reset`.
+  Future<MainlineResetOutcome?> resetRemoteMainline({
+    required String nodeId,
+    required String sessionId,
+    required String anchorEntryId,
+    bool includeAnchor = false,
+    String? reason,
+  }) => _turnGraphRpc.resetRemoteMainline(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    anchorEntryId: anchorEntryId,
+    includeAnchor: includeAnchor,
+    reason: reason,
+  );
+
+  /// Reverts the most recent remote mainline reset via `session.mainline.undo_reset`.
+  Future<bool> undoRemoteMainlineReset({
+    required String nodeId,
+    required String sessionId,
+  }) => _turnGraphRpc.undoRemoteMainlineReset(
+    nodeId: nodeId,
+    sessionId: sessionId,
+  );
+
+  /// Disposes a remote side branch's upstream ACP session via `session.branch.dispose`.
+  Future<void> disposeRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    String? agentProfileId,
+    required BranchDisposalReason reason,
+  }) => _turnGraphRpc.disposeRemoteBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+    agentProfileId: agentProfileId,
+    reason: reason,
+  );
+
+  /// Fans out a prompt across 1–10 target models on a remote node via
+  /// `session.branch.broadcast`.
+  Future<List<SideBranch>> broadcastRemoteBranches({
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+    required List<BranchTargetSpec> targets,
+    String? anchorEntryId,
+    bool autoLand = false,
+    BranchReturnPolicy? returnPolicy,
+    int? maxRounds,
+    int fanoutDepth = 0,
+    int? directInsertMaxChars,
+    List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+  }) => _turnGraphRpc.broadcastRemoteBranches(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    prompt: prompt,
+    targets: targets,
+    anchorEntryId: anchorEntryId,
+    autoLand: autoLand,
+    returnPolicy: returnPolicy,
+    maxRounds: maxRounds,
+    fanoutDepth: fanoutDepth,
+    directInsertMaxChars: directInsertMaxChars,
+    attachments: attachments,
+  );
+
+  /// Forks a single side branch on a remote node via `session.branch.fork`.
+  Future<SideBranch?> forkRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String anchorEntryId,
+    required String agentProfileId,
+    String? prompt,
+    String? title,
+    String? worktreePath,
+    bool bypassPermissions = false,
+    bool autoLand = false,
+    BranchReturnPolicy? returnPolicy,
+    Map<String, String>? configOverrides,
+    int fanoutDepth = 0,
+  }) => _turnGraphRpc.forkRemoteBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    anchorEntryId: anchorEntryId,
+    agentProfileId: agentProfileId,
+    prompt: prompt,
+    title: title,
+    worktreePath: worktreePath,
+    bypassPermissions: bypassPermissions,
+    autoLand: autoLand,
+    returnPolicy: returnPolicy,
+    configOverrides: configOverrides,
+    fanoutDepth: fanoutDepth,
+  );
+
+  /// Lands a remote side branch onto `main` via `session.branch.land`.
+  Future<BranchLandOutcome?> landRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    String? summaryText,
+    int? directInsertMaxChars,
+    bool disposeUpstream = true,
+    bool switchAdopted = false,
+    String? replaceSummaryEntryId,
+    BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool skipSummarization = false,
+  }) => _turnGraphRpc.landRemoteBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+    summaryText: summaryText,
+    directInsertMaxChars: directInsertMaxChars,
+    disposeUpstream: disposeUpstream,
+    switchAdopted: switchAdopted,
+    replaceSummaryEntryId: replaceSummaryEntryId,
+    landedBy: landedBy,
+    mergeGroupId: mergeGroupId,
+    skipSummarization: skipSummarization,
+  );
+
+  /// Atomically lands multiple remote side branches in caller order via
+  /// `session.branch.land_batch`.
+  Future<BranchLandBatchOutcome?> landRemoteBranchesBatch({
+    required String nodeId,
+    required String sessionId,
+    required List<String> branchIds,
+    bool switchAdopted = false,
+    Map<String, String>? summaryTexts,
+    int? directInsertMaxChars,
+    bool disposeUpstream = true,
+    BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool skipSummarization = false,
+  }) => _turnGraphRpc.landRemoteBranchesBatch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchIds: branchIds,
+    switchAdopted: switchAdopted,
+    summaryTexts: summaryTexts,
+    directInsertMaxChars: directInsertMaxChars,
+    disposeUpstream: disposeUpstream,
+    landedBy: landedBy,
+    mergeGroupId: mergeGroupId,
+    skipSummarization: skipSummarization,
+  );
+
+  /// Soft-prunes a remote side branch via `session.branch.prune`.
+  Future<bool> pruneRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    BranchDisposalReason reason = BranchDisposalReason.pruned,
+  }) => _turnGraphRpc.pruneRemoteBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+    reason: reason,
+  );
+
+  /// Pulls mainline delta, sibling summaries, and optional peer transcript from
+  /// a remote node via `session.branch.peek`.
+  Future<BranchPeekResult> peekRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    String? branchId,
+    String? sinceEntryId,
+    bool includeSiblingSummaries = true,
+    String? readBranchId,
+  }) => _turnGraphRpc.peekRemoteBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+    sinceEntryId: sinceEntryId,
+    includeSiblingSummaries: includeSiblingSummaries,
+    readBranchId: readBranchId,
+  );
+
+  /// Sends a multi-turn follow-up prompt inside a remote side branch via
+  /// `session.branch.send`.
+  Future<bool> sendRemoteBranchPrompt({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions = false,
+  }) => _turnGraphRpc.sendRemoteBranchPrompt(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+    prompt: prompt,
+    bypassPermissions: bypassPermissions,
+  );
+
+  /// Cancels an in-flight turn on a single remote side branch via
+  /// `session.branch.cancel`.
+  Future<bool> cancelRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) => _turnGraphRpc.cancelRemoteBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+  );
+
+  /// Updates Turn Graph metadata on a remote side branch via `session.branch.update`.
+  Future<bool> updateRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    String? title,
+    bool? pinned,
+    List<String>? tags,
+  }) => _turnGraphRpc.updateRemoteBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
+    title: title,
+    pinned: pinned,
+    tags: tags,
+  );
+
+  /// Restores a pruned remote side branch via `session.branch.restore`.
+  Future<bool> restoreRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) => _turnGraphRpc.restoreRemoteBranch(
+    nodeId: nodeId,
+    sessionId: sessionId,
+    branchId: branchId,
   );
 
   // ---------------------------------------------------------------------------

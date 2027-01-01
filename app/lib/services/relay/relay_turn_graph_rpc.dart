@@ -1,8 +1,43 @@
-part of '../hub_relay_service.dart';
+import 'package:polyglot_core/polyglot_core.dart' show HubClientTransport;
 
-/// Turn Graph & Side-Branch Remote RPCs (ADR 0007) exposed on
-/// [HubRelayService].
-extension HubRelayTurnGraphRpc on HubRelayService {
+import '../../agents/composer_attachment.dart';
+import '../../infra/hub_protocol.dart';
+import '../../session/hub_catalog_mapper.dart';
+import '../../session/remote_catalog_state.dart';
+import '../../session/runtime/session_mainline_reset.dart'
+    show MainlineResetOutcome;
+import '../../session/transcript_models.dart';
+
+/// Standalone Turn Graph & Side-Branch Remote RPC collaborator (`ADR 0007`,
+/// `ADR 0010`).
+///
+/// Wraps [HubClientTransport] directly to serialize `session.mainline.*` and
+/// `session.branch.*` envelopes and decode wire results without `part`/`part of`
+/// coupling or reverse imports on `hub_relay_service.dart`.
+final class RelayTurnGraphRpcClient {
+  const RelayTurnGraphRpcClient({required this.transport});
+
+  final HubClientTransport transport;
+
+  /// Default correlated RPC timeout for lightweight mainline/branch mutations
+  /// (`reset`, `undo_reset`, `dispose`, `prune`, `peek`).
+  static const Duration _standardRpcTimeout = Duration(seconds: 20);
+
+  /// Timeout for control/metadata RPCs (`cancel`, `update`, `restore`).
+  static const Duration _controlRpcTimeout = Duration(seconds: 15);
+
+  /// Timeout for dispatching a multi-turn branch prompt (`session.branch.send`).
+  static const Duration _branchPromptTimeout = Duration(seconds: 25);
+
+  /// Timeout for spawning one or more remote side branches (`fork`, `broadcast`).
+  static const Duration _branchSpawnTimeout = Duration(seconds: 30);
+
+  /// Timeout for landing a single branch (may involve host-side summarization).
+  static const Duration _branchLandTimeout = Duration(seconds: 45);
+
+  /// Timeout for atomically landing a batch of side branches.
+  static const Duration _branchLandBatchTimeout = Duration(seconds: 60);
+
   // ---------------------------------------------------------------------------
   // Turn Graph & Side-Branch Remote RPCs (ADR 0007)
   // ---------------------------------------------------------------------------
@@ -27,9 +62,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         if (reason != null && reason.isNotEmpty) 'reason': reason,
       },
     );
-    final res = await _transport.sendCorrelatedRpc(
+    final res = await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 20),
+      timeout: _standardRpcTimeout,
       timeoutMessage: 'Timed out resetting remote mainline.',
     );
     return MainlineResetOutcome(
@@ -65,9 +100,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
       nodeId: nodeId,
       payload: <String, Object?>{'nodeId': nodeId, 'sessionId': sessionId},
     );
-    await _transport.sendCorrelatedRpc(
+    await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 20),
+      timeout: _standardRpcTimeout,
       timeoutMessage: 'Timed out undoing remote mainline reset.',
     );
     return true;
@@ -93,9 +128,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         'reason': reason.wireValue,
       },
     );
-    await _transport.sendCorrelatedRpc(
+    await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 20),
+      timeout: _standardRpcTimeout,
       timeoutMessage: 'Timed out disposing remote branch.',
     );
   }
@@ -136,9 +171,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         if (attSummaries.isNotEmpty) 'attachments': attSummaries,
       },
     );
-    final res = await _transport.sendCorrelatedRpc(
+    final res = await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 30),
+      timeout: _branchSpawnTimeout,
       timeoutMessage: 'Timed out broadcasting remote branches.',
     );
     final rawBranches = res['branches'];
@@ -186,9 +221,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         if (fanoutDepth > 0) 'fanoutDepth': fanoutDepth,
       },
     );
-    final res = await _transport.sendCorrelatedRpc(
+    final res = await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 30),
+      timeout: _branchSpawnTimeout,
       timeoutMessage: 'Timed out forking remote branch.',
     );
     final rawBranch = res['branch'];
@@ -236,9 +271,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         if (skipSummarization) 'skipSummarization': true,
       },
     );
-    final res = await _transport.sendCorrelatedRpc(
+    final res = await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 45),
+      timeout: _branchLandTimeout,
       timeoutMessage: 'Timed out landing remote branch.',
     );
     final rawMg = (res['mergeGroupId'] as String?)?.trim();
@@ -287,9 +322,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         if (skipSummarization) 'skipSummarization': true,
       },
     );
-    final res = await _transport.sendCorrelatedRpc(
+    final res = await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 60),
+      timeout: _branchLandBatchTimeout,
       timeoutMessage: 'Timed out batch-landing remote branches.',
     );
     final rawBatchMg = (res['mergeGroupId'] as String?)?.trim();
@@ -343,9 +378,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         'reason': reason.wireValue,
       },
     );
-    await _transport.sendCorrelatedRpc(
+    await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 20),
+      timeout: _standardRpcTimeout,
       timeoutMessage: 'Timed out pruning remote branch.',
     );
     return true;
@@ -375,9 +410,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
           'readBranchId': readBranchId,
       },
     );
-    final res = await _transport.sendCorrelatedRpc(
+    final res = await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 20),
+      timeout: _standardRpcTimeout,
       timeoutMessage: 'Timed out peeking remote branch.',
     );
     final parsed = CatalogSessionBranchPeekResult.fromJson(res);
@@ -431,9 +466,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         if (bypassPermissions) 'bypassPermissions': true,
       },
     );
-    await _transport.sendCorrelatedRpc(
+    await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 25),
+      timeout: _branchPromptTimeout,
       timeoutMessage: 'Timed out sending remote branch follow-up.',
     );
     return true;
@@ -455,9 +490,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         'branchId': branchId,
       },
     );
-    await _transport.sendCorrelatedRpc(
+    await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 15),
+      timeout: _controlRpcTimeout,
       timeoutMessage: 'Timed out cancelling remote branch.',
     );
     return true;
@@ -484,9 +519,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         'tags': ?tags,
       },
     );
-    await _transport.sendCorrelatedRpc(
+    await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 15),
+      timeout: _controlRpcTimeout,
       timeoutMessage: 'Timed out updating remote branch.',
     );
     return true;
@@ -507,9 +542,9 @@ extension HubRelayTurnGraphRpc on HubRelayService {
         'branchId': branchId,
       },
     );
-    await _transport.sendCorrelatedRpc(
+    await transport.sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 15),
+      timeout: _controlRpcTimeout,
       timeoutMessage: 'Timed out restoring remote branch.',
     );
     return true;

@@ -1,8 +1,18 @@
-part of '../hub_relay_service.dart';
+import 'package:polyglot_core/polyglot_core.dart'
+    show HubClientTransport, HubClientTransportRpc;
 
-/// Outbound catalog pagination, on-demand detail, diff, and entry-asset RPC
-/// forwarders for [HubRelayService] (`ADR 0007`).
-extension HubRelayCatalogRpcExtension on HubRelayService {
+import '../../infra/hub_protocol.dart';
+
+/// Standalone outbound catalog pagination, on-demand detail, diff, and
+/// entry-asset RPC collaborator (`ADR 0007`, `ADR 0010`).
+///
+/// Wraps [HubClientTransport] directly so [HubRelayService] composes catalog
+/// RPC forwarding without `part`/`part of` coupling or import cycles.
+final class RelayCatalogRpcClient {
+  const RelayCatalogRpcClient({required this.transport});
+
+  final HubClientTransport transport;
+
   /// Requests an older reverse-chronological catalog page for a remote session
   /// via `session.entries.page` governed by the single-flight page scheduler
   /// (`ADR 0007 §4.3`).
@@ -13,7 +23,7 @@ extension HubRelayCatalogRpcExtension on HubRelayService {
     int? maxEntries = 60,
     HubPagePriority priority = HubPagePriority.activeHistoryPage,
     Duration? deadline,
-  }) => _transport.fetchRemoteSessionEntriesPage(
+  }) => transport.fetchRemoteSessionEntriesPage(
     nodeId: nodeId,
     sessionId: sessionId,
     beforeCursor: beforeCursor,
@@ -34,7 +44,7 @@ extension HubRelayCatalogRpcExtension on HubRelayService {
     HubPagePriority priority = HubPagePriority.activeEntryDetail,
     Duration? deadline,
     HubRelayCancellationToken? cancelToken,
-  }) => _transport.fetchRemoteSessionEntryDetail(
+  }) => transport.fetchRemoteSessionEntryDetail(
     nodeId: nodeId,
     sessionId: sessionId,
     target: target,
@@ -53,7 +63,7 @@ extension HubRelayCatalogRpcExtension on HubRelayService {
     required String sessionId,
     bool includeContent = true,
     int? maxCharsPerDiff,
-  }) => _transport.fetchRemoteSessionDiffs(
+  }) => transport.fetchRemoteSessionDiffs(
     nodeId: nodeId,
     sessionId: sessionId,
     includeContent: includeContent,
@@ -72,7 +82,7 @@ extension HubRelayCatalogRpcExtension on HubRelayService {
     String? ifNoneMatch,
     Duration? timeout,
     HubRelayCancellationToken? cancelToken,
-  }) => _transport.fetchRemoteEntryAssetBytes(
+  }) => transport.fetchRemoteEntryAssetBytes(
     nodeId: nodeId,
     sessionId: sessionId,
     entryId: entryId,
