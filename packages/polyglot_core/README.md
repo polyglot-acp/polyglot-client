@@ -5,8 +5,13 @@ Pure-Dart, desktop-free package hosting Polyglot Hub Protocol v1, host-free `Hub
 ## Domain Scope
 - **HTTP transport (`src/http/`):** `PolyglotHttpClient` SOCKS5 proxy guard & bypass rule matcher with injectable environment provider.
 - **Hub Protocol v1 & transport (`src/hub/`):**
-  - `hub_protocol_types.dart` — Versioned wire envelope (`HubEnvelope`), REST/WS DTOs, approval/transfer models, and URL normalization helpers.
+  - `hub_protocol_types.dart` — Versioned wire envelope (`HubEnvelope`), REST/WS DTOs (`HubNodeInfo` with optional `peerPublicKey` / `directHints`), approval/transfer models, and URL normalization helpers.
   - `hub_relay_client.dart` — Pure `dart:io` HTTP + WebSocket client (`HubRelayClient`, `HubWebSocketConnection`).
+  - `hub_transport_channel.dart` — Pluggable transport contracts (`HubTransportKind`, `HubLinkHealth`, `HubFrameChannel`, `HubBinaryTransferChannel`, `HubBoundLink`, `PeerRouteCandidate`, `ProbeTrigger`, `HubTransportConnector`) and canonical direct-auth handshake transcript/payloads (`DirectAuthTranscript`, `DirectChallengePayload`, `DirectAuthPayload`, `DirectReadyPayload`) (`PLG-41`).
+  - `peer_trust_cache.dart` — Offline peer trust anchor cache (`PeerDirectHints`, `PeerTrustRecord`, `PeerTrustCache`) with dual `nodeId`/`peerPublicKey` indices, monotonic revocation epochs, and bounded per-subnet LAN address memory (`PLG-41`).
+  - `relay_ws_connector.dart` — Relay WebSocket + HTTP binary adapters (`RelayWsFrameChannel`, `RelayWsBinaryTransferChannel`, `RelayWsHubConnector`) preserving 100% compatibility with `HubClientTransport` (`PLG-41`).
+  - `peer_route_coordinator.dart` — Event-driven Happy Eyeballs route coordinator (`PeerRouteCoordinator`, `PeerRouteSwitchedEvent`) with 800 ms LAN / 3000 ms iroh budgets, per-network AP-isolation negative cache, and Make-Before-Break handover (`PLG-41`).
+  - `hub_wire_session_bridge.dart` — Host catalog wire bridge with bounded 256-frame delta replay ring and `resetConnection(preserveSessionSeq: true)` for lossless cross-transport `fromSeq` resumption (`PLG-41`).
   - `hub_sync.dart` — Sequence monotonicity guard (`SessionSyncTracker`), prompt retry idempotency (`PromptIdempotencyTracker`, `PromptIdempotencyGuard`), and bounded replay ring (`DeltaReplayBuffer`).
   - `hub_mirror_models.dart` — `HubRelayConnectionState`, `RemoteSessionEntriesPage`, and `RemoteSessionMirror`.
   - `hub_client_transport.dart` + `hub_client_rpc.dart` — Host-free Relay Hub client transport managing WebSocket lifecycle, exponential backoff reconnect, heartbeat watchdog, correlated RPC waiters, node presence/inventory state, and canonical client RPCs.

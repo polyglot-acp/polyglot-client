@@ -291,13 +291,42 @@ final class HubWireSessionBridge {
     return earliest;
   }
 
-  /// Clears all per-connection session seq/throttle/ring state (e.g. on
-  /// reconnect).
-  void resetConnection() {
+  /// Clears per-connection throttle/pending dirty state on reconnect or link
+  /// reset.
+  ///
+  /// When [preserveSessionSeq] is `false` (default, backward compatible), all
+  /// per-session wire sequence state and delta replay rings are also cleared.
+  /// When [preserveSessionSeq] is `true` (`PLG-41`), host process-level
+  /// per-session monotonic `wireSeq` and bounded 256-frame `deltaRing` entries
+  /// are preserved so clients switching across transports (LAN ↔ P2P ↔ Relay)
+  /// can resume losslessly via `session.subscribe(fromSeq)`. If any session had
+  /// unflushed throttled updates discarded from `_pendingDirty`, that session
+  /// is explicitly marked with a wire gap (forcing snapshot fallback) so
+  /// deferred engine deltas are never silently lost.
+  void resetConnection({bool preserveSessionSeq = false}) {
+    if (preserveSessionSeq && _pendingDirty.isNotEmpty) {
+      final affectedSessions = <String>{
+        for (final entry in _pendingDirty.values) entry.sessionId,
+      };
+      for (final sessionId in affectedSessions) {
+        final ws = _wireSessions[sessionId];
+        if (ws != null) {
+          ws.pendingGapBeforeNextDelta = true;
+          ws.ring.clear();
+          ws.ringBytes = 0;
+        }
+      }
+    }
     _runningThrottle.clear();
     _pendingDirty.clear();
-    _wireSessions.clear();
+    if (!preserveSessionSeq) {
+      _wireSessions.clear();
+    }
   }
+
+  /// Returns the current host-monotonic wire sequence number for [sessionId],
+  /// or `null` if no baseline or delta has been emitted yet.
+  int? currentWireSeq(String sessionId) => _wireSessions[sessionId]?.currentSeq;
 
   /// Evicts tracking state for a deleted or closed session.
   void evictSession(String sessionId) {
