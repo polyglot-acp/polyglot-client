@@ -8,7 +8,7 @@ import 'package:polyglot/knowledge/knowledge_service.dart';
 import 'package:polyglot/knowledge/knowledge_sqlite_store.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
-final class _StubLocalApiDelegate implements PolyglotLocalApiDelegate {
+final class _StubLocalApiDelegate extends PolyglotLocalApiDelegate {
   @override
   String get appVersion => '1.0.0-test';
 
@@ -639,7 +639,7 @@ void main() {
               },
             ],
           },
-          callerSessionId: 'sess-iso-caller',
+          context: const McpCallContext(callerSessionId: 'sess-iso-caller'),
         );
         expect(isoCard!.statusCode, HttpStatus.ok);
 
@@ -668,7 +668,7 @@ void main() {
               <String, Object?>{'nodeId': 'desktop-mcp', 'sessionId': 'sess-m-1'},
             ],
           },
-          callerSessionId: 'sess-mesh-caller',
+          context: const McpCallContext(callerSessionId: 'sess-mesh-caller'),
         );
         expect(stealIsoCard!.statusCode, HttpStatus.forbidden);
         expect(stealIsoCard.body['conflictCode'], 'isolation_boundary_crossed');
@@ -685,7 +685,7 @@ void main() {
               <String, Object?>{'nodeId': 'desktop-mcp', 'sessionId': 'sess-iso-1'},
             ],
           },
-          callerSessionId: 'sess-iso-caller',
+          context: const McpCallContext(callerSessionId: 'sess-iso-caller'),
         );
         expect(isoWriteToMesh!.statusCode, HttpStatus.forbidden);
         expect(isoWriteToMesh.body['conflictCode'], 'isolation_boundary_crossed');
@@ -700,7 +700,7 @@ void main() {
             'entities': <String>['FTS5'],
             'topicTags': <String>['sqlite'],
           },
-          callerSessionId: 'sess-iso-caller',
+          context: const McpCallContext(callerSessionId: 'sess-iso-caller'),
         );
         expect(isoDefaultFolder!.statusCode, HttpStatus.ok);
         expect(service.store.getCard('card-iso-2')?.folderId, 'fld-secret');
@@ -713,7 +713,7 @@ void main() {
             'toCardId': 'card-iso-2',
             'edgeType': 'related_to',
           },
-          callerSessionId: 'sess-mesh-caller',
+          context: const McpCallContext(callerSessionId: 'sess-mesh-caller'),
         );
         expect(meshMutateIsoEdge!.statusCode, HttpStatus.forbidden);
         expect(meshMutateIsoEdge.body['conflictCode'], 'isolation_boundary_crossed');
@@ -725,7 +725,7 @@ void main() {
             'mode': 'dry_run',
             'folderId': 'fld-secret',
           },
-          callerSessionId: 'sess-mesh-caller',
+          context: const McpCallContext(callerSessionId: 'sess-mesh-caller'),
         );
         expect(meshConsolidateIsoFolder!.statusCode, HttpStatus.forbidden);
         expect(
@@ -739,7 +739,7 @@ void main() {
             'mode': 'dry_run',
             'candidateCardIds': <String>['card-iso-1'],
           },
-          callerSessionId: 'sess-mesh-caller',
+          context: const McpCallContext(callerSessionId: 'sess-mesh-caller'),
         );
         expect(meshConsolidateIsoCard!.statusCode, HttpStatus.forbidden);
         expect(
@@ -751,7 +751,7 @@ void main() {
         final meshUnscopedDryRun = await handler.handleToolCall(
           toolName: KnowledgeMcpHandler.toolKbConsolidate,
           args: const <String, Object?>{'mode': 'dry_run'},
-          callerSessionId: 'sess-mesh-caller',
+          context: const McpCallContext(callerSessionId: 'sess-mesh-caller'),
         );
         expect(meshUnscopedDryRun!.statusCode, HttpStatus.ok);
         final funnelCards =
@@ -793,7 +793,7 @@ void main() {
             'query': 'FTS5',
             'folderId': 'fld-secret',
           },
-          callerSessionId: 'sess-mesh-caller',
+          context: const McpCallContext(callerSessionId: 'sess-mesh-caller'),
         );
         expect(meshBypassAttempt!.statusCode, HttpStatus.ok);
         expect(meshBypassAttempt.body['cards'], isEmpty);
@@ -802,7 +802,7 @@ void main() {
         final isoSearch = await handler.handleToolCall(
           toolName: KnowledgeMcpHandler.toolKbSearch,
           args: const <String, Object?>{'query': 'FTS5'},
-          callerSessionId: 'sess-iso-caller',
+          context: const McpCallContext(callerSessionId: 'sess-iso-caller'),
         );
         expect(isoSearch!.statusCode, HttpStatus.ok);
         final isoIds = (isoSearch.body['cards']! as List)
@@ -816,7 +816,7 @@ void main() {
         final blockedRead = await handler.handleToolCall(
           toolName: KnowledgeMcpHandler.toolKbRead,
           args: const <String, Object?>{'cardId': 'card-iso-1'},
-          callerSessionId: 'sess-mesh-caller',
+          context: const McpCallContext(callerSessionId: 'sess-mesh-caller'),
         );
         expect(blockedRead!.statusCode, HttpStatus.forbidden);
         expect(blockedRead.body['conflictCode'], 'isolation_boundary_crossed');
@@ -828,7 +828,7 @@ void main() {
             'cardId': 'card-iso-1',
             'includeAnchors': false,
           },
-          callerSessionId: 'sess-iso-caller',
+          context: const McpCallContext(callerSessionId: 'sess-iso-caller'),
         );
         expect(allowedIsoRead!.statusCode, HttpStatus.ok);
         expect(allowedIsoRead.body.containsKey('anchors'), isFalse);

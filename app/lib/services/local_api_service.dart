@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:acp/models.dart';
 import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
@@ -73,7 +74,7 @@ typedef CrossSessionApprovalHandler =
 
 /// Bridges [PolyglotLocalApiServer] REST & MCP calls onto Polyglot's live
 /// [WorkspaceService], [SessionManager], [AgentRegistry], and [SettingsService].
-final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
+final class PolyglotLocalApiService extends PolyglotLocalApiDelegate {
   PolyglotLocalApiService({
     required this.workspaceService,
     required this.settingsService,
@@ -370,6 +371,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? workspacePath,
     bool? pinned,
     int? limit,
+    bool allNodes = false,
   }) async {
     final projectFilter = (projectId != null && projectId.trim().isNotEmpty)
         ? projectId.trim()
@@ -439,6 +441,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? modeId,
     String? initialPrompt,
     String? reasoningEffort,
+    bool bypassPermissions = false,
     String? callerNodeId,
     String? callerSessionId,
     bool? notifyParentOnComplete,
@@ -498,9 +501,11 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         (callerSessionId != null && callerSessionId.trim().isNotEmpty)
         ? callerSessionId.trim()
         : null;
+    final cleanCreateCallerNode = callerNodeId?.trim() ?? '';
     final effectiveCallerNodeId =
-        (callerNodeId != null && callerNodeId.trim().isNotEmpty)
-        ? callerNodeId.trim()
+        (cleanCreateCallerNode.isNotEmpty &&
+            localNodeIdentity.isRemote(cleanCreateCallerNode))
+        ? cleanCreateCallerNode
         : null;
     final cleanInitialPrompt = initialPrompt?.trim();
     final hasInitialPrompt =
@@ -512,6 +517,14 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           )
         : (notifyParentOnComplete == true && effectiveCallerId != null);
 
+    final savedModeId = settings.preferredModeForAgent(profile.id);
+    final effectivePreferredModeId = bypassPermissions
+        ? SessionSnapshot.bypassPermissionsModeId
+        : (cleanModeId != null && cleanModeId.isNotEmpty)
+        ? cleanModeId
+        : (savedModeId == SessionSnapshot.bypassPermissionsModeId
+              ? null
+              : savedModeId);
     final controller = _sessions.createSession(
       profile: profile,
       workspacePath: effectiveWorkspace,
@@ -522,9 +535,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       preferredThoughtLevel: (cleanThought != null && cleanThought.isNotEmpty)
           ? cleanThought
           : settings.preferredThoughtLevelForAgent(profile.id),
-      preferredModeId: (cleanModeId != null && cleanModeId.isNotEmpty)
-          ? cleanModeId
-          : settings.preferredModeForAgent(profile.id),
+      preferredModeId: effectivePreferredModeId,
       initialTitle: (title != null && title.trim().isNotEmpty)
           ? title.trim()
           : null,
@@ -682,6 +693,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? branchId,
     String? callerNodeId,
     String? callerSessionId,
+    bool isRemoteCaller = false,
   }) async {
     final controller = _sessions.sessionById(sessionId);
     if (controller == null) {
@@ -757,13 +769,16 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     final hasMore = nextIndex < allEntries.length;
 
     // Advance the LOCAL caller session's monotonic observed-turn watermark ONLY
-    // when the caller is on this host (`callerNodeId` omitted) and the full
-    // tail was returned (`!hasMore`), so remote `node.mcp.call` readers never
-    // pollute the target host's watermark table and truncated/paginated reads
-    // never swallow unobserved turns (`PLG-44`).
+    // when the caller is on this host (`!isRemoteCaller` and `callerNodeId`
+    // non-remote) and the full tail was returned (`!hasMore`) (`PLG-44`).
     final cleanCallerNode = callerNodeId?.trim();
+    final callerIsRemote =
+        isRemoteCaller ||
+        (cleanCallerNode != null &&
+            cleanCallerNode.isNotEmpty &&
+            localNodeIdentity.isRemote(cleanCallerNode));
     final cleanCaller = callerSessionId?.trim();
-    if ((cleanCallerNode == null || cleanCallerNode.isEmpty) &&
+    if (!callerIsRemote &&
         cleanCaller != null &&
         cleanCaller.isNotEmpty &&
         cleanCaller != sessionId &&
@@ -845,6 +860,8 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     int? limit,
     String scope = 'mainline',
     String? branchId,
+    bool allNodes = false,
+    String? callerSessionId,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
@@ -964,6 +981,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? agentId,
     String? title,
     required String prompt,
+    bool? effectiveBypassPermissions,
     String? callerNodeId,
     String? callerSessionId,
     bool? notifyParentOnComplete,
@@ -972,6 +990,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     int? timeoutSec,
     bool queueIfBusy = true,
     bool select = false,
+    bool isRemoteCaller = false,
   }) async {
     final settings = settingsService.settings;
     if (!settings.crossSessionSendEnabled) {
@@ -1201,9 +1220,11 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       }
     }
 
+    final cleanSendCallerNode = callerNodeId?.trim() ?? '';
     final effectiveCallerNodeId =
-        (callerNodeId != null && callerNodeId.trim().isNotEmpty)
-        ? callerNodeId.trim()
+        (isRemoteCaller || localNodeIdentity.isRemote(cleanSendCallerNode)) &&
+            cleanSendCallerNode.isNotEmpty
+        ? cleanSendCallerNode
         : null;
     final cleanDispatchId =
         (dispatchId != null && dispatchId.trim().isNotEmpty)
@@ -1240,6 +1261,13 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           return LocalApiResponse.error(err.statusCode, err.message);
         }
       }
+      final savedModeId = settings.preferredModeForAgent(profile.id);
+      final effectivePreferredModeId = effectiveBypassPermissions == true
+          ? SessionSnapshot.bypassPermissionsModeId
+          : (effectiveBypassPermissions == false &&
+                    savedModeId == SessionSnapshot.bypassPermissionsModeId)
+          ? null
+          : savedModeId;
       targetController = _sessions.createSession(
         profile: profile,
         workspacePath: plannedTargetWorkspace,
@@ -1248,7 +1276,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         preferredThoughtLevel: settings.preferredThoughtLevelForAgent(
           profile.id,
         ),
-        preferredModeId: settings.preferredModeForAgent(profile.id),
+        preferredModeId: effectivePreferredModeId,
         initialTitle: (title != null && title.trim().isNotEmpty)
             ? title.trim()
             : null,
@@ -2026,6 +2054,85 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       'previous': previous,
       'changed': current != previous,
     });
+  }
+
+  @override
+  McpCallerSessionState? resolveCallerSessionState({
+    required String sessionId,
+    String? branchId,
+  }) {
+    final trimmedSid = sessionId.trim();
+    final isSideBranch = branchId != null && branchId.trim().isNotEmpty;
+    if (trimmedSid.isEmpty) {
+      return isSideBranch
+          ? const McpCallerSessionState(readOnly: true)
+          : null;
+    }
+    final controller = _sessions.sessionById(trimmedSid);
+    if (controller == null) {
+      return isSideBranch
+          ? const McpCallerSessionState(readOnly: true)
+          : null;
+    }
+    // Fail closed: side branches never inherit bypassPermissions.
+    final bypass = !isSideBranch && controller.state.bypassPermissions;
+    return McpCallerSessionState(
+      providerId: controller.profile.id,
+      bypassPermissions: bypass,
+      readOnly: isSideBranch,
+      delegationChain: controller.activeDelegationChain,
+    );
+  }
+
+  @override
+  bool hasLocalSession(String sessionId) =>
+      _sessions.sessionById(sessionId) != null;
+
+  @override
+  List<HubRemoteConfigOption> sessionConfigOptionsFor(String sessionId) {
+    final controller = _sessions.sessionById(sessionId);
+    if (controller == null) return const <HubRemoteConfigOption>[];
+    return controller.state.configOptions
+        .map(
+          (opt) => HubRemoteConfigOption(
+            id: opt.id,
+            name: opt.name,
+            currentValue: opt.currentValue,
+            category: opt.category,
+            description: opt.description,
+            options: opt.options
+                .map(
+                  (c) => HubRemoteConfigChoice(
+                    value: c.value,
+                    name: c.name,
+                    description: c.description,
+                  ),
+                )
+                .toList(growable: false),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  @override
+  Future<void> setSessionConfigOption({
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) async {
+    final controller = _sessions.sessionById(sessionId);
+    if (controller == null) {
+      throw StateError('Session "$sessionId" not found.');
+    }
+    await controller.setConfigOption(configId, value);
+  }
+
+  @override
+  void updatePlan({
+    required String sessionId,
+    required List<PlanEntry> entries,
+  }) {
+    _sessions.sessionById(sessionId)?.applyExternalPlan(entries);
   }
 
   @override

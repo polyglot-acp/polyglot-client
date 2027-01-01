@@ -302,6 +302,7 @@ final class LocalApiRestRouter {
       modeId: _optionalString(body, 'modeId'),
       initialPrompt: _optionalString(body, 'initialPrompt'),
       reasoningEffort: _optionalString(body, 'reasoningEffort'),
+      bypassPermissions: body['bypassPermissions'] == true,
       callerSessionId: _nonEmptyOrNull(headerSessionId),
       select: _optionalBool(body, 'select') ?? true,
       createFolderIfMissing: body['createFolderIfMissing'] == true,

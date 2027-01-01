@@ -10,7 +10,6 @@ import '../infra/log_buffer.dart';
 import '../infra/polyglot_browser_mcp_server.dart';
 import '../infra/polyglot_cu_mcp_server.dart';
 import '../infra/polyglot_local_api_server.dart';
-import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_runner.dart';
 import 'agent_state_event.dart';
 import 'hooks/hook_models.dart';
@@ -85,7 +84,6 @@ final class SessionManager extends ChangeNotifier
     this.logBuffer,
     this.database,
     this.agentRegistry,
-    this.planMcpServer,
     this.browserMcpServer,
     this.shouldAttachBrowserMcp,
     this.extraBrowserMcpConfigs,
@@ -166,7 +164,6 @@ final class SessionManager extends ChangeNotifier
   final LogBuffer? logBuffer;
   final PolyglotDatabase? database;
   final AgentRegistry? agentRegistry;
-  final PolyglotPlanMcpServer? planMcpServer;
   final PolyglotBrowserMcpServer? browserMcpServer;
   final bool Function()? shouldAttachBrowserMcp;
   final Future<List<Map<String, Object?>>> Function()? extraBrowserMcpConfigs;
@@ -288,7 +285,6 @@ final class SessionManager extends ChangeNotifier
         onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
         onMetadataChanged: _notifyMetadataListeners,
         database: db,
-        planMcpServer: planMcpServer,
         browserMcpServer: browserMcpServer,
         shouldAttachBrowserMcp: shouldAttachBrowserMcp,
         extraBrowserMcpConfigs: extraBrowserMcpConfigs,
@@ -363,7 +359,6 @@ final class SessionManager extends ChangeNotifier
       onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
       onMetadataChanged: _notifyMetadataListeners,
       database: database,
-      planMcpServer: planMcpServer,
       browserMcpServer: browserMcpServer,
       shouldAttachBrowserMcp: shouldAttachBrowserMcp,
       extraBrowserMcpConfigs: extraBrowserMcpConfigs,

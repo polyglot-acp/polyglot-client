@@ -945,10 +945,10 @@ void main() {
             },
           },
         );
-        final remoteLegacyCotResult =
-            (remoteLegacyCotRpc['result']! as Map<Object?, Object?>)
+        final remoteLegacyCotError =
+            (remoteLegacyCotRpc['error']! as Map<Object?, Object?>)
                 .cast<String, Object?>();
-        expect(remoteLegacyCotResult['isError'], isTrue);
+        expect(remoteLegacyCotError['code'], -32602);
       }, PassthroughHttpOverrides()),
     );
 

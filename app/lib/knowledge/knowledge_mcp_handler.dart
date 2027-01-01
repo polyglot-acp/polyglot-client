@@ -2,15 +2,13 @@ import 'dart:io';
 
 import 'package:polyglot_core/polyglot_core.dart';
 
-import '../infra/local_mcp_extension.dart';
-import '../infra/polyglot_local_api_server.dart';
 import 'knowledge_kb_operations.dart';
 import 'knowledge_mcp_schemas.dart';
 import 'knowledge_service.dart';
 
 /// Opt-in ADR 0016 Stage 1 (`polyglot_taxonomy_*`) and Stage 2 (`polyglot_kb_*`)
-/// MCP extension handler mounted onto Desktop's local MCP server and Hub
-/// `node.mcp.call` router.
+/// [McpHostExtension] mounted onto Desktop's shared `PolyglotMcpRouter`
+/// (`PLG-75`).
 ///
 /// Tool names and schemas mirror `polyglot-acpd/crates/acpd-core/src/mcp/extensions.rs`
 /// verbatim (`knowledge_mcp_schemas.dart`):
@@ -19,7 +17,7 @@ import 'knowledge_service.dart';
 ///   `polyglot_taxonomy_compact`.
 /// - Stage 2: `polyglot_kb_crystallize`, `polyglot_kb_search`,
 ///   `polyglot_kb_read`, `polyglot_kb_link_edge`, `polyglot_kb_consolidate`.
-final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
+final class KnowledgeMcpHandler implements McpHostExtension {
   KnowledgeMcpHandler({required this.knowledgeService});
 
   static const String toolCatalog = kToolTaxonomyCatalog;
@@ -71,18 +69,27 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
   final KnowledgeService knowledgeService;
 
   @override
+  String get id => 'knowledge';
+
+  @override
+  String? get additionalInstructions => null;
+
+  @override
+  bool get injectNodeIdProperty => true;
+
+  @override
   bool handlesTool(String toolName) => _ownedTools.contains(toolName);
 
   @override
   List<Map<String, Object?>> get toolDefinitions => knowledgeMcpToolDefinitions;
 
   @override
-  Future<LocalApiResponse?> handleToolCall({
+  Future<McpToolResult?> handleToolCall({
     required String toolName,
     required Map<String, Object?> args,
-    String? callerSessionId,
-    String? callerBranchId,
+    required McpCallContext context,
   }) async {
+    final callerSessionId = context.callerSessionId;
     switch (toolName) {
       case toolCatalog:
         return _handleCatalog(args);
@@ -113,10 +120,10 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
   // Stage 1: polyglot_taxonomy_*
   // ---------------------------------------------------------------------------
 
-  LocalApiResponse _handleCatalog(Map<String, Object?> args) {
+  McpToolResult _handleCatalog(Map<String, Object?> args) {
     final includeArchived = args['includeArchived'] == true;
     final includePruned = args['includePruned'] == true;
-    return LocalApiResponse.ok(
+    return McpToolResult.ok(
       knowledgeService.buildCatalog(
         includeArchived: includeArchived,
         includePruned: includePruned,
@@ -124,7 +131,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     );
   }
 
-  LocalApiResponse _handleListSessions(Map<String, Object?> args) {
+  McpToolResult _handleListSessions(Map<String, Object?> args) {
     final rawFolderId = args['folderId'];
     final folderId = rawFolderId is String && rawFolderId.trim().isNotEmpty
         ? rawFolderId.trim()
@@ -139,7 +146,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       if (rawRetention != 'active' &&
           rawRetention != 'parked' &&
           rawRetention != 'archived') {
-        return LocalApiResponse.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Invalid "retention" value "$rawRetention" (expected active|parked|archived).',
         );
@@ -158,7 +165,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       sinceMs: sinceMs,
       limit: limit,
     );
-    return LocalApiResponse.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'authorityNodeId': knowledgeService.authorityNodeId,
       'rev': knowledgeService.currentRev,
@@ -167,13 +174,13 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     });
   }
 
-  LocalApiResponse _handleFileSession(
+  McpToolResult _handleFileSession(
     Map<String, Object?> args, {
     String? callerSessionId,
   }) {
     final rawSessionId = args['sessionId'] ?? callerSessionId;
     if (rawSessionId is! String || rawSessionId.trim().isEmpty) {
-      return LocalApiResponse.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Missing required string argument "sessionId".',
       );
@@ -197,7 +204,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       reason: 'mcp_file_session',
     );
     if (!outcome.result.ok) {
-      return LocalApiResponse(
+      return McpToolResult(
         statusCode: KnowledgeConflictCode.httpStatusForWireCode(
           outcome.result.conflictCode,
           fallback: HttpStatus.conflict,
@@ -209,7 +216,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       );
     }
 
-    return LocalApiResponse.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'rev': outcome.result.rev,
       'patchId': outcome.patchId,
@@ -219,7 +226,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     });
   }
 
-  LocalApiResponse _handleUpsertFolder(Map<String, Object?> args) {
+  McpToolResult _handleUpsertFolder(Map<String, Object?> args) {
     final rawFolderId = args['folderId'];
     final hasExistingId =
         rawFolderId is String && rawFolderId.trim().isNotEmpty;
@@ -228,13 +235,13 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     final shouldArchive = args['archive'] == true;
 
     if (!shouldArchive && name.isEmpty) {
-      return LocalApiResponse.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Missing required string argument "name".',
       );
     }
     if (shouldArchive && !hasExistingId && name.isEmpty) {
-      return LocalApiResponse.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Archiving a folder requires "folderId".',
       );
@@ -266,7 +273,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (!outcome.result.ok) {
       if (outcome.result.conflictKind == KnowledgeConflictCode.noEffectiveOps &&
           outcome.folder == null) {
-        return LocalApiResponse(
+        return McpToolResult(
           statusCode: KnowledgeConflictCode.folderCapReached.httpStatus,
           body: <String, Object?>{
             'ok': false,
@@ -277,7 +284,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
           },
         );
       }
-      return LocalApiResponse(
+      return McpToolResult(
         statusCode: KnowledgeConflictCode.httpStatusForWireCode(
           outcome.result.conflictCode,
           fallback: HttpStatus.conflict,
@@ -286,7 +293,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       );
     }
 
-    return LocalApiResponse.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'rev': outcome.result.rev,
       'patchId': outcome.patchId,
@@ -296,11 +303,11 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     });
   }
 
-  LocalApiResponse _handleCompact(Map<String, Object?> args) {
+  McpToolResult _handleCompact(Map<String, Object?> args) {
     final mode = args['mode'];
     if (mode is! String ||
         (mode != 'dryRun' && mode != 'apply' && mode != 'undo')) {
-      return LocalApiResponse.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Argument "mode" must be one of "dryRun", "apply", or "undo".',
       );
@@ -309,7 +316,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (mode == 'undo') {
       final rawUndoPatchId = args['undoPatchId'];
       if (rawUndoPatchId is! String || rawUndoPatchId.trim().isEmpty) {
-        return LocalApiResponse.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Mode "undo" requires non-empty string argument "undoPatchId".',
         );
@@ -320,7 +327,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
         actor: CurationActor.agent,
       );
       if (!result.ok) {
-        return LocalApiResponse(
+        return McpToolResult(
           statusCode: KnowledgeConflictCode.httpStatusForWireCode(
             result.conflictCode,
             fallback: HttpStatus.conflict,
@@ -332,7 +339,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
           },
         );
       }
-      return LocalApiResponse.ok(<String, Object?>{
+      return McpToolResult.ok(<String, Object?>{
         ...result.toJson(),
         'mode': 'undo',
         'undoPatchId': undoPatchId,
@@ -371,7 +378,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     );
 
     if (mode == 'dryRun') {
-      return LocalApiResponse.ok(<String, Object?>{
+      return McpToolResult.ok(<String, Object?>{
         'ok': true,
         'mode': 'dryRun',
         'rev': knowledgeService.currentRev,
@@ -381,7 +388,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
 
     final commit = outcome.commitResult;
     if (commit != null && !commit.ok) {
-      return LocalApiResponse(
+      return McpToolResult(
         statusCode: KnowledgeConflictCode.httpStatusForWireCode(
           commit.conflictCode,
           fallback: HttpStatus.conflict,
@@ -394,7 +401,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       );
     }
 
-    return LocalApiResponse.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'mode': 'apply',
       'rev': commit?.rev ?? knowledgeService.currentRev,
@@ -410,7 +417,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
   // Stage 2: polyglot_kb_*
   // ---------------------------------------------------------------------------
 
-  LocalApiResponse _handleKbCrystallize(
+  McpToolResult _handleKbCrystallize(
     Map<String, Object?> args, {
     String? callerSessionId,
   }) {
@@ -466,7 +473,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (args.containsKey('cardKind')) {
       final rawKind = args['cardKind'];
       if (rawKind != 'atomic' && rawKind != 'moc') {
-        return LocalApiResponse.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Invalid "cardKind" value "$rawKind" (expected "atomic" or "moc").',
         );
@@ -494,13 +501,13 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (args.containsKey('anchors')) {
       final rawAnchors = args['anchors'];
       if (rawAnchors is! List<Object?>) {
-        return LocalApiResponse.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "anchors" must be an array of SourceAnchor objects.',
         );
       }
       if (rawAnchors.length > kKbMaxAnchorsPerCard) {
-        return LocalApiResponse.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "anchors" exceeds maximum of $kKbMaxAnchorsPerCard items.',
         );
@@ -508,7 +515,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       final list = <SourceAnchor>[];
       for (final item in rawAnchors) {
         if (item is! Map<Object?, Object?>) {
-          return LocalApiResponse.error(
+          return McpToolResult.error(
             HttpStatus.badRequest,
             'Each anchor must be an object with "nodeId" and "sessionId".',
           );
@@ -602,7 +609,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       if (parsedAnchors != null &&
           parsedAnchors.isEmpty &&
           !existingHasAnchors) {
-        return LocalApiResponse.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Atomic KnowledgeCards require at least 1 SourceAnchor in "anchors".',
         );
@@ -617,7 +624,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
             ),
           ];
         } else {
-          return LocalApiResponse.error(
+          return McpToolResult.error(
             HttpStatus.badRequest,
             'Atomic KnowledgeCards require at least 1 SourceAnchor in "anchors".',
           );
@@ -642,7 +649,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     );
 
     if (!outcome.result.ok) {
-      return LocalApiResponse(
+      return McpToolResult(
         statusCode: KnowledgeConflictCode.httpStatusForWireCode(
           outcome.result.conflictCode,
           fallback: HttpStatus.conflict,
@@ -654,7 +661,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       );
     }
 
-    return LocalApiResponse.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'rev': outcome.result.rev,
       'patchId': outcome.patchId,
@@ -664,7 +671,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     });
   }
 
-  LocalApiResponse _handleKbSearch(
+  McpToolResult _handleKbSearch(
     Map<String, Object?> args, {
     String? callerSessionId,
   }) {
@@ -705,7 +712,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (args.containsKey('cardKind')) {
       final rawKind = args['cardKind'];
       if (rawKind != 'atomic' && rawKind != 'moc') {
-        return LocalApiResponse.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Invalid "cardKind" value "$rawKind" (expected "atomic" or "moc").',
         );
@@ -721,7 +728,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (args.containsKey('limit')) {
       final rawLimit = args['limit'];
       if (rawLimit is! int || rawLimit < 1 || rawLimit > kKbMaxSearchLimit) {
-        return LocalApiResponse.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "limit" must be an integer between 1 and $kKbMaxSearchLimit.',
         );
@@ -741,7 +748,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       limit: limit,
     );
 
-    return LocalApiResponse.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'authorityNodeId': knowledgeService.authorityNodeId,
       'rev': knowledgeService.currentRev,
@@ -750,7 +757,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     });
   }
 
-  LocalApiResponse _handleKbRead(
+  McpToolResult _handleKbRead(
     Map<String, Object?> args, {
     String? callerSessionId,
   }) {
@@ -789,7 +796,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       enforceCallerIsolation: true,
     );
     if (read == null) {
-      return LocalApiResponse.error(
+      return McpToolResult.error(
         HttpStatus.notFound,
         'KnowledgeCard "${cardIdCheck.value}" was not found.',
       );
@@ -805,7 +812,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       cardJson.remove('anchors');
     }
 
-    return LocalApiResponse.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'authorityNodeId': knowledgeService.authorityNodeId,
       'rev': knowledgeService.currentRev,
@@ -819,7 +826,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     });
   }
 
-  LocalApiResponse _handleKbLinkEdge(
+  McpToolResult _handleKbLinkEdge(
     Map<String, Object?> args, {
     String? callerSessionId,
   }) {
@@ -855,7 +862,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
             rawType != 'related_to' &&
             rawType != 'supersedes' &&
             rawType != 'contradicts')) {
-      return LocalApiResponse.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Argument "edgeType" must be one of "belongs_to_moc", "related_to", "supersedes", or "contradicts".',
       );
@@ -909,7 +916,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     );
 
     if (!outcome.result.ok) {
-      return LocalApiResponse(
+      return McpToolResult(
         statusCode: KnowledgeConflictCode.httpStatusForWireCode(
           outcome.result.conflictCode,
           fallback: HttpStatus.conflict,
@@ -922,7 +929,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       );
     }
 
-    return LocalApiResponse.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'rev': outcome.result.rev,
       'patchId': outcome.patchId,
@@ -931,7 +938,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     });
   }
 
-  LocalApiResponse _handleKbConsolidate(
+  McpToolResult _handleKbConsolidate(
     Map<String, Object?> args, {
     String? callerSessionId,
   }) {
@@ -951,7 +958,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     final mode = args['mode'];
     if (mode is! String ||
         (mode != 'dry_run' && mode != 'apply' && mode != 'undo')) {
-      return LocalApiResponse.error(
+      return McpToolResult.error(
         HttpStatus.badRequest,
         'Argument "mode" must be one of "dry_run", "apply", or "undo".',
       );
@@ -988,7 +995,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
         actor: CurationActor.agent,
       );
       if (!result.ok) {
-        return LocalApiResponse(
+        return McpToolResult(
           statusCode: KnowledgeConflictCode.httpStatusForWireCode(
             result.conflictCode,
             fallback: HttpStatus.conflict,
@@ -1000,7 +1007,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
           },
         );
       }
-      return LocalApiResponse.ok(<String, Object?>{
+      return McpToolResult.ok(<String, Object?>{
         ...result.toJson(),
         'mode': 'undo',
         'patchId': patchCheck.value,
@@ -1070,7 +1077,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (args.containsKey('expectedRev')) {
       final rawRev = args['expectedRev'];
       if (rawRev is! int || rawRev < 0) {
-        return LocalApiResponse.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "expectedRev" must be a non-negative integer.',
         );
@@ -1084,7 +1091,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       if (rawMax is! int ||
           rawMax < 1 ||
           rawMax > kKbMaxConsolidateCandidates) {
-        return LocalApiResponse.error(
+        return McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "maxCandidates" must be an integer between 1 and $kKbMaxConsolidateCandidates.',
         );
@@ -1103,7 +1110,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     );
 
     if (mode == 'dry_run') {
-      return LocalApiResponse.ok(<String, Object?>{
+      return McpToolResult.ok(<String, Object?>{
         'ok': true,
         'mode': 'dry_run',
         'rev': knowledgeService.currentRev,
@@ -1114,7 +1121,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
 
     final commit = outcome.commitResult;
     if (commit != null && !commit.ok) {
-      return LocalApiResponse(
+      return McpToolResult(
         statusCode: KnowledgeConflictCode.httpStatusForWireCode(
           commit.conflictCode,
           fallback: HttpStatus.conflict,
@@ -1127,7 +1134,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       );
     }
 
-    return LocalApiResponse.ok(<String, Object?>{
+    return McpToolResult.ok(<String, Object?>{
       'ok': true,
       'mode': 'apply',
       'rev': commit?.rev ?? knowledgeService.currentRev,
@@ -1144,8 +1151,8 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
   // Strict Stage 2 input validation helpers
   // ---------------------------------------------------------------------------
 
-  static LocalApiResponse _isolationDeniedResponse(String error) {
-    return LocalApiResponse(
+  static McpToolResult _isolationDeniedResponse(String error) {
+    return McpToolResult(
       statusCode: KnowledgeConflictCode.isolationBoundaryCrossed.httpStatus,
       body: <String, Object?>{
         'ok': false,
@@ -1155,7 +1162,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     );
   }
 
-  static ({bool? value, LocalApiResponse? error}) _optionalBool(
+  static ({bool? value, McpToolResult? error}) _optionalBool(
     Map<String, Object?> args,
     String key,
   ) {
@@ -1164,7 +1171,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (raw is! bool) {
       return (
         value: null,
-        error: LocalApiResponse.error(
+        error: McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "$key" must be a boolean.',
         ),
@@ -1179,7 +1186,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     return knowledgeService.findOverlayForSession(trimmed)?.folderId;
   }
 
-  static LocalApiResponse? _rejectUndeclaredKeys(
+  static McpToolResult? _rejectUndeclaredKeys(
     Map<String, Object?> args,
     Set<String> allowedKeys,
     String context,
@@ -1187,13 +1194,13 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     final unknown = args.keys.where((k) => !allowedKeys.contains(k)).toList();
     if (unknown.isEmpty) return null;
     unknown.sort();
-    return LocalApiResponse.error(
+    return McpToolResult.error(
       HttpStatus.badRequest,
       'Undeclared property(s) in $context: ${unknown.join(', ')}.',
     );
   }
 
-  static ({String? value, LocalApiResponse? error}) _requireBoundedString(
+  static ({String? value, McpToolResult? error}) _requireBoundedString(
     Map<String, Object?> args,
     String key, {
     required int maxLen,
@@ -1202,7 +1209,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (raw is! String || raw.trim().isEmpty) {
       return (
         value: null,
-        error: LocalApiResponse.error(
+        error: McpToolResult.error(
           HttpStatus.badRequest,
           'Missing required non-empty string argument "$key".',
         ),
@@ -1212,7 +1219,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (trimmed.length > maxLen) {
       return (
         value: null,
-        error: LocalApiResponse.error(
+        error: McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "$key" exceeds maximum length of $maxLen characters.',
         ),
@@ -1221,7 +1228,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     return (value: trimmed, error: null);
   }
 
-  static ({String? value, LocalApiResponse? error}) _optionalBoundedString(
+  static ({String? value, McpToolResult? error}) _optionalBoundedString(
     Map<String, Object?> args,
     String key, {
     required int maxLen,
@@ -1231,7 +1238,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (raw is! String || raw.trim().isEmpty) {
       return (
         value: null,
-        error: LocalApiResponse.error(
+        error: McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "$key" must be a non-empty string when provided.',
         ),
@@ -1241,7 +1248,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (trimmed.length > maxLen) {
       return (
         value: null,
-        error: LocalApiResponse.error(
+        error: McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "$key" exceeds maximum length of $maxLen characters.',
         ),
@@ -1250,7 +1257,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     return (value: trimmed, error: null);
   }
 
-  static ({List<String>? value, LocalApiResponse? error})
+  static ({List<String>? value, McpToolResult? error})
   _optionalBoundedStringList(
     Map<String, Object?> args,
     String key, {
@@ -1263,7 +1270,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (raw is! List<Object?>) {
       return (
         value: null,
-        error: LocalApiResponse.error(
+        error: McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "$key" must be an array of strings.',
         ),
@@ -1272,7 +1279,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     if (raw.length < minItems || raw.length > maxItems) {
       return (
         value: null,
-        error: LocalApiResponse.error(
+        error: McpToolResult.error(
           HttpStatus.badRequest,
           'Argument "$key" must contain between $minItems and $maxItems items.',
         ),
@@ -1283,7 +1290,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       if (item is! String || item.trim().isEmpty) {
         return (
           value: null,
-          error: LocalApiResponse.error(
+          error: McpToolResult.error(
             HttpStatus.badRequest,
             'Every entry in "$key" must be a non-empty string.',
           ),
@@ -1293,7 +1300,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       if (trimmed.length > maxItemLen) {
         return (
           value: null,
-          error: LocalApiResponse.error(
+          error: McpToolResult.error(
             HttpStatus.badRequest,
             'Entries in "$key" must be <= $maxItemLen characters.',
           ),

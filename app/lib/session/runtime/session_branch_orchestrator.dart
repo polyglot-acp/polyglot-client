@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
+import 'package:polyglot_core/polyglot_core.dart' as core_mcp
+    show buildMainlineBranchSystemInstruction;
 
 import '../../agents/agent_adapter.dart';
 import '../../agents/agent_profile.dart';
@@ -36,7 +38,7 @@ final class SessionBranchOrchestrator {
   }
 
   /// Builds the `<polyglot_branch_protocol>` system instruction appended to
-  /// mainline prompts when autonomous branching is enabled.
+  /// mainline prompts when autonomous branching is enabled (`polyglot_core`).
   String buildMainlineBranchSystemInstruction() {
     final availableIds = <String>[];
     final reg = _host.agentRegistry;
@@ -51,13 +53,11 @@ final class SessionBranchOrchestrator {
     if (availableIds.isEmpty) {
       availableIds.add(_host.profile.id);
     }
-    final agentsList = availableIds.join(', ');
-    return '''<polyglot_branch_protocol>
-You can orchestrate isolated side branches on this session using the Polyglot MCP tools:
-- `polyglot_branch_fanout`: spawn 1–$kMaxBroadcastTargets parallel read-only side branches (available agent IDs: $agentsList). Set `returnPolicy` to `"direct"` for single-turn direct return onto `main`, or `"manual"` to keep side branches open where users can compare/adopt and branch agents can call `polyglot_branch_return` when ready. Nested fan-out depth is capped at `max_fanout_depth = 1`.
-- `polyglot_branch_peek`: inspect mainline updates since fork and sibling branch summary previews without polluting context.
-- `polyglot_branch_return`: land a branch conclusion onto canonical `main` (inside a side branch, `branchId` defaults to your own branch).
-</polyglot_branch_protocol>''';
+    return core_mcp.buildMainlineBranchSystemInstruction(
+      availableAgentIds: availableIds,
+      maxTargets: kMaxBroadcastTargets,
+      maxFanoutDepth: kDefaultMaxFanoutDepth,
+    );
   }
 
   /// Collects branch-safe MCP server configs and proxy env overrides for side
@@ -75,8 +75,13 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     if (appApiMcp != null && (_host.shouldAttachLocalApiMcp?.call() ?? true)) {
       try {
         await appApiMcp.ensureStarted();
-        final cfg = appApiMcp.mcpServerConfigForSession(_host.state.id);
-        if (cfg != null) servers.add(cfg);
+        servers.addAll(
+          appApiMcp.mcpServersForSession(
+            sessionId: _host.state.id,
+            includePlan: false,
+            readOnlyBranch: readOnly,
+          ),
+        );
       } catch (error) {
         debugPrint('PolyglotLocalApiServer branch MCP setup skipped: $error');
       }

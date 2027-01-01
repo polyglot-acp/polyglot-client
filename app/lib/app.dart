@@ -17,7 +17,6 @@ import 'infra/log_buffer.dart';
 import 'infra/polyglot_browser_mcp_server.dart';
 import 'infra/polyglot_cu_mcp_server.dart';
 import 'infra/polyglot_local_api_server.dart';
-import 'infra/polyglot_plan_mcp_server.dart';
 import 'infra/process_runner.dart';
 import 'infra/rolling_log_sink.dart';
 import 'knowledge/knowledge_context_radar_hook.dart';
@@ -86,7 +85,6 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final ProcessRunner _processRunner;
   late final AgentRegistry _agentRegistry;
   late final AgentStateEventBus _eventBus;
-  late final PolyglotPlanMcpServer _planMcpServer;
   late final BuiltInBrowserService _browserService;
   late final WebChipLiveService _webChipLiveService;
   late final PolyglotBrowserMcpServer _browserMcpServer;
@@ -215,7 +213,6 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     );
     _agentRegistry.attachAcpdEngineBridge(_acpdEngineBridge);
     _eventBus = AgentStateEventBus();
-    _planMcpServer = PolyglotPlanMcpServer();
     _browserService = BuiltInBrowserService(
       settingsService: _settingsService,
       paths: _paths,
@@ -263,6 +260,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       discoveryFilePath: attachRollingLogs
           ? _paths.localApiDiscoveryFilePath
           : null,
+      shouldWriteDiscoveryFile: () => _settingsService.settings.localApiEnabled,
     );
     _keyringSidecarService = KeyringSidecarService(
       dataDirPath: _paths.keyringDataDirPath,
@@ -316,7 +314,6 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       database: _database,
       agentRegistry: _agentRegistry,
       acpdEngineBridge: _acpdEngineBridge,
-      planMcpServer: _planMcpServer,
       browserMcpServer: _browserMcpServer,
       shouldAttachBrowserMcp: () =>
           _settingsService.settings.builtInBrowserEnabled &&
@@ -399,6 +396,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       agentRegistry: _agentRegistry,
       getSessionManager: () => _sessionManager,
       localApiService: _localApiService,
+      mcpRouter: _localApiServer.mcpRouter,
       shellAssistant: _shellAssistantService,
       skillsRegistry: _skillsRegistry,
       logBuffer: _logBuffer,
@@ -619,7 +617,6 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _workspaceService.removeListener(_syncHooksActiveWorkspace);
     _hooksConfigService.dispose();
     _sessionManager.dispose();
-    unawaited(_planMcpServer.close());
     unawaited(_browserMcpServer.close());
     unawaited(_computerUseMcpServer.close());
     unawaited(_localApiServer.close());

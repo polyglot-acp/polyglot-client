@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import '../infra/keyring/keyring_sidecar_service.dart';
-import '../infra/local_api/local_api_contracts.dart';
 import '../infra/platform_browser.dart';
 import '../session/session_manager.dart';
 
@@ -163,11 +162,11 @@ final class ExternalMcpService extends ChangeNotifier
     return _dispatcher;
   }
 
-  /// Builds the [ExternalMcpBridgeBinding] attached to [PolyglotLocalApiServer].
-  ExternalMcpBridgeBinding buildLocalApiBridgeBinding() =>
-      ExternalMcpBridgeBinding(
+  /// Builds the [McpExternalKeyringBinding] mounted onto `PolyglotLocalApiServer`
+  /// (`PolyglotMcpRouter`, `PLG-9` / `PLG-75`).
+  McpExternalKeyringBinding buildLocalApiBridgeBinding() =>
+      McpExternalKeyringBinding(
         getDispatcher: _resolveDispatcher,
-        resolveCallerContext: _resolveCallerContext,
         onApprovalRequired: _requestApproval,
         onConfigureApprovalRequired: _requestConfigureApproval,
         getUnavailableMessage: () =>
@@ -194,37 +193,6 @@ final class ExternalMcpService extends ChangeNotifier
       _dispatcherControlClient = null;
     }
     notifyListeners();
-  }
-
-  ExternalMcpCallerContext _resolveCallerContext({
-    required String callerNodeId,
-    String? callerSessionId,
-    String? callerBranchId,
-  }) {
-    final trimmedSid = callerSessionId?.trim();
-    final isSideBranch =
-        callerBranchId != null && callerBranchId.trim().isNotEmpty;
-    if (trimmedSid == null || trimmedSid.isEmpty) {
-      return ExternalMcpCallerContext(
-        nodeId: callerNodeId,
-        sessionId: null,
-        bypassPermissions: false,
-        readOnly: isSideBranch,
-      );
-    }
-
-    final session = getSessionManager().sessionById(trimmedSid);
-    // Fail closed: unknown sessions and side branches never inherit bypassPermissions.
-    final bypass = (!isSideBranch && session != null)
-        ? session.state.bypassPermissions
-        : false;
-    return ExternalMcpCallerContext(
-      nodeId: callerNodeId,
-      sessionId: trimmedSid,
-      providerId: session?.profile.id,
-      bypassPermissions: bypass,
-      readOnly: isSideBranch,
-    );
   }
 
   Future<bool> _requestApproval({

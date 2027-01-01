@@ -13,7 +13,6 @@ import '../infra/hub_protocol.dart' show HubRemoteFileBytesResult;
 import '../infra/polyglot_browser_mcp_server.dart';
 import '../infra/polyglot_cu_mcp_server.dart';
 import '../infra/polyglot_local_api_server.dart';
-import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_runner.dart';
 import 'agent_state_event.dart';
 import 'hooks/session_hook_pipeline.dart';
@@ -69,7 +68,6 @@ final class SessionController extends ChangeNotifier {
     this.onLiveCapabilities,
     this.onMetadataChanged,
     this.database,
-    this.planMcpServer,
     this.browserMcpServer,
     this.shouldAttachBrowserMcp,
     this.extraBrowserMcpConfigs,
@@ -146,7 +144,6 @@ final class SessionController extends ChangeNotifier {
     this.onLiveCapabilities,
     this.onMetadataChanged,
     this.database,
-    this.planMcpServer,
     this.browserMcpServer,
     this.shouldAttachBrowserMcp,
     this.extraBrowserMcpConfigs,
@@ -210,7 +207,6 @@ final class SessionController extends ChangeNotifier {
        onLiveCapabilities = null,
        onMetadataChanged = null,
        database = null,
-       planMcpServer = null,
        browserMcpServer = null,
        shouldAttachBrowserMcp = null,
        extraBrowserMcpConfigs = null,
@@ -284,7 +280,6 @@ final class SessionController extends ChangeNotifier {
   final LiveCapabilitiesCallback? onLiveCapabilities;
   final VoidCallback? onMetadataChanged;
   final PolyglotDatabase? database;
-  final PolyglotPlanMcpServer? planMcpServer;
   final PolyglotBrowserMcpServer? browserMcpServer;
   final bool Function()? shouldAttachBrowserMcp;
   final Future<List<Map<String, Object?>>> Function()? extraBrowserMcpConfigs;
@@ -1310,7 +1305,6 @@ final class SessionController extends ChangeNotifier {
     _persistDebounceTimer?.cancel();
     _persistDebounceTimer = null;
     _promptDispatcher.completeActiveTurnSettled();
-    planMcpServer?.unregisterSession(_state.id);
     database?.releaseSessionTrack(_state.id);
     eventBus.removeSession(_state.id);
     final future = _rustBridge.close(deleteInEngine: deleteInEngine);
@@ -1410,9 +1404,6 @@ final class _SessionControllerHost implements SessionRuntimeHost {
 
   @override
   ShellAssistantPort? get shellAssistant => _c.shellAssistant;
-
-  @override
-  PolyglotPlanMcpServer? get planMcpServer => _c.planMcpServer;
 
   @override
   PolyglotBrowserMcpServer? get browserMcpServer => _c.browserMcpServer;

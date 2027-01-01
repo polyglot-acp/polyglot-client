@@ -450,7 +450,7 @@ void main() {
           ]),
         );
         expect(toolNames, isNot(contains('polyglot_set_cot_visibility')));
-        expect(toolNames.length, 19);
+        expect(toolNames.length, 20);
 
         // 2b. tools/call -> polyglot_set_ui_mode (query, room, studio+force, invalid)
         //     and rejection of removed legacy polyglot_set_cot_visibility.
