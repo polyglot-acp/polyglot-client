@@ -198,6 +198,15 @@ jobs:
       - name: Resolve app dependencies
         if: steps.skip-gate.outputs.skip != 'true'
         run: flutter pub get
+      - name: Cache Flutter test compilation artifacts
+        id: flutter-test-cache
+        if: steps.skip-gate.outputs.skip != 'true'
+        uses: actions/cache@v4
+        with:
+          path: app/build/test_cache
+          key: flutter-test-cache-v1-${{ steps.flutter.outputs.CACHE-KEY }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/lib/**', 'app/test/**', 'packages/**/lib/**') }}
+          restore-keys: |
+            flutter-test-cache-v1-${{ steps.flutter.outputs.CACHE-KEY }}-${{ hashFiles('app/pubspec.lock') }}-
       - name: Test (only if tests exist)
         if: steps.skip-gate.outputs.skip != 'true'
         run: if [ -d test ]; then flutter test; else echo "No tests (see ADR 0004)"; fi
@@ -291,6 +300,7 @@ jobs:
         run: flutter analyze --fatal-infos
       - name: Cache Flutter test compilation artifacts
         id: flutter-test-cache
+        if: steps.skip-gate.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
           path: app/build/test_cache
