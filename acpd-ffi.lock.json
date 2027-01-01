@@ -1,23 +1,23 @@
 {
   "schemaVersion": 1,
   "repo": "polyglot-acp/polyglot-acpd",
-  "version": "v0.1.0-pre.3",
-  "commit": "5a6eee36ff706fe9d0e57422db8b19dfcea41ad3",
+  "version": "v0.1.0-pre.4",
+  "commit": "78806a6c14d6f7736d8d438335a1e2d1c22e26f2",
   "assets": {
     "windows-x64": {
       "filename": "acpd_ffi-windows-x64.dll",
       "stagePath": "app/windows/acpd/acpd_ffi.dll",
-      "sha256": "2deb86dc8fdb52b2318cea18ca440db88d096619fefb064b0f1f39171b74abd7"
+      "sha256": "2a232ab007145793d0052d7fe39c90ecf8aa911d8b2abcd62bf2af4b1f8840b5"
     },
     "macos-universal": {
       "filename": "libacpd_ffi-macos-universal.dylib",
       "stagePath": "app/macos/acpd/libacpd_ffi.dylib",
-      "sha256": "1ba197e494daf160d46df7392d754426c999477dc3a855b209b700b2cc1a2e30"
+      "sha256": "976841f080d8195c0e55e6ced9e6b45ab785f4e9cf6031a7db9620a8f5a72aa9"
     },
     "linux-x64": {
       "filename": "libacpd_ffi-linux-x64.so",
       "stagePath": "app/linux/acpd/libacpd_ffi.so",
-      "sha256": "7d51a59092e22c75d188519ebe081154245e5778b559ba47ea8e0fb35db72b0d"
+      "sha256": "c0d7ea8d07cbf1432b1d761a8baa4cf3ea31efd10520ce182cde1d590a4ffa07"
     }
   }
 }
