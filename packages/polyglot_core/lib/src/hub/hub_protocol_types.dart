@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'host_turn_meta.dart';
+import 'peer_trust_cache.dart';
 
 part 'hub_protocol_file_types.dart';
 
@@ -740,6 +741,8 @@ final class HubNodeInfo {
     this.agents = const <HubRemoteAgent>[],
     this.projects = const <HubRemoteProject>[],
     this.sessions = const <HubRemoteSession>[],
+    this.peerPublicKey,
+    this.directHints,
   });
 
   factory HubNodeInfo.fromJson(Map<String, Object?> json) {
@@ -754,6 +757,10 @@ final class HubNodeInfo {
         .map(HubRemoteAgent.fromJson)
         .where((a) => a.id.isNotEmpty)
         .toList(growable: false);
+    final rawDirectHints = json['directHints'];
+    final parsedDirectHints = rawDirectHints is Map
+        ? PeerDirectHints.fromJson(_asJsonMap(rawDirectHints))
+        : null;
     return HubNodeInfo(
       nodeId: nodeId,
       deviceId: _asString(json['deviceId']),
@@ -775,6 +782,11 @@ final class HubNodeInfo {
       agents: agents,
       projects: projects,
       sessions: sessions,
+      peerPublicKey: _asNullableString(json['peerPublicKey']),
+      directHints:
+          parsedDirectHints != null && parsedDirectHints.isNotEmpty
+              ? parsedDirectHints
+              : null,
     );
   }
 
@@ -796,6 +808,14 @@ final class HubNodeInfo {
   final List<HubRemoteProject> projects;
   final List<HubRemoteSession> sessions;
 
+  /// Optional persistent Ed25519 peer public key advertised by newer nodes
+  /// (`PLG-41`), omitted by legacy nodes for backward compatibility.
+  final String? peerPublicKey;
+
+  /// Optional direct-reachability hints (LAN addresses, iroh endpoint ID, and
+  /// direct TLS cert fingerprint) advertised by newer nodes (`PLG-41`).
+  final PeerDirectHints? directHints;
+
   HubNodeInfo copyWith({
     String? name,
     String? platform,
@@ -808,6 +828,8 @@ final class HubNodeInfo {
     List<HubRemoteAgent>? agents,
     List<HubRemoteProject>? projects,
     List<HubRemoteSession>? sessions,
+    String? peerPublicKey,
+    PeerDirectHints? directHints,
   }) => HubNodeInfo(
     nodeId: nodeId,
     deviceId: deviceId,
@@ -826,7 +848,31 @@ final class HubNodeInfo {
     agents: agents ?? this.agents,
     projects: projects ?? this.projects,
     sessions: sessions ?? this.sessions,
+    peerPublicKey: peerPublicKey ?? this.peerPublicKey,
+    directHints: directHints ?? this.directHints,
   );
+
+  /// Serializes this node descriptor back into Hub Protocol v1 wire JSON.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'nodeId': nodeId,
+    if (deviceId.isNotEmpty) 'deviceId': deviceId,
+    'name': name,
+    'kind': kind,
+    if (platform.isNotEmpty) 'platform': platform,
+    if (arch.isNotEmpty) 'arch': arch,
+    if (appVersion.isNotEmpty) 'appVersion': appVersion,
+    'online': online,
+    'status': status,
+    if (connectedAt != null) 'connectedAt': connectedAt!.toUtc().toIso8601String(),
+    if (lastSeenAt != null) 'lastSeenAt': lastSeenAt!.toUtc().toIso8601String(),
+    'activeSessionCount': activeSessionCount,
+    'runningSessionCount': runningSessionCount,
+    'pendingApprovalCount': pendingApprovalCount,
+    if (peerPublicKey != null && peerPublicKey!.isNotEmpty)
+      'peerPublicKey': peerPublicKey,
+    if (directHints != null && directHints!.isNotEmpty)
+      'directHints': directHints!.toJson(),
+  };
 }
 
 /// Diff entry serialized inside a remote `tool_call` transcript item.
