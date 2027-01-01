@@ -484,6 +484,32 @@ void main() {
         expect(addrs, isNot(contains('198.51.100.5:37890')));
       },
     );
+
+    test(
+      'excludes RFC 2544 / TUN Fake-IP 198.18.0.0/15 addresses regardless of adapter name',
+      () {
+        final interfaces = <DirectLanNetworkInterface>[
+          DirectLanNetworkInterface(
+            name: 'ProxyTunnel',
+            addresses: <InternetAddress>[
+              InternetAddress('198.18.0.1'),
+              InternetAddress('198.19.255.1'),
+            ],
+          ),
+          DirectLanNetworkInterface(
+            name: 'Ethernet',
+            addresses: <InternetAddress>[InternetAddress('192.168.1.42')],
+          ),
+        ];
+
+        final addrs = DirectLanServer.discoverPhysicalLanAddrs(
+          interfaces: interfaces,
+          port: 37890,
+        );
+
+        expect(addrs, equals(<String>['192.168.1.42:37890']));
+      },
+    );
   });
 
   group('PLG-42 DirectLanServer real loopback TLS 1.3 + Ed25519 + HTTPS files', () {

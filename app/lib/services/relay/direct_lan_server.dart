@@ -416,9 +416,11 @@ final class DirectLanServer {
     final a = raw[0];
     final b = raw[1];
     // 0.0.0.0/8 (unspecified), 127.0.0.0/8 (loopback),
-    // 169.254.0.0/16 (APIPA link-local), 224.0.0.0/4+ (multicast/reserved).
+    // 169.254.0.0/16 (APIPA link-local), 198.18.0.0/15 (RFC 2544 benchmark /
+    // TUN Fake-IP virtual adapters), 224.0.0.0/4+ (multicast/reserved).
     if (a == 0 || a == 127 || a >= 224) return true;
     if (a == 169 && b == 254) return true;
+    if (a == 198 && (b == 18 || b == 19)) return true;
     return false;
   }
 
