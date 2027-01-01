@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
@@ -9,225 +8,174 @@ import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 
 import 'acpd_ffi_service.dart';
+import 'local_api/desktop_ui_mode_mcp_extension.dart';
 import 'local_api/local_api_contracts.dart';
-import 'local_api/local_api_mcp_executor.dart';
-import 'local_api/local_api_mcp_protocol.dart';
 import 'local_api/local_api_rest_router.dart';
-import 'local_mcp_extension.dart';
 
+export 'local_api/desktop_ui_mode_mcp_extension.dart';
 export 'local_api/local_api_contracts.dart';
 
-/// Unified local loopback control server (`127.0.0.1:0`) exposing:
-/// 1. Authenticated HTTP+JSON REST endpoints (`/v1/health`, `/v1/projects`,
-///    `/v1/projects/{id}/worktrees`, `/v1/sessions`) discoverable by external
-///    scripts and agents via a user-only (`0600`) `api.json` file in
-///    Polyglot's app data directory.
-/// 2. Streamable HTTP MCP endpoint (`/mcp`, server name `polyglot_app`)
-///    attached directly to ACP sessions running inside Polyglot.
-///
-/// Security:
-/// - Listens strictly on `127.0.0.1` (ephemeral loopback port, never exposed).
-/// - Requires a per-launch cryptographically random Bearer token on every
-///   REST and MCP request (constant-time token check).
-/// - Writes discovery metadata atomically with `0600` POSIX permissions and
-///   removes it on shutdown.
+/// Unified Desktop loopback server (`127.0.0.1:0`) composing `polyglot_core`'s
+/// [PolyglotMcpHttpServer] + [PolyglotMcpRouter] with Desktop's local `/v1/*`
+/// control REST API and `api.json` discovery file (`ADR 0005` / `PLG-75`).
 final class PolyglotLocalApiServer {
   PolyglotLocalApiServer({
     required this.delegate,
     this.discoveryFilePath,
-    this.localEngineNodeId = kDesktopLocalEngineNodeId,
+    this.shouldWriteDiscoveryFile,
+    String localEngineNodeId = kDesktopLocalEngineNodeId,
     AcpdMcpProtocolSpec? Function()? mcpProtocolSpecProvider,
-  }) {
+  }) : _acpdSpecProvider =
+           mcpProtocolSpecProvider ??
+           AcpdFfiService.tryLoadSharedMcpProtocolSpec {
+    delegate.configureLocalEngineNodeId(localEngineNodeId);
     _restRouter = LocalApiRestRouter(delegate: delegate);
-    _mcpProtocol = LocalApiMcpProtocol(
-      serverName: mcpServerName,
+    _mcpRouter = PolyglotMcpRouter(
       delegate: delegate,
-      extensions: _mcpExtensions,
-      resolveLocalNodeIdentity: _resolveLocalNodeIdentity,
-      getRemoteMcpForwarder: () => _remoteMcpForwarder,
-      getRemoteNodesProvider: () => _remoteNodesProvider,
+      protocolSpecProvider: _resolveProtocolSpec,
+      extensions: <McpHostExtension>[
+        DesktopUiModeMcpExtension(
+          delegate: delegate,
+          protocolSpecProvider: _resolveProtocolSpec,
+        ),
+      ],
       getExternalMcpBridge: () => _externalMcpBridge,
-      loadMcpProtocolSpec:
-          mcpProtocolSpecProvider ??
-          AcpdFfiService.tryLoadSharedMcpProtocolSpec,
+      maxDelegationDepth: _kDesktopHardMaxDelegationDepth,
+    );
+    _mcpHttpServer = PolyglotMcpHttpServer(
+      router: _mcpRouter,
+      onUnhandledRoute: _handleUnhandledRoute,
+      onLog: debugPrint,
     );
   }
 
-  static const String mcpServerName = 'polyglot_app';
+  /// Upper ceiling aligned with `AppSettings.maxCrossSessionMaxDepth` (`1..5`).
+  static const int _kDesktopHardMaxDelegationDepth = 5;
+
+  static const String mcpServerName = kPolyglotAppMcpServerName;
+  static const String planServerName = kPolyglotPlanMcpServerName;
 
   final PolyglotLocalApiDelegate delegate;
-
-  /// Optional path where `{version, pid, host, port, baseUrl, mcpUrl, token}`
-  /// is written while the server is running (e.g. `AppPaths.localApiDiscoveryFilePath`).
   final String? discoveryFilePath;
-
-  /// Embedded local `acpd-core` engine node identifier used by
-  /// [LocalNodeIdentity] when resolving local vs remote `nodeId` targets.
-  final String localEngineNodeId;
+  final bool Function()? shouldWriteDiscoveryFile;
+  final AcpdMcpProtocolSpec? Function() _acpdSpecProvider;
 
   late final LocalApiRestRouter _restRouter;
-  late final LocalApiMcpProtocol _mcpProtocol;
+  late final PolyglotMcpRouter _mcpRouter;
+  late final PolyglotMcpHttpServer _mcpHttpServer;
 
-  HttpServer? _server;
-  String? _authToken;
-  Future<void>? _starting;
+  AcpdMcpProtocolSpec? _cachedAcpdSpec;
+  PolyglotMcpProtocolSpec? _cachedCoreSpec;
+
   bool _closed = false;
   bool _wroteDiscoveryFile = false;
-  RemoteMcpToolForwarder? _remoteMcpForwarder;
-  RemoteNodesSummaryProvider? _remoteNodesProvider;
-  ExternalMcpBridgeBinding? _externalMcpBridge;
-  String Function()? _localNodeIdProvider;
-  LocalNodeIdentity Function()? _localNodeIdentityProvider;
-  final List<LocalMcpExtensionProvider> _mcpExtensions =
-      <LocalMcpExtensionProvider>[];
+  Future<void>? _starting;
+  McpExternalKeyringBinding? _externalMcpBridge;
 
-  /// Registers an opt-in MCP extension tool provider (e.g. ADR 0016 taxonomy tools).
-  void registerMcpExtension(LocalMcpExtensionProvider extension) =>
-      _mcpExtensions.add(extension);
+  /// Shared transport-agnostic [PolyglotMcpRouter] used by both HTTP `/mcp*`
+  /// requests and zero-HTTP inbound Relay Hub `node.mcp.call` dispatches.
+  PolyglotMcpRouter get mcpRouter => _mcpRouter;
 
-  /// Attaches the local `polyglot-keyring` external MCP bridge (`PLG-9`) so
-  /// `polyglot_external_mcp_search` and `polyglot_external_mcp_call` are
-  /// exposed with exact `PLG-8` schemas and host-verified `CallerContext`.
-  void attachExternalMcpBridge(ExternalMcpBridgeBinding bridge) {
+  /// Underlying shared `polyglot_core` Streamable HTTP MCP server.
+  PolyglotMcpHttpServer get mcpHttpServer => _mcpHttpServer;
+
+  void registerMcpExtension(McpHostExtension extension) =>
+      _mcpRouter.registerExtension(extension);
+
+  void attachExternalMcpBridge(McpExternalKeyringBinding bridge) {
     _externalMcpBridge = bridge;
   }
 
-  /// Attaches optional cross-device Relay Hub callbacks so agents can discover
-  /// online peer nodes via `polyglot_list_nodes` and target any remote desktop
-  /// by passing `nodeId` to any `polyglot_*` MCP tool.
   void attachRemoteMcpBridge({
     required RemoteMcpToolForwarder onForwardRemoteMcpTool,
     required RemoteNodesSummaryProvider onListRemoteNodes,
     required String Function() getLocalNodeId,
     LocalNodeIdentity Function()? getLocalNodeIdentity,
-  }) {
-    _remoteMcpForwarder = onForwardRemoteMcpTool;
-    _remoteNodesProvider = onListRemoteNodes;
-    _localNodeIdProvider = getLocalNodeId;
-    _localNodeIdentityProvider = getLocalNodeIdentity;
+  }) => delegate.attachRemoteMcpBridge(
+    onForwardRemoteMcpTool: onForwardRemoteMcpTool,
+    onListRemoteNodes: onListRemoteNodes,
+    getLocalNodeId: getLocalNodeId,
+    getLocalNodeIdentity: getLocalNodeIdentity,
+  );
+
+  PolyglotMcpProtocolSpec? _resolveProtocolSpec() {
+    final acpdSpec = _acpdSpecProvider();
+    if (acpdSpec == null) return null;
+    if (identical(acpdSpec, _cachedAcpdSpec) && _cachedCoreSpec != null) {
+      return _cachedCoreSpec;
+    }
+    _cachedAcpdSpec = acpdSpec;
+    _cachedCoreSpec = PolyglotMcpProtocolSpec.fromJson(<String, Object?>{
+      'serverName': acpdSpec.serverName,
+      'defaultProtocolVersion': acpdSpec.defaultProtocolVersion,
+      'instructions': acpdSpec.instructions,
+      'coreTools': acpdSpec.coreTools,
+      'standardExtensionTools': acpdSpec.standardExtensionTools,
+    });
+    return _cachedCoreSpec;
   }
 
-  LocalNodeIdentity _resolveLocalNodeIdentity() {
-    final explicit = _localNodeIdentityProvider?.call();
-    if (explicit != null) return explicit;
-    return LocalNodeIdentity(
-      localEngineNodeId: localEngineNodeId,
-      pairedDeviceId: _localNodeIdProvider?.call() ?? '',
-    );
-  }
+  bool get isRunning => _mcpHttpServer.isRunning && !_closed;
+  int? get port => _mcpHttpServer.port;
+  String? get authToken => _mcpHttpServer.authToken;
+  String? get baseUrl => _mcpHttpServer.baseUrl;
 
-  bool get isRunning => _server != null && !_closed;
-  int? get port => _server?.port;
-  String? get authToken => _authToken;
+  Map<String, Object?>? mcpServerConfig() => _mcpHttpServer.appServerConfig();
 
-  String? get baseUrl {
-    final p = _server?.port;
-    return (p != null && !_closed) ? 'http://127.0.0.1:$p' : null;
-  }
-
-  /// ACP `mcpServers` entry for `session/new` / `session/resume`.
-  Map<String, Object?>? mcpServerConfig() {
-    final server = _server;
-    final token = _authToken;
-    if (server == null || token == null || _closed) return null;
-    return <String, Object?>{
-      'type': 'http',
-      'name': mcpServerName,
-      'url': 'http://127.0.0.1:${server.port}/mcp',
-      'headers': <Map<String, Object?>>[
-        <String, Object?>{'name': 'Authorization', 'value': 'Bearer $token'},
-      ],
-    };
-  }
-
-  /// Session-scoped (and optionally branch-scoped) ACP `mcpServers` entry
-  /// embedding [sessionId] (and optional [branchId]) in the MCP endpoint path so
-  /// cross-session orchestration (`polyglot_send_to_session`) and side-branch
-  /// guardrails (`polyglot_branch_fanout`/`return`/`peek`) receive server-verified
-  /// caller identity.
   Map<String, Object?>? mcpServerConfigForSession(
     String sessionId, {
     String? branchId,
-  }) {
-    final server = _server;
-    final token = _authToken;
-    if (server == null || token == null || _closed) return null;
-    final trimmed = sessionId.trim();
-    if (trimmed.isEmpty) return mcpServerConfig();
-    final encodedId = Uri.encodeComponent(trimmed);
-    final trimmedBranch = branchId?.trim();
-    final hasBranch = trimmedBranch != null && trimmedBranch.isNotEmpty;
-    final path = hasBranch
-        ? '/mcp/$encodedId/branches/${Uri.encodeComponent(trimmedBranch)}'
-        : '/mcp/$encodedId';
-    return <String, Object?>{
-      'type': 'http',
-      'name': mcpServerName,
-      'url': 'http://127.0.0.1:${server.port}$path',
-      'headers': <Map<String, Object?>>[
-        <String, Object?>{'name': 'Authorization', 'value': 'Bearer $token'},
-        <String, Object?>{'name': 'X-Polyglot-Session-Id', 'value': trimmed},
-        if (hasBranch)
-          <String, Object?>{
-            'name': 'X-Polyglot-Branch-Id',
-            'value': trimmedBranch,
-          },
-      ],
-    };
-  }
-
-  /// Dispatches a local `polyglot_*` MCP tool invocation directly against
-  /// [delegate]. Shared between the local Streamable HTTP MCP server and
-  /// inbound cross-device `node.mcp.call` relay requests.
-  ///
-  /// Returns `null` when [toolName] is unknown.
-  static Future<LocalApiResponse?> executeLocalMcpTool({
-    required PolyglotLocalApiDelegate delegate,
-    required String toolName,
-    required Map<String, Object?> args,
-    String? callerNodeId,
-    String? callerSessionId,
-    String? callerBranchId,
-  }) => LocalApiMcpExecutor.execute(
-    delegate: delegate,
-    toolName: toolName,
-    args: args,
-    callerNodeId: callerNodeId,
-    callerSessionId: callerSessionId,
-    callerBranchId: callerBranchId,
+  }) => _mcpHttpServer.appServerConfig(
+    sessionId: sessionId,
+    branchId: branchId,
   );
 
-  /// Lazily binds `127.0.0.1:0`, writes `api.json` (if configured), and starts
-  /// serving REST and MCP requests.
+  Map<String, Object?>? planServerConfig({String? sessionId}) =>
+      _mcpHttpServer.planServerConfig(sessionId: sessionId);
+
+  List<Map<String, Object?>> mcpServersForSession({
+    String? sessionId,
+    String? branchId,
+    bool includePlan = true,
+    bool readOnlyBranch = true,
+  }) => _mcpHttpServer.mcpServersForSession(
+    sessionId: sessionId,
+    branchId: branchId,
+    includePlan: includePlan,
+    readOnlyBranch: readOnlyBranch,
+  );
+
   Future<void> ensureStarted() {
     if (_closed) return Future<void>.value();
-    if (_server != null) return Future<void>.value();
+    if (_mcpHttpServer.isRunning) return Future<void>.value();
     return _starting ??= _start();
   }
 
   Future<void> _start() async {
     try {
-      final rng = Random.secure();
-      final bytes = List<int>.generate(24, (_) => rng.nextInt(256));
-      _authToken = base64UrlEncode(bytes);
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      if (_closed) {
-        await server.close(force: true);
-        return;
+      await _mcpHttpServer.ensureStarted();
+      if (_closed) return;
+      final boundPort = _mcpHttpServer.port;
+      final token = _mcpHttpServer.authToken;
+      if (boundPort != null &&
+          token != null &&
+          (shouldWriteDiscoveryFile?.call() ?? true)) {
+        await _writeDiscoveryFile(boundPort, token);
       }
-      _server = server;
-      server.listen(
-        _handleHttpRequest,
-        onError: (Object error) {
-          debugPrint('PolyglotLocalApiServer error: $error');
-        },
-      );
-      await _writeDiscoveryFile(server.port, _authToken!);
     } catch (error) {
       debugPrint('PolyglotLocalApiServer failed to start: $error');
     } finally {
       _starting = null;
     }
+  }
+
+  Future<bool> _handleUnhandledRoute(HttpRequest request) async {
+    final segments = request.uri.pathSegments;
+    if (segments.length >= 2 && segments.first == 'v1') {
+      await _restRouter.handleRequest(request, segments.sublist(1));
+      return true;
+    }
+    return false;
   }
 
   Future<void> _writeDiscoveryFile(int boundPort, String token) async {
@@ -286,94 +234,9 @@ final class PolyglotLocalApiServer {
     }
   }
 
-  static bool _constantTimeEquals(String a, String b) {
-    final aBytes = utf8.encode(a);
-    final bBytes = utf8.encode(b);
-    if (aBytes.length != bBytes.length) return false;
-    var diff = 0;
-    for (var i = 0; i < aBytes.length; i++) {
-      diff |= aBytes[i] ^ bBytes[i];
-    }
-    return diff == 0;
-  }
-
-  Future<void> _handleHttpRequest(HttpRequest request) async {
-    try {
-      final token = _authToken;
-      final expectedAuth = token != null ? 'Bearer $token' : null;
-      final providedAuth =
-          request.headers.value(HttpHeaders.authorizationHeader);
-      if (expectedAuth == null ||
-          providedAuth == null ||
-          !_constantTimeEquals(providedAuth, expectedAuth)) {
-        await _writeJson(
-          request.response,
-          <String, Object?>{'ok': false, 'error': 'Unauthorized'},
-          statusCode: HttpStatus.unauthorized,
-        );
-        return;
-      }
-
-      final segments = request.uri.pathSegments;
-      if (segments.isNotEmpty && segments.first == 'mcp') {
-        final scope = LocalApiMcpProtocol.extractCallerScope(request, segments);
-        await _mcpProtocol.handleHttpRequest(
-          request,
-          callerSessionId: scope.sessionId,
-          callerBranchId: scope.branchId,
-        );
-        return;
-      }
-
-      if (segments.length >= 2 && segments.first == 'v1') {
-        await _restRouter.handleRequest(request, segments.sublist(1));
-        return;
-      }
-
-      await _writeJson(
-        request.response,
-        <String, Object?>{
-          'ok': false,
-          'error': 'Unknown route: ${request.uri.path}',
-        },
-        statusCode: HttpStatus.notFound,
-      );
-    } catch (error) {
-      try {
-        await _writeJson(
-          request.response,
-          <String, Object?>{'ok': false, 'error': error.toString()},
-          statusCode: HttpStatus.internalServerError,
-        );
-      } catch (_) {
-        // Ignore broken client socket.
-      }
-      debugPrint('PolyglotLocalApiServer request failed: $error');
-    }
-  }
-
-  Future<void> _writeJson(
-    HttpResponse response,
-    Map<String, Object?> payload, {
-    int statusCode = HttpStatus.ok,
-  }) async {
-    final encoded = utf8.encode(jsonEncode(payload));
-    response
-      ..statusCode = statusCode
-      ..headers.contentType = ContentType.json
-      ..headers.contentLength = encoded.length
-      ..add(encoded);
-    await response.close();
-  }
-
-  /// Shuts down the loopback server and removes `api.json`.
   Future<void> close() async {
     _closed = true;
-    final server = _server;
-    _server = null;
-    if (server != null) {
-      await server.close(force: true);
-    }
+    await _mcpHttpServer.close();
     await _removeDiscoveryFile();
   }
 }

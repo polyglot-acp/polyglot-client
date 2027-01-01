@@ -2,7 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
-import 'package:polyglot_core/polyglot_core.dart' show CrossSessionWakeupGate;
+import 'package:polyglot_core/polyglot_core.dart'
+    show
+        CrossSessionWakeupGate,
+        McpCallContext,
+        McpHostExtension,
+        PolyglotMcpRouter;
 
 import '../../agents/agent_adapter.dart';
 import '../../agents/agent_profile.dart';
@@ -14,7 +19,6 @@ import '../../infra/file_preview_loader.dart';
 import '../../infra/host_memory_governance.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/polyglot_local_api_server.dart';
-import '../../infra/session_tool_node_identity.dart';
 import '../../session/session_controller.dart';
 import '../../session/session_manager.dart';
 import '../../session/slash_command_catalog.dart';
@@ -57,6 +61,8 @@ final class RelayHostHandler implements HostMemoryParticipant {
     this.onLog,
     this.uploadNodeFileStream,
     this.localApiService,
+    this.mcpRouter,
+    this.knowledgeMcpHandler,
     this.shellAssistant,
     this.skillsRegistry,
     this.acpdEngineBridge,
@@ -123,6 +129,8 @@ final class RelayHostHandler implements HostMemoryParticipant {
   final AgentRegistry agentRegistry;
   final SessionManager Function() getSessionManager;
   final PolyglotLocalApiService? localApiService;
+  final PolyglotMcpRouter? mcpRouter;
+  final McpHostExtension? knowledgeMcpHandler;
   final ShellAssistantService? shellAssistant;
   final SkillsRegistry? skillsRegistry;
   final AcpdEngineBridge? acpdEngineBridge;
@@ -195,6 +203,21 @@ final class RelayHostHandler implements HostMemoryParticipant {
   final Set<String> _resyncInFlightSessions = <String>{};
   late final RelayHostCatalogBridge _catalogBridge;
   StreamSubscription<Map<String, Object?>>? _rustEventSub;
+  PolyglotMcpRouter? _fallbackMcpRouter;
+
+  PolyglotMcpRouter? _resolveMcpRouter() {
+    if (mcpRouter != null) return mcpRouter;
+    final api = localApiService;
+    if (api == null) return null;
+    return _fallbackMcpRouter ??= PolyglotMcpRouter(
+      delegate: api,
+      extensions: <McpHostExtension>[
+        DesktopUiModeMcpExtension(delegate: api),
+        ?knowledgeMcpHandler,
+      ],
+      maxDelegationDepth: AppSettings.maxCrossSessionMaxDepth,
+    );
+  }
 
   RelayHostCatalogBridge get catalogBridge => _catalogBridge;
 
@@ -1585,8 +1608,8 @@ final class RelayHostHandler implements HostMemoryParticipant {
       _sendError(corr, 'invalid_payload', 'node.mcp.call requires toolName.', targetLinkId: linkId);
       return;
     }
-    final api = localApiService;
-    if (api == null) {
+    final router = _resolveMcpRouter();
+    if (router == null) {
       _sendError(
         corr,
         'local_api_unavailable',
@@ -1604,36 +1627,51 @@ final class RelayHostHandler implements HostMemoryParticipant {
         (rawCallerNodeId != null && localIdentity.isRemote(rawCallerNodeId))
         ? rawCallerNodeId
         : null;
-    final callerSessionId = (env.payload['callerSessionId'] as String?)?.trim();
+    final rawCallerSessionId = (env.payload['callerSessionId'] as String?)
+        ?.trim();
+    final cleanCallerSessionId =
+        (rawCallerSessionId != null && rawCallerSessionId.isNotEmpty)
+        ? rawCallerSessionId
+        : null;
+    final rawCallerBranchId = (env.payload['callerBranchId'] as String?)
+        ?.trim();
+    final cleanCallerBranchId =
+        (rawCallerBranchId != null && rawCallerBranchId.isNotEmpty)
+        ? rawCallerBranchId
+        : null;
+    final rawChain = env.payload['delegationChain'];
+    final delegationChain = rawChain is List
+        ? rawChain.whereType<String>().toList(growable: false)
+        : const <String>[];
     try {
-      final resp = await PolyglotLocalApiServer.executeLocalMcpTool(
-        delegate: api,
+      final resp = await router.invokeToolDirect(
         toolName: toolName,
         args: args,
-        callerNodeId: effectiveCallerNodeId,
-        callerSessionId: callerSessionId != null && callerSessionId.isNotEmpty
-            ? callerSessionId
-            : null,
+        context: McpCallContext(
+          localNodeId: localIdentity.effectiveNodeId,
+          callerNodeId: effectiveCallerNodeId,
+          callerSessionId: cleanCallerSessionId,
+          callerBranchId: cleanCallerBranchId,
+          delegationChain: delegationChain,
+          allowRemoteRouting: false,
+        ),
       );
       if (resp == null) {
-        _sendError(corr, 'unknown_tool', 'Unknown Polyglot MCP tool: $toolName', targetLinkId: linkId);
+        _sendError(
+          corr,
+          'unknown_tool',
+          'Unknown Polyglot MCP tool: $toolName',
+          targetLinkId: linkId,
+        );
         return;
       }
-      final enrichedBody = resp.isSuccess
-          ? enrichSessionToolNodeIdentityBody(
-              toolName: toolName,
-              body: resp.body,
-              nodeId: getLocalNodeId(),
-              nodeName: getLocalDeviceName(),
-            )
-          : null;
       if (resp.isSuccess && _kInventoryMutatingMcpTools.contains(toolName)) {
         sendNodeInventory();
       }
       _sendAck(corr, <String, Object?>{
         'ok': resp.isSuccess,
         'statusCode': resp.statusCode,
-        'body': enrichedBody ?? resp.body,
+        'body': resp.body,
       }, targetLinkId: linkId);
     } catch (err) {
       _sendError(corr, 'mcp_call_failed', err.toString(), targetLinkId: linkId);

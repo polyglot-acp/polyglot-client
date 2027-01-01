@@ -7,7 +7,6 @@ import '../../agents/agent_registry.dart';
 import '../../infra/polyglot_browser_mcp_server.dart';
 import '../../infra/polyglot_cu_mcp_server.dart';
 import '../../infra/polyglot_local_api_server.dart';
-import '../../infra/polyglot_plan_mcp_server.dart';
 import '../../infra/process_runner.dart';
 import '../agent_state_event.dart';
 import '../hooks/session_hook_pipeline.dart';
@@ -121,7 +120,6 @@ abstract interface class SessionRuntimeHost {
   SessionHookPipeline? get hookPipeline;
 
   /// Optional loopback MCP servers and feature-flag callbacks.
-  PolyglotPlanMcpServer? get planMcpServer;
   PolyglotBrowserMcpServer? get browserMcpServer;
   bool Function()? get shouldAttachBrowserMcp;
   Future<List<Map<String, Object?>>> Function()? get extraBrowserMcpConfigs;

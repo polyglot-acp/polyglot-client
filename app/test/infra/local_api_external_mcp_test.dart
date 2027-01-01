@@ -16,9 +16,23 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import '../helpers/test_fakes.dart';
 
-final class _MinimalDelegate implements PolyglotLocalApiDelegate {
+final class _MinimalDelegate extends PolyglotLocalApiDelegate {
+  _MinimalDelegate({this.callerStateResolver});
+
+  final McpCallerSessionState? Function({
+    required String sessionId,
+    String? branchId,
+  })?
+  callerStateResolver;
+
   @override
   String get appVersion => '1.0.0-test';
+
+  @override
+  McpCallerSessionState? resolveCallerSessionState({
+    required String sessionId,
+    String? branchId,
+  }) => callerStateResolver?.call(sessionId: sessionId, branchId: branchId);
 
   @override
   Future<LocalApiResponse> addProject({
@@ -72,6 +86,7 @@ final class _MinimalDelegate implements PolyglotLocalApiDelegate {
     String? modeId,
     String? initialPrompt,
     String? reasoningEffort,
+    bool bypassPermissions = false,
     String? callerNodeId,
     String? callerSessionId,
     bool? notifyParentOnComplete,
@@ -112,6 +127,7 @@ final class _MinimalDelegate implements PolyglotLocalApiDelegate {
     String? workspacePath,
     bool? pinned,
     int? limit,
+    bool allNodes = false,
   }) async => const LocalApiResponse.ok(<String, Object?>{'ok': true});
 
   @override
@@ -135,6 +151,7 @@ final class _MinimalDelegate implements PolyglotLocalApiDelegate {
     String? branchId,
     String? callerNodeId,
     String? callerSessionId,
+    bool isRemoteCaller = false,
   }) async => const LocalApiResponse.ok(<String, Object?>{'ok': true});
 
   @override
@@ -162,6 +179,8 @@ final class _MinimalDelegate implements PolyglotLocalApiDelegate {
     int? limit,
     String scope = 'mainline',
     String? branchId,
+    bool allNodes = false,
+    String? callerSessionId,
   }) async => const LocalApiResponse.ok(<String, Object?>{'ok': true});
 
   @override
@@ -172,6 +191,7 @@ final class _MinimalDelegate implements PolyglotLocalApiDelegate {
     String? agentId,
     String? title,
     required String prompt,
+    bool? effectiveBypassPermissions,
     String? callerNodeId,
     String? callerSessionId,
     bool? notifyParentOnComplete,
@@ -180,6 +200,7 @@ final class _MinimalDelegate implements PolyglotLocalApiDelegate {
     int? timeoutSec,
     bool queueIfBusy = true,
     bool select = false,
+    bool isRemoteCaller = false,
   }) async => const LocalApiResponse.ok(<String, Object?>{'ok': true});
 
   @override
@@ -483,7 +504,16 @@ void main() {
         var approvalPrompts = 0;
 
         final server = PolyglotLocalApiServer(
-          delegate: _MinimalDelegate(),
+          delegate: _MinimalDelegate(
+            callerStateResolver: ({
+              required sessionId,
+              branchId,
+            }) => McpCallerSessionState(
+              providerId: 'codex',
+              bypassPermissions: sessionId == 'sess-bypass',
+              readOnly: branchId != null && branchId.trim().isNotEmpty,
+            ),
+          ),
           mcpProtocolSpecProvider: () => null,
         )
           ..attachRemoteMcpBridge(
@@ -501,20 +531,8 @@ void main() {
             getLocalNodeId: () => 'desktop-node-1',
           )
           ..attachExternalMcpBridge(
-            ExternalMcpBridgeBinding(
+            McpExternalKeyringBinding(
               getDispatcher: () => dispatcher,
-              resolveCallerContext: ({
-                required callerNodeId,
-                callerSessionId,
-                callerBranchId,
-              }) => ExternalMcpCallerContext(
-                nodeId: callerNodeId,
-                sessionId: callerSessionId,
-                providerId: 'codex',
-                bypassPermissions: callerSessionId == 'sess-bypass',
-                readOnly:
-                    callerBranchId != null && callerBranchId.trim().isNotEmpty,
-              ),
               onApprovalRequired: ({required challenge, callerSessionId}) async {
                 approvalPrompts++;
                 expect(callerSessionId, 'sess-std');
@@ -662,20 +680,21 @@ void main() {
         expect(_decodeToolBody(spoofConfigureRpc)['code'], 'invalid_request');
         expect(remoteForwarded, isEmpty);
 
-        final remoteRelayAttempt =
-            await PolyglotLocalApiServer.executeLocalMcpTool(
-              delegate: _MinimalDelegate(),
-              toolName: kToolExternalMcpConfigure,
-              args: const <String, Object?>{
-                'id': 'acme-docs',
-                'name': 'Acme Docs',
-                'endpointUrl': 'https://docs.example.com/mcp',
-                'authMode': 'oauth21',
-              },
-              callerNodeId: 'remote-peer',
-              callerSessionId: 'sess-remote',
-            );
-        expect(remoteRelayAttempt, isNull);
+        final remoteRelayAttempt = await server.mcpRouter.invokeToolDirect(
+          toolName: kToolExternalMcpConfigure,
+          args: const <String, Object?>{
+            'id': 'acme-docs',
+            'name': 'Acme Docs',
+            'endpointUrl': 'https://docs.example.com/mcp',
+            'authMode': 'oauth21',
+          },
+          context: const McpCallContext(
+            callerNodeId: 'remote-peer',
+            callerSessionId: 'sess-remote',
+            allowRemoteRouting: false,
+          ),
+        );
+        expect(remoteRelayAttempt?.statusCode, HttpStatus.forbidden);
 
         // 6. Local polyglot_external_mcp_configure succeeds under bypassPermissions: true.
         final configureRpc = await _postRpc(
@@ -878,7 +897,7 @@ void main() {
         delegate: _MinimalDelegate(),
         mcpProtocolSpecProvider: () => null,
       )..attachExternalMcpBridge(
-        ExternalMcpBridgeBinding(
+        McpExternalKeyringBinding(
           getDispatcher: () => null,
           getUnavailableMessage: () => 'polyglot-keyring binary missing',
         ),

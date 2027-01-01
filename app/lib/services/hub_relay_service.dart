@@ -10,7 +10,8 @@ import 'package:polyglot_core/polyglot_core.dart'
         HubClientConnectionConfig,
         HubClientTransport,
         HubClientTransportRpc,
-        KnowledgeMessageType;
+        KnowledgeMessageType,
+        PolyglotMcpRouter;
 
 import 'package:polyglot_iroh_transport/polyglot_iroh_transport.dart'
     show IrohTransportBackend;
@@ -66,6 +67,7 @@ final class HubRelayService extends ChangeNotifier
     required this.agentRegistry,
     required this.getSessionManager,
     this.localApiService,
+    this.mcpRouter,
     this.shellAssistant,
     this.skillsRegistry,
     this.logBuffer,
@@ -242,6 +244,8 @@ final class HubRelayService extends ChangeNotifier
       agentRegistry: agentRegistry,
       getSessionManager: getSessionManager,
       localApiService: localApiService,
+      mcpRouter: mcpRouter,
+      knowledgeMcpHandler: knowledgeMcpHandler,
       shellAssistant: shellAssistant,
       skillsRegistry: skillsRegistry,
       acpdEngineBridge: acpdEngineBridge,
@@ -392,6 +396,7 @@ final class HubRelayService extends ChangeNotifier
   final AgentRegistry agentRegistry;
   final SessionManager Function() getSessionManager;
   final PolyglotLocalApiService? localApiService;
+  final PolyglotMcpRouter? mcpRouter;
   final ShellAssistantService? shellAssistant;
   final SkillsRegistry? skillsRegistry;
   final LogBuffer? logBuffer;
@@ -2378,42 +2383,12 @@ final class HubRelayService extends ChangeNotifier
 
   void _handleDirectPeerInboundEnvelope(String linkId, HubEnvelope env) {
     if (_disposed) return;
-    if (env.type == HubMessageType.nodeMcpCall) {
-      final mcpToolName = (env.payload['toolName'] as String?)?.trim() ?? '';
-      if (knowledgeMcpHandler != null &&
-          knowledgeMcpHandler!.handlesTool(mcpToolName)) {
-        _hostPeerRouter.recordInboundRequest(linkId, env);
-        unawaited(_handleKnowledgeNodeMcpCall(env, mcpToolName, linkId: linkId));
-        return;
-      }
-    }
     _hostHandler.dispatchHostEnvelope(env, linkId: linkId);
   }
 
   void _handleUnhandledEnvelope(HubEnvelope env) {
     if (_disposed) return;
     switch (env.type) {
-      case HubMessageType.nodeMcpCall:
-        final mcpToolName = (env.payload['toolName'] as String?)?.trim() ?? '';
-        if (knowledgeMcpHandler != null &&
-            knowledgeMcpHandler!.handlesTool(mcpToolName)) {
-          _hostPeerRouter.recordInboundRequest(
-            HostPeerRouter.relayHubLinkId,
-            env,
-          );
-          unawaited(
-            _handleKnowledgeNodeMcpCall(
-              env,
-              mcpToolName,
-              linkId: HostPeerRouter.relayHubLinkId,
-            ),
-          );
-        } else {
-          _hostHandler.dispatchHostEnvelope(
-            env,
-            linkId: HostPeerRouter.relayHubLinkId,
-          );
-        }
       case KnowledgeMessageType.snapshotReq:
       case KnowledgeMessageType.patchesReq:
       case KnowledgeMessageType.patchCommitReq:
@@ -2432,68 +2407,6 @@ final class HubRelayService extends ChangeNotifier
           env,
           linkId: HostPeerRouter.relayHubLinkId,
         );
-    }
-  }
-
-  Future<void> _handleKnowledgeNodeMcpCall(
-    HubEnvelope env,
-    String toolName, {
-    String linkId = HostPeerRouter.relayHubLinkId,
-  }) async {
-    final corr = env.correlationId ?? env.id;
-    try {
-      final rawArgs = env.payload['args'];
-      final args = rawArgs is Map
-          ? rawArgs.map((k, v) => MapEntry(k.toString(), v))
-          : const <String, Object?>{};
-      final callerSessionId = (env.payload['callerSessionId'] as String?)
-          ?.trim();
-      final resp = await knowledgeMcpHandler!.handleToolCall(
-        toolName: toolName,
-        args: args,
-        callerSessionId: callerSessionId != null && callerSessionId.isNotEmpty
-            ? callerSessionId
-            : null,
-      );
-      if (resp == null) {
-        _hostPeerRouter.routeOutbound(
-          HubEnvelope(
-            type: HubMessageType.error,
-            correlationId: corr,
-            payload: <String, Object?>{
-              'code': 'unknown_tool',
-              'message': 'Unknown Polyglot taxonomy MCP tool: $toolName',
-            },
-          ),
-          targetLinkId: linkId,
-        );
-        return;
-      }
-      _hostPeerRouter.routeOutbound(
-        HubEnvelope(
-          type: HubMessageType.ack,
-          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
-          correlationId: corr,
-          payload: <String, Object?>{
-            'ok': resp.isSuccess,
-            'statusCode': resp.statusCode,
-            'body': resp.body,
-          },
-        ),
-        targetLinkId: linkId,
-      );
-    } catch (error) {
-      _hostPeerRouter.routeOutbound(
-        HubEnvelope(
-          type: HubMessageType.error,
-          correlationId: corr,
-          payload: <String, Object?>{
-            'code': 'internal_error',
-            'message': 'Taxonomy MCP tool "$toolName" failed: $error',
-          },
-        ),
-        targetLinkId: linkId,
-      );
     }
   }
 

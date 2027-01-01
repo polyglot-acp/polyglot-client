@@ -2,15 +2,11 @@ import 'dart:async';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 
 import '../../agents/agent_adapter.dart';
 import '../../agents/agent_error.dart';
-import '../../infra/hub_protocol.dart';
-import '../../infra/hub_sync.dart';
-import '../../infra/polyglot_plan_mcp_server.dart';
 import '../../infra/process_runner.dart';
-import '../agent_state_event.dart';
-import '../hooks/hook_models.dart';
 import '../hooks/session_hook_pipeline.dart';
 import '../hub_session_mapper.dart';
 import '../session_ports.dart';
@@ -316,25 +312,7 @@ final class SessionRustRuntimeBridge {
     ).supportsHttpMcp(caps);
     final sessionMcpServers = <Map<String, Object?>>[];
     final systemPromptBlocks = <Map<String, Object?>>[];
-    final mcp = _host.planMcpServer;
-    if (mcp != null && caps.mcpCapabilities.http) {
-      try {
-        await mcp.ensureStarted();
-        mcp.registerSession(_host.state.id, _host.applyExternalPlan);
-        final cfg = mcp.mcpServerConfigForSession(_host.state.id);
-        if (cfg != null) {
-          sessionMcpServers.add(cfg);
-          if (caps.sessionCapabilities.systemPrompt) {
-            systemPromptBlocks.add(<String, Object?>{
-              'type': 'text',
-              'text': PolyglotPlanMcpServer.planProtocolInstruction,
-            });
-          }
-        }
-      } catch (error) {
-        debugPrint('PolyglotPlanMcpServer setup skipped: $error');
-      }
-    }
+
     final browserMcp = _host.browserMcpServer;
     final attachBrowser = _host.shouldAttachBrowserMcp?.call() ?? false;
     if (browserMcp != null && canAttachHttpMcp && attachBrowser) {
@@ -369,20 +347,50 @@ final class SessionRustRuntimeBridge {
       }
     }
     final appApiMcp = _host.localApiServer;
-    if (appApiMcp != null &&
-        canAttachHttpMcp &&
-        (_host.shouldAttachLocalApiMcp?.call() ?? true)) {
+    final attachLocalApi =
+        canAttachHttpMcp && (_host.shouldAttachLocalApiMcp?.call() ?? true);
+    final attachPlan = caps.mcpCapabilities.http;
+    if (appApiMcp != null && (attachLocalApi || attachPlan)) {
       try {
         await appApiMcp.ensureStarted();
-        final cfg = appApiMcp.mcpServerConfigForSession(_host.state.id);
-        if (cfg != null) {
-          sessionMcpServers.add(cfg);
-          if (caps.sessionCapabilities.systemPrompt &&
-              (_host.shouldEnableAutonomousBranching?.call() ?? true)) {
-            systemPromptBlocks.add(<String, Object?>{
-              'type': 'text',
-              'text': _host.buildMainlineBranchSystemInstruction(),
-            });
+        if (attachLocalApi) {
+          final builtInServers = appApiMcp.mcpServersForSession(
+            sessionId: _host.state.id,
+            includePlan: attachPlan,
+          );
+          if (builtInServers.isNotEmpty) {
+            sessionMcpServers.addAll(builtInServers);
+            if (caps.sessionCapabilities.systemPrompt) {
+              if (attachPlan &&
+                  builtInServers.any(
+                    (s) => s['name'] == kPolyglotPlanMcpServerName,
+                  )) {
+                systemPromptBlocks.add(const <String, Object?>{
+                  'type': 'text',
+                  'text': kPlanProtocolInstruction,
+                });
+              }
+              if ((_host.shouldEnableAutonomousBranching?.call() ?? true) &&
+                  builtInServers.any(
+                    (s) => s['name'] == kPolyglotAppMcpServerName,
+                  )) {
+                systemPromptBlocks.add(<String, Object?>{
+                  'type': 'text',
+                  'text': _host.buildMainlineBranchSystemInstruction(),
+                });
+              }
+            }
+          }
+        } else if (attachPlan) {
+          final planCfg = appApiMcp.planServerConfig(sessionId: _host.state.id);
+          if (planCfg != null) {
+            sessionMcpServers.add(planCfg);
+            if (caps.sessionCapabilities.systemPrompt) {
+              systemPromptBlocks.add(const <String, Object?>{
+                'type': 'text',
+                'text': kPlanProtocolInstruction,
+              });
+            }
           }
         }
       } catch (error) {

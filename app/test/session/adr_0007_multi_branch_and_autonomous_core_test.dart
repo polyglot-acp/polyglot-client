@@ -708,7 +708,7 @@ void main() {
         )!;
         expect(
           branchCfg['url'],
-          contains('/mcp/${session.state.id}/branches/$branchId'),
+          contains('/mcp/${session.state.id}/branch/$branchId'),
         );
 
         Future<Map<String, Object?>> callMcp(

@@ -145,6 +145,25 @@ McpToolResult? enforceCoreProtocolGuards({
   required int maxFanoutDepth,
   required int maxDelegationDepth,
 }) {
+  if (canonicalTool == 'polyglot_branch_fanout') {
+    if (maxFanoutDepth == 0) {
+      return McpToolResult.codedError(
+        HttpStatus.conflict,
+        'max_fanout_depth_exceeded',
+        'max_fanout_depth_exceeded: polyglot_branch_fanout is disabled '
+            '(max_fanout_depth = 0).',
+      );
+    }
+    if (maxFanoutDepth <= 1 && context.isBranchScoped) {
+      return McpToolResult.codedError(
+        HttpStatus.conflict,
+        'max_fanout_depth_exceeded',
+        'max_fanout_depth_exceeded: side branches cannot invoke '
+            'polyglot_branch_fanout (max_fanout_depth = $maxFanoutDepth).',
+      );
+    }
+  }
+
   final isReadOnly = PolyglotMcpProtocolSpec.isToolDefinitionReadOnly(
     toolDefinition,
   );
@@ -159,22 +178,6 @@ McpToolResult? enforceCoreProtocolGuards({
   }
 
   if (canonicalTool == 'polyglot_branch_fanout') {
-    if (maxFanoutDepth == 0) {
-      return McpToolResult.codedError(
-        HttpStatus.conflict,
-        'max_fanout_depth_exceeded',
-        'polyglot_branch_fanout is disabled (max_fanout_depth = 0).',
-      );
-    }
-    if (maxFanoutDepth <= 1 && context.isBranchScoped) {
-      return McpToolResult.codedError(
-        HttpStatus.conflict,
-        'max_fanout_depth_exceeded',
-        'Side branches cannot invoke polyglot_branch_fanout '
-            '(max_fanout_depth = $maxFanoutDepth).',
-      );
-    }
-
     final rawTargets = args['targets'];
     if (rawTargets is List<Object?>) {
       final requestsBypass = rawTargets.any(
