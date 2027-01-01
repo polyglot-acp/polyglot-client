@@ -1,0 +1,24 @@
+name: PR Cache Cleanup
+
+# Caches saved by a pull request run are scoped to refs/pull/<number>/merge, so
+# no other branch or pull request can restore them. Remove them when the pull
+# request closes to keep the repository under its Actions cache quota.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    name: Delete Closed PR Caches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete caches scoped to this pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CACHE_REF: refs/pull/${{ github.event.pull_request.number }}/merge
+        run: gh cache delete --all --ref "$CACHE_REF" --succeed-on-no-caches
