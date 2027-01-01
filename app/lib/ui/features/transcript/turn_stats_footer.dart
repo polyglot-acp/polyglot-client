@@ -8,25 +8,9 @@ import '../../../l10n/l10n.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
-import '../usage/usage_widgets.dart';
+import '../../design/telemetry_format.dart';
 
-/// Formats an assistant turn duration in milliseconds for Aerospace telemetry
-/// footers (`420ms`, `3.4s`, `2m 15s`, `1h 5m`).
-String formatTurnDuration(int ms) {
-  if (ms < 1000) return '${ms}ms';
-  if (ms < 59950) {
-    return '${(ms / 1000.0).toStringAsFixed(1)}s';
-  }
-  final totalSeconds = (ms / 1000).round();
-  final minutes = totalSeconds ~/ 60;
-  final seconds = totalSeconds % 60;
-  if (minutes < 60) {
-    return seconds == 0 ? '${minutes}m' : '${minutes}m ${seconds}s';
-  }
-  final hours = minutes ~/ 60;
-  final remMinutes = minutes % 60;
-  return remMinutes == 0 ? '${hours}h' : '${hours}h ${remMinutes}m';
-}
+export '../../design/telemetry_format.dart' show formatTurnDuration;
 
 /// Canonical Aerospace assistant telemetry footer shared across mainline
 /// transcript turns, merged branch group panels, inline side-branch cards,

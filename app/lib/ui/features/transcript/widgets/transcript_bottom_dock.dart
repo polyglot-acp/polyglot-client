@@ -5,10 +5,15 @@ import 'package:acp/acp.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../agents/agent_registry.dart';
 import '../../../../agents/composer_attachment.dart';
 import '../../../../infra/hub_protocol.dart';
 import '../../../../services/app_settings.dart';
-import '../../../../session/skill_models.dart';
+import '../../../../services/composer_history_service.dart';
+import '../../../../services/shell_assistant_service.dart';
+import '../../../../services/skills_registry.dart';
+import '../../../../services/workspace_service.dart';
+import '../../../../session/session_controller.dart';
 import '../../../../session/transcript_models.dart';
 import '../../../design/polyglot_theme.dart';
 import '../../approval/approval_bar.dart';
@@ -16,24 +21,61 @@ import '../../composer/broadcast_config_tray.dart';
 import '../../composer/composer_bar.dart';
 import '../../composer/composer_overlays.dart';
 import '../../question/question_prompt_card.dart';
-import '../transcript_view.dart';
 
-/// Docked bottom container for [TranscriptView] hosting the animated
+/// Docked bottom container for `TranscriptView` hosting the animated
 /// [ApprovalBar] / [QuestionPromptCard] slot and the [ComposerBar], plus
 /// permission keyboard shortcuts when an approval is pending.
 final class TranscriptBottomDock extends StatelessWidget {
   const TranscriptBottomDock({
     super.key,
-    required this.view,
+    required this.controller,
+    required this.composerController,
+    required this.composerFocusNode,
     required this.state,
+    required this.recentWorkspaces,
+    required this.onOpenDiffInReview,
     required this.effectiveAttachmentInbox,
     required this.pendingForkAnchor,
     required this.onCancelFork,
     required this.onExecuteInlineFork,
+    this.agentRegistry,
+    this.onSelectModel,
+    this.onSwitchProviderModel,
+    this.onAddCustomAgent,
+    this.onSelectThoughtLevel,
+    this.onToggleFastMode,
+    this.onSelectMode,
+    this.onToggleCollaborationPlan,
+    this.onOpenUsage,
+    this.busySubmitBehavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers,
+    this.defaultBroadcastSingleRound = true,
+    this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
+    this.savedBroadcastTargets = const <BroadcastTargetSlot>[],
+    this.onSavedBroadcastTargetsChanged,
+    this.requireBranchBypassConsent = false,
+    this.onDismissBranchBypassConsent,
+    this.skillsRegistry,
+    this.onUniversalCommand,
+    this.droppedFilesStream,
+    this.availableSessions = const <SessionReferenceOption>[],
+    this.existingSessionIds,
+    this.shellAssistant,
+    this.remoteShellTargetLabel,
+    this.remoteAgents,
+    this.remoteSkills,
+    this.remoteCommands,
+    this.onUploadRemoteFile,
+    this.onAbortRemoteFileTransfer,
+    this.inputHistory,
+    this.showTelemetryStatusBar = true,
   });
 
-  final TranscriptView view;
+  final SessionController controller;
+  final TextEditingController composerController;
+  final FocusNode composerFocusNode;
   final SessionSnapshot state;
+  final List<WorkspaceEntry> recentWorkspaces;
+  final ValueChanged<String> onOpenDiffInReview;
   final ComposerAttachmentInbox effectiveAttachmentInbox;
   final ComposerForkAnchor? pendingForkAnchor;
   final VoidCallback onCancelFork;
@@ -46,6 +88,36 @@ final class TranscriptBottomDock extends StatelessWidget {
     required List<ComposerAttachment> attachments,
   })
   onExecuteInlineFork;
+  final AgentRegistry? agentRegistry;
+  final ValueChanged<String>? onSelectModel;
+  final void Function(String agentId, String? modelId)? onSwitchProviderModel;
+  final VoidCallback? onAddCustomAgent;
+  final ValueChanged<String>? onSelectThoughtLevel;
+  final ValueChanged<bool>? onToggleFastMode;
+  final ValueChanged<String>? onSelectMode;
+  final ValueChanged<bool>? onToggleCollaborationPlan;
+  final VoidCallback? onOpenUsage;
+  final BusySubmitBehavior busySubmitBehavior;
+  final bool defaultBroadcastSingleRound;
+  final BranchReturnPolicy defaultBranchReturnPolicy;
+  final List<BroadcastTargetSlot> savedBroadcastTargets;
+  final ValueChanged<List<BroadcastTargetSlot>>? onSavedBroadcastTargetsChanged;
+  final bool requireBranchBypassConsent;
+  final VoidCallback? onDismissBranchBypassConsent;
+  final SkillsRegistry? skillsRegistry;
+  final void Function(String actionId, String args)? onUniversalCommand;
+  final Stream<List<String>>? droppedFilesStream;
+  final List<SessionReferenceOption> availableSessions;
+  final Set<String>? existingSessionIds;
+  final ShellAssistantProvider? shellAssistant;
+  final String? remoteShellTargetLabel;
+  final List<HubRemoteAgent>? remoteAgents;
+  final List<PolyglotSkill>? remoteSkills;
+  final List<AvailableCommand>? remoteCommands;
+  final RemoteFileUploader? onUploadRemoteFile;
+  final RemoteFileTransferAborter? onAbortRemoteFileTransfer;
+  final ComposerHistoryService? inputHistory;
+  final bool showTelemetryStatusBar;
 
   @override
   Widget build(BuildContext context) {
@@ -70,18 +142,18 @@ final class TranscriptBottomDock extends StatelessWidget {
                         pending: pending,
                         workspacePath: state.workspacePath,
                         onSelectOption: (optionId) =>
-                            view.controller.respondToPermission(
+                            controller.respondToPermission(
                               PermissionSelected(optionId),
                             ),
-                        onCancel: () => view.controller.respondToPermission(
+                        onCancel: () => controller.respondToPermission(
                           const PermissionCancelled(),
                         ),
-                        onViewFullDiff: view.onOpenDiffInReview,
+                        onViewFullDiff: onOpenDiffInReview,
                         remoteApprovalDetail: state.remoteCatalog
                             ?.approvalDetail(pending.approvalId),
                         onLoadMoreDetail: pending.approvalId != null
                             ? () => unawaited(
-                                view.controller.loadMoreRemoteApprovalDetail(
+                                controller.loadMoreRemoteApprovalDetail(
                                   pending.approvalId!,
                                 ),
                               )
@@ -91,43 +163,42 @@ final class TranscriptBottomDock extends StatelessWidget {
                           ? QuestionPromptCard(
                               prompt: state.pendingQuestion!,
                               onSubmit: (answers) => unawaited(
-                                view.controller.submitQuestionAnswers(answers),
+                                controller.submitQuestionAnswers(answers),
                               ),
-                              onDismiss: () => view.controller
+                              onDismiss: () => controller
                                   .dismissPendingQuestion(decline: false),
-                              onDecline: () => view.controller
+                              onDecline: () => controller
                                   .dismissPendingQuestion(decline: true),
                             )
                           : const SizedBox.shrink()),
               ),
               ComposerBar(
-                controller: view.composerController,
-                focusNode: view.composerFocusNode,
+                controller: composerController,
+                focusNode: composerFocusNode,
                 heroMode: false,
-                agentId: view.controller.profile.id,
-                agentName: view.controller.profile.name,
-                providerKind: view.controller.profile.providerKind,
-                agentRegistry: view.agentRegistry,
-                remoteAgents: view.remoteAgents ?? const <HubRemoteAgent>[],
+                agentId: controller.profile.id,
+                agentName: controller.profile.name,
+                providerKind: controller.profile.providerKind,
+                agentRegistry: agentRegistry,
+                remoteAgents: remoteAgents ?? const <HubRemoteAgent>[],
                 isAgentReady: state.isConnected || state.error == null,
                 isBusy: state.isBusy,
                 workspacePath: state.workspacePath,
-                recentWorkspaces: view.recentWorkspaces,
+                recentWorkspaces: recentWorkspaces,
                 onSubmit: (text, attachments) => unawaited(
-                  view.controller.sendPrompt(
+                  controller.sendPrompt(
                     text,
                     attachments: attachments,
-                    skillsRegistry: view.skillsRegistry,
+                    skillsRegistry: skillsRegistry,
                   ),
                 ),
-                onStop: view.controller.cancelTurn,
-                defaultBroadcastSingleRound: view.defaultBroadcastSingleRound,
-                defaultBranchReturnPolicy: view.defaultBranchReturnPolicy,
-                savedBroadcastTargets: view.savedBroadcastTargets,
-                onSavedBroadcastTargetsChanged:
-                    view.onSavedBroadcastTargetsChanged,
-                requireBranchBypassConsent: view.requireBranchBypassConsent,
-                onDismissBranchBypassConsent: view.onDismissBranchBypassConsent,
+                onStop: controller.cancelTurn,
+                defaultBroadcastSingleRound: defaultBroadcastSingleRound,
+                defaultBranchReturnPolicy: defaultBranchReturnPolicy,
+                savedBroadcastTargets: savedBroadcastTargets,
+                onSavedBroadcastTargetsChanged: onSavedBroadcastTargetsChanged,
+                requireBranchBypassConsent: requireBranchBypassConsent,
+                onDismissBranchBypassConsent: onDismissBranchBypassConsent,
                 pendingForkAnchor: pendingForkAnchor,
                 onCancelFork: onCancelFork,
                 onForkSubmit:
@@ -157,7 +228,7 @@ final class TranscriptBottomDock extends StatelessWidget {
                       required singleRound,
                       attachments = const <ComposerAttachment>[],
                     }) => unawaited(
-                      view.controller.broadcastPrompt(
+                      controller.broadcastPrompt(
                         prompt: text,
                         targets: slots
                             .take(kMaxBroadcastTargets)
@@ -173,79 +244,75 @@ final class TranscriptBottomDock extends StatelessWidget {
                 modelConfigOption: state.modelConfigOption,
                 legacyModels: state.models,
                 onSelectModel: (id) =>
-                    (view.onSelectModel ??
-                            (v) => unawaited(view.controller.selectModel(v)))
+                    (onSelectModel ?? (v) => unawaited(controller.selectModel(v)))
                         .call(id),
-                onSwitchProviderModel: view.onSwitchProviderModel,
-                onAddCustomAgent: view.onAddCustomAgent,
+                onSwitchProviderModel: onSwitchProviderModel,
+                onAddCustomAgent: onAddCustomAgent,
                 thoughtLevelConfigOption: state.thoughtLevelConfigOption,
                 onSelectThoughtLevel: (level) =>
-                    (view.onSelectThoughtLevel ??
-                            (v) => unawaited(
-                              view.controller.selectThoughtLevel(v),
-                            ))
+                    (onSelectThoughtLevel ??
+                            (v) => unawaited(controller.selectThoughtLevel(v)))
                         .call(level),
                 speedConfigOption: state.speedConfigOption,
                 isFastModeEnabled: state.isFastModeEnabled,
                 onToggleFastMode: (enabled) =>
-                    (view.onToggleFastMode ??
-                            (v) => unawaited(view.controller.setFastMode(v)))
+                    (onToggleFastMode ??
+                            (v) => unawaited(controller.setFastMode(v)))
                         .call(enabled),
                 modeLabel: state.currentModeLabel,
                 currentModeId: state.currentModeId,
                 availableModes: state.availableModes,
                 onSelectMode: (modeId) =>
-                    (view.onSelectMode ??
-                            (v) => unawaited(view.controller.selectMode(v)))
+                    (onSelectMode ?? (v) => unawaited(controller.selectMode(v)))
                         .call(modeId),
                 collaborationModeConfigOption:
                     state.collaborationModeConfigOption,
                 isCollaborationPlanEnabled: state.isCollaborationPlanEnabled,
                 onToggleCollaborationPlan: (enabled) =>
-                    (view.onToggleCollaborationPlan ??
+                    (onToggleCollaborationPlan ??
                             (v) => unawaited(
-                              view.controller.setCollaborationPlanMode(v),
+                              controller.setCollaborationPlanMode(v),
                             ))
                         .call(enabled),
-                availableCommands: view.controller.isRemoteMirror
-                    ? (view.remoteCommands ?? const <AvailableCommand>[])
+                availableCommands: controller.isRemoteMirror
+                    ? (remoteCommands ?? const <AvailableCommand>[])
                     : state.availableCommands,
-                hubSkills: view.controller.isRemoteMirror
-                    ? (view.remoteSkills ?? const <PolyglotSkill>[])
-                    : (view.skillsRegistry?.skills ?? const <PolyglotSkill>[]),
-                availableSessions: view.availableSessions,
-                existingSessionIds: view.existingSessionIds,
+                hubSkills: controller.isRemoteMirror
+                    ? (remoteSkills ?? const <PolyglotSkill>[])
+                    : (skillsRegistry?.skills ?? const <PolyglotSkill>[]),
+                availableSessions: availableSessions,
+                existingSessionIds: existingSessionIds,
                 attachmentInbox: effectiveAttachmentInbox,
-                shellAssistant: view.shellAssistant,
-                remoteShellTargetLabel: view.controller.isRemoteMirror
-                    ? view.remoteShellTargetLabel
+                shellAssistant: shellAssistant,
+                remoteShellTargetLabel: controller.isRemoteMirror
+                    ? remoteShellTargetLabel
                     : null,
-                inputHistory: view.inputHistory,
+                inputHistory: inputHistory,
                 onRunShellCommand: (cmd, {required sharedWithAgent}) =>
                     unawaited(
-                      view.controller.runLocalShellCommand(
+                      controller.runLocalShellCommand(
                         cmd,
                         sharedWithAgent: sharedWithAgent,
                       ),
                     ),
-                onUniversalCommand: view.onUniversalCommand,
-                droppedFilesStream: view.droppedFilesStream,
-                onUploadRemoteFile: view.controller.isRemoteMirror
-                    ? view.onUploadRemoteFile
+                onUniversalCommand: onUniversalCommand,
+                droppedFilesStream: droppedFilesStream,
+                onUploadRemoteFile: controller.isRemoteMirror
+                    ? onUploadRemoteFile
                     : null,
-                onAbortRemoteFileTransfer: view.controller.isRemoteMirror
-                    ? view.onAbortRemoteFileTransfer
+                onAbortRemoteFileTransfer: controller.isRemoteMirror
+                    ? onAbortRemoteFileTransfer
                     : null,
                 activeGoal: state.activeGoal,
                 onControlGoal: (action) =>
-                    unawaited(view.controller.controlGoal(action)),
+                    unawaited(controller.controlGoal(action)),
                 contextUsed: state.usage.contextUsed,
                 contextSize: state.usage.contextSize,
                 contextEffectiveLimit: state.usage.effectiveCompactLimit,
                 contextUsagePendingRefresh:
                     state.usage.contextUsagePendingRefresh,
-                showContextMeter: !view.showTelemetryStatusBar,
-                onOpenUsage: view.onOpenUsage,
+                showContextMeter: !showTelemetryStatusBar,
+                onOpenUsage: onOpenUsage,
                 hasPendingPermission: pending != null,
                 hasPendingQuestion: state.pendingQuestion != null,
                 queuedPrompts: state.queuedPrompts,
@@ -255,32 +322,30 @@ final class TranscriptBottomDock extends StatelessWidget {
                 steerBuffer: state.steerBuffer,
                 backgroundTasks: state.activeBackgroundTasks,
                 onCancelBackgroundTask: (taskId) =>
-                    unawaited(view.controller.cancelBackgroundTask(taskId)),
-                busySubmitBehavior: view.busySubmitBehavior,
-                supportsNativeSteer: view.controller.supportsNativeSteer,
+                    unawaited(controller.cancelBackgroundTask(taskId)),
+                busySubmitBehavior: busySubmitBehavior,
+                supportsNativeSteer: controller.supportsNativeSteer,
                 onQueuePrompt: (text, attachments, wfMode) =>
-                    view.controller.enqueuePrompt(
+                    controller.enqueuePrompt(
                       text,
                       attachments: attachments,
                       workflowModeName: wfMode,
-                      skillsRegistry: view.skillsRegistry,
+                      skillsRegistry: skillsRegistry,
                     ),
                 onInstantSend: (text, attachments) => unawaited(
-                  view.controller.instantSendPrompt(
+                  controller.instantSendPrompt(
                     text,
                     attachments: attachments,
-                    skillsRegistry: view.skillsRegistry,
+                    skillsRegistry: skillsRegistry,
                   ),
                 ),
                 onForceInterruptSteer: () =>
-                    unawaited(view.controller.forceInterruptSteer()),
-                onRemoveQueuedPrompt: view.controller.removeQueuedPrompt,
-                onClearQueuedPrompts: view.controller.clearQueuedPrompts,
-                onPauseQueue: view.controller.pauseQueue,
+                    unawaited(controller.forceInterruptSteer()),
+                onRemoveQueuedPrompt: controller.removeQueuedPrompt,
+                onClearQueuedPrompts: controller.clearQueuedPrompts,
+                onPauseQueue: controller.pauseQueue,
                 onResumeQueue: () => unawaited(
-                  view.controller.resumeQueue(
-                    skillsRegistry: view.skillsRegistry,
-                  ),
+                  controller.resumeQueue(skillsRegistry: skillsRegistry),
                 ),
               ),
             ],
@@ -297,17 +362,18 @@ final class TranscriptBottomDock extends StatelessWidget {
 /// (`reject`/`cancel`) fire regardless of composer text.
 Widget wrapTranscriptPermissionShortcuts({
   required PendingPermission? pending,
-  required TranscriptView view,
+  required SessionController controller,
+  required TextEditingController composerController,
   required Widget child,
 }) {
   if (pending == null) return child;
   final isMac = Platform.isMacOS;
 
   void allowOnce() {
-    if (view.composerController.text.trim().isNotEmpty) return;
+    if (composerController.text.trim().isNotEmpty) return;
     final allow = pending.request.primaryAllowOption;
     if (allow != null) {
-      view.controller.respondToPermission(PermissionSelected(allow.optionId));
+      controller.respondToPermission(PermissionSelected(allow.optionId));
     }
   }
 
@@ -316,7 +382,7 @@ Widget wrapTranscriptPermissionShortcuts({
         pending.request.primaryAllowAlwaysOption ??
         pending.request.primaryAllowOption;
     if (allow != null) {
-      view.controller.respondToPermission(PermissionSelected(allow.optionId));
+      controller.respondToPermission(PermissionSelected(allow.optionId));
     }
   }
 
@@ -337,11 +403,9 @@ Widget wrapTranscriptPermissionShortcuts({
       const SingleActivator(LogicalKeyboardKey.escape): () {
         final reject = pending.request.primaryRejectOption;
         if (reject != null) {
-          view.controller.respondToPermission(
-            PermissionSelected(reject.optionId),
-          );
+          controller.respondToPermission(PermissionSelected(reject.optionId));
         } else {
-          view.controller.respondToPermission(const PermissionCancelled());
+          controller.respondToPermission(const PermissionCancelled());
         }
       },
     },

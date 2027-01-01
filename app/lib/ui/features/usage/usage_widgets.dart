@@ -13,8 +13,11 @@ import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
+import '../../design/telemetry_format.dart';
 import '../settings/settings_primitives.dart';
-import '../transcript/turn_stats_footer.dart';
+
+export '../../design/telemetry_format.dart'
+    show TokenMakeupColors, formatCompactTokens;
 
 /// Opens a lightweight confirmation popover/dialog with an optional focus
 /// instructions input before triggering irreversible session compaction
@@ -149,19 +152,6 @@ final class _CompactConfirmDialogState extends State<_CompactConfirmDialog> {
       ),
     );
   }
-}
-
-/// Compact human-readable token formatter (`840`, `14.2k`, `200k`, `1.2M`).
-String formatCompactTokens(int count) {
-  if (count >= 1000000) {
-    final m = count / 1000000;
-    return '${m.toStringAsFixed(count % 1000000 == 0 ? 0 : 1)}M';
-  }
-  if (count >= 1000) {
-    final k = count / 1000;
-    return '${k.toStringAsFixed(count >= 100000 || count % 1000 == 0 ? 0 : 1)}k';
-  }
-  return '$count';
 }
 
 /// Relative timestamp formatter for quota snapshot freshness.
@@ -1341,22 +1331,6 @@ final class _AutoCompactionSettingsSectionState
       ),
     );
   }
-}
-
-/// Accessible aerospace semantic colors for last-turn token makeup categories
-/// across both Dark ("Deep Field") and Light ("Flight Manual") themes.
-abstract final class TokenMakeupColors {
-  static Color input(bool isDark) =>
-      isDark ? const Color(0xFF3B82F6) : const Color(0xFF2563EB);
-
-  static Color cached(bool isDark) =>
-      isDark ? const Color(0xFF06B6D4) : const Color(0xFF0891B2);
-
-  static Color thought(bool isDark) =>
-      isDark ? const Color(0xFFA855F7) : const Color(0xFF7C3AED);
-
-  static Color output(bool isDark) =>
-      isDark ? const Color(0xFF22C55E) : const Color(0xFF16A34A);
 }
 
 final class _TokenMakeupSegment {

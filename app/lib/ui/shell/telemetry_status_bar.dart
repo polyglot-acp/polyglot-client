@@ -7,7 +7,7 @@ import '../design/aerospace_icons.dart';
 import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
-import '../features/transcript/turn_stats_footer.dart';
+import '../design/telemetry_format.dart';
 import '../features/usage/usage_widgets.dart';
 
 /// Extensible slot position inside [TelemetryStatusBar] (KDE Panel model, ADR 0009).
