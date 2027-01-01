@@ -3,17 +3,30 @@ import 'dart:io';
 import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
+import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/l10n/l10n.dart';
+import 'package:polyglot/services/acpd_engine_bridge.dart';
+import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/desktop_knowledge_distillation_adapter.dart';
+import 'package:polyglot/services/local_api_service.dart';
+import 'package:polyglot/services/workspace_service.dart';
+import 'package:polyglot/session/agent_state_event.dart';
+import 'package:polyglot/session/hooks/recent_session_digest_hook.dart';
 import 'package:polyglot/session/hub_catalog_mapper.dart';
 import 'package:polyglot/session/hub_session_mapper.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/remote_catalog_state.dart';
+import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/session/turn_graph_layout.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/subagents/subagents_tab.dart';
 import 'package:polyglot_core/polyglot_core.dart' as hub;
+
+import 'helpers/test_fakes.dart';
 
 void main() {
   group('Subagent Hub v1 mapping & mainline isolation', () {
@@ -463,5 +476,258 @@ void main() {
       expect(find.text('Read architecture.md'), findsOneWidget);
       expect(find.text('Auditing diff findings'), findsNothing);
     });
+
+    testWidgets(
+      'auto-hydrates older persisted subagent entries when cold-restored tail window omits them',
+      (WidgetTester tester) async {
+        final db = PolyglotDatabase.inMemory();
+        addTearDown(db.close);
+        final t0 = DateTime.utc(2027, 1, 1, 1, 0, 0);
+
+        final entries = <TranscriptEntry>[
+          UserPromptEntry(id: 'u-old', timestamp: t0, text: 'Initial prompt'),
+          ToolCallEntry(
+            id: 'sub-old-tool',
+            timestamp: t0.add(const Duration(seconds: 1)),
+            toolCallId: 'sub-early:call_1',
+            title: 'Inspect early audit artifact',
+            status: ToolCallStatus.completed,
+            subagentId: 'sub-early',
+          ),
+        ];
+        // Push more than `defaultLocalTailPageLimit` (80) later mainline entries
+        // so tail-only cold hydration excludes `sub-old-tool`.
+        for (var i = 0; i < SessionController.defaultLocalTailPageLimit + 5; i++) {
+          entries.add(
+            AssistantMessageEntry(
+              id: 'm-$i',
+              timestamp: t0.add(Duration(seconds: 2 + i)),
+              text: 'Mainline update $i',
+              isStreaming: false,
+            ),
+          );
+        }
+
+        final persisted = SessionSnapshot(
+          id: 'sess-cold-sub',
+          agentProfileId: 'agy',
+          workspacePath: '/workspace',
+          entries: entries,
+          subagents: const <SubagentRecord>[
+            SubagentRecord(
+              id: 'sub-early',
+              title: 'Early Auditor',
+              status: SubagentStatus.completed,
+              entryCount: 1,
+            ),
+          ],
+          updatedAt: t0.add(const Duration(minutes: 5)),
+        );
+        db.saveSession(persisted);
+
+        final manager = SessionManager(
+          processRunner: const NoopProcessRunner(),
+          eventBus: AgentStateEventBus(),
+          database: db,
+        );
+        addTearDown(manager.dispose);
+        manager.restoreFromDatabase(lazyLoadEntries: true);
+        manager.selectSession('sess-cold-sub');
+        final controller = manager.sessionById('sess-cold-sub')!;
+        expect(controller.state.hasMoreBefore, isTrue);
+        expect(
+          controller.state.entriesForSubagent('sub-early'),
+          isEmpty,
+          reason:
+              'tail-only load should initially exclude the early subagent tool',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('en'),
+            home: Scaffold(
+              body: ListenableBuilder(
+                listenable: controller,
+                builder: (context, _) => SizedBox(
+                  width: 420,
+                  height: 600,
+                  child: SubagentsTab(
+                    session: controller,
+                    subagents: controller.state.subagents,
+                    entries: controller.state.entries,
+                    workspacePath: controller.state.workspacePath,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(controller.state.hasMoreBefore, isFalse);
+        expect(find.text('Inspect early audit artifact'), findsOneWidget);
+      },
+    );
+  });
+
+  group('Adjacent mainline read-path isolation', () {
+    test(
+      'readSession(mainline), searchSessions(mainline), distillation excerpt, and recent digest exclude subagent entries',
+      () async {
+        final tempRoot = await Directory.systemTemp.createTemp(
+          'polyglot_subagent_isolation_',
+        );
+        addTearDown(() async {
+          if (tempRoot.existsSync()) {
+            await tempRoot.delete(recursive: true);
+          }
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tempRoot.path, 'settings.json')),
+        );
+        await settingsService.load();
+        final workspaceService = WorkspaceService(
+          settingsService: settingsService,
+        );
+        final db = PolyglotDatabase.inMemory();
+        addTearDown(db.close);
+        final agentRegistry = AgentRegistry(
+          processRunner: const NoopProcessRunner(),
+          settingsService: settingsService,
+          database: db,
+        );
+        final eventBus = AgentStateEventBus();
+        late SessionManager sessionManager;
+        final apiService = PolyglotLocalApiService(
+          workspaceService: workspaceService,
+          settingsService: settingsService,
+          agentRegistry: agentRegistry,
+          getSessionManager: () => sessionManager,
+          appVersionOverride: '1.0.0-test',
+        );
+        sessionManager = SessionManager(
+          processRunner: const NoopProcessRunner(),
+          eventBus: eventBus,
+          database: db,
+          agentRegistry: agentRegistry,
+        );
+        addTearDown(() async {
+          sessionManager.dispose();
+        });
+
+        final now = DateTime.utc(2027, 1, 1, 3, 0, 0);
+        final snapshot = SessionSnapshot(
+          id: 'sess-mainline-guard',
+          title: 'Mainline Guard Session',
+          agentProfileId: 'agy',
+          workspacePath: '/workspace/demo-app',
+          entries: <TranscriptEntry>[
+            UserPromptEntry(id: 'u1', timestamp: now, text: 'Audit PLG-23'),
+            AssistantMessageEntry(
+              id: 'm1',
+              timestamp: now.add(const Duration(seconds: 1)),
+              text: 'Parent mainline summary token_main_42',
+              isStreaming: false,
+            ),
+            ToolCallEntry(
+              id: 'sub-tc-1',
+              timestamp: now.add(const Duration(seconds: 2)),
+              toolCallId: 'sub-1:call_1',
+              title: 'Subagent hidden tool token_sub_tool_99',
+              status: ToolCallStatus.completed,
+              subagentId: 'sub-1',
+            ),
+            AssistantMessageEntry(
+              id: 'sub-msg-1',
+              timestamp: now.add(const Duration(seconds: 3)),
+              text: 'Subagent internal draft token_sub_msg_88',
+              isStreaming: false,
+              subagentId: 'sub-1',
+            ),
+          ],
+          subagents: const <SubagentRecord>[
+            SubagentRecord(
+              id: 'sub-1',
+              title: 'PLG-23 Auditor',
+              status: SubagentStatus.completed,
+              entryCount: 2,
+            ),
+          ],
+          updatedAt: now.add(const Duration(seconds: 4)),
+        );
+        db.saveSession(snapshot);
+        sessionManager.restoreFromDatabase();
+        sessionManager.selectSession('sess-mainline-guard');
+
+        // 1. `polyglot_read_session(scope: 'mainline')` excludes subagent entries.
+        final readRes = await apiService.readSession(
+          sessionId: 'sess-mainline-guard',
+          scope: 'mainline',
+        );
+        expect(readRes.statusCode, HttpStatus.ok);
+        final readEntries = (readRes.body['entries'] as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(
+          readEntries.map((e) => e['id']).toList(),
+          <String>['u1', 'm1'],
+        );
+
+        // 2. `SessionManager.searchSessions(scope: 'mainline')` excludes subagent text.
+        expect(
+          sessionManager.searchSessions(
+            'token_sub_msg_88',
+            scope: 'mainline',
+          ),
+          isEmpty,
+        );
+        expect(
+          sessionManager.searchSessions(
+            'token_main_42',
+            scope: 'mainline',
+          ),
+          hasLength(1),
+        );
+
+        // 3. `DesktopKnowledgeDistillationAdapter.loadBoundedTranscriptExcerpt` excludes subagent text.
+        final fakeBridge = AcpdEngineBridge.custom(
+          events: const Stream<Map<String, Object?>>.empty(),
+          sendEnvelope: (_) => true,
+        );
+        addTearDown(fakeBridge.dispose);
+        final distillationAdapter = DesktopKnowledgeDistillationAdapter(
+          acpdEngineBridge: fakeBridge,
+          getSessionManager: () => sessionManager,
+          database: db,
+          agentRegistry: agentRegistry,
+          scratchWorkspacePath: p.join(tempRoot.path, 'scratch_workspace'),
+        );
+        final excerpt = await distillationAdapter.loadBoundedTranscriptExcerpt(
+          'sess-mainline-guard',
+          maxChars: 4000,
+        );
+        expect(excerpt, contains('token_main_42'));
+        expect(excerpt, isNot(contains('token_sub_msg_88')));
+
+        // 4. `RecentSessionDigestHookPlugin.loadRecentSessionsFromDatabase` ignores subagent reply.
+        final digests =
+            RecentSessionDigestHookPlugin.loadRecentSessionsFromDatabase(
+          db,
+          excludeSessionId: 'other-session',
+          workspacePath: '/workspace/demo-app',
+        );
+        expect(digests, hasLength(1));
+        expect(digests.single.lastAssistantSnippet, contains('token_main_42'));
+        expect(
+          digests.single.lastAssistantSnippet,
+          isNot(contains('token_sub_msg_88')),
+        );
+      },
+    );
   });
 }

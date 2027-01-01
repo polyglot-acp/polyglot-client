@@ -297,7 +297,11 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     String resolvedAnchor;
     if (anchorEntryId != null && anchorEntryId.trim().isNotEmpty) {
       final exists = nextEntries.any(
-        (e) => e.id == anchorEntryId && e.branchId == null && !e.detached,
+        (e) =>
+            e.id == anchorEntryId &&
+            e.branchId == null &&
+            e.subagentId == null &&
+            !e.detached,
       );
       if (!exists) {
         throw StateError(
@@ -447,7 +451,11 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     // Local / offline fallback:
     final state = _host.state;
     final anchorExists = state.entries.any(
-      (e) => e.id == anchorEntryId && e.branchId == null && !e.detached,
+      (e) =>
+          e.id == anchorEntryId &&
+          e.branchId == null &&
+          e.subagentId == null &&
+          !e.detached,
     );
     if (!anchorExists) {
       throw StateError('Anchor entry "$anchorEntryId" not found on mainline.');

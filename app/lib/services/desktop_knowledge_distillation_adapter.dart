@@ -138,7 +138,11 @@ final class DesktopKnowledgeDistillationAdapter
             case 'entry_append':
             case 'entry_update':
               final entry = _asStringMap(op['entry']);
-              if (entry == null || entry['branchId'] != null) break;
+              if (entry == null ||
+                  entry['branchId'] != null ||
+                  entry['subagentId'] != null) {
+                break;
+              }
               final entryTurnMeta = _asStringMap(entry['turnMeta']);
               if (entryTurnMeta?['hostTurnId'] != expectedHostTurnId) break;
               sawOurHostTurn = true;
@@ -534,7 +538,9 @@ final class DesktopKnowledgeDistillationAdapter
 
     final lines = <String>[];
     for (final entry in entries) {
-      if (entry.detached || entry.branchId != null) continue;
+      if (entry.detached || entry.branchId != null || entry.subagentId != null) {
+        continue;
+      }
       if (entry is UserPromptEntry) {
         final text = entry.text.trim();
         if (text.isNotEmpty) lines.add('[User]: $text');
@@ -610,7 +616,8 @@ final class DesktopKnowledgeDistillationAdapter
               final entry = _asStringMap(op['entry']);
               if (entry != null &&
                   entry['type'] == 'assistant_message' &&
-                  entry['branchId'] == null) {
+                  entry['branchId'] == null &&
+                  entry['subagentId'] == null) {
                 final entryId =
                     (op['entryId'] as String?) ?? (entry['id'] as String?) ?? '';
                 if (entryId.isNotEmpty) {
@@ -779,7 +786,10 @@ final class DesktopKnowledgeDistillationAdapter
     final entries = _readTailEntriesColdSafe(sessionId, controller);
     for (var i = entries.length - 1; i >= 0; i--) {
       final entry = entries[i];
-      if (!entry.detached && entry.branchId == null && entry.id.isNotEmpty) {
+      if (!entry.detached &&
+          entry.branchId == null &&
+          entry.subagentId == null &&
+          entry.id.isNotEmpty) {
         return entry.id;
       }
     }

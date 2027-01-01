@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +13,7 @@ import '../transcript/markdown_view.dart';
 import '../transcript/thought_row.dart';
 import '../transcript/tool_call_row.dart';
 import '../transcript/widgets/remote_catalog_detail_widgets.dart';
+import '../transcript/widgets/transcript_history_pagination_pill.dart';
 
 /// Restrained read-only Subagents inspector hosted inside the right
 /// `ContextPanel` (`PLG-26` Plan B PoC; unified Desktop UI overhaul tracked in
@@ -50,30 +52,71 @@ final class SubagentsTab extends StatefulWidget {
 final class _SubagentsTabState extends State<SubagentsTab> {
   String? _selectedId;
   final Set<String> _expandedEntryIds = <String>{};
+  final Set<String> _hydratedAttemptKeys = <String>{};
+  bool _hydrateFrameScheduled = false;
 
   @override
   void initState() {
     super.initState();
     _selectedId = widget.focusedSubagentId ?? _pickDefaultId(widget.subagents);
+    _maybeHydrateMissingSubagentEntries();
   }
 
   @override
   void didUpdateWidget(covariant SubagentsTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.session != widget.session && oldWidget.session != null) {
-      collapseAllRemoteExpandedEntries(oldWidget.session!, _expandedEntryIds);
+    if (oldWidget.session != widget.session) {
+      if (oldWidget.session != null) {
+        collapseAllRemoteExpandedEntries(oldWidget.session!, _expandedEntryIds);
+      }
       _expandedEntryIds.clear();
+      _hydratedAttemptKeys.clear();
     }
     if (widget.focusedSubagentId != null &&
         widget.focusedSubagentId != oldWidget.focusedSubagentId &&
         widget.subagents.any((s) => s.id == widget.focusedSubagentId)) {
       _selectedId = widget.focusedSubagentId;
+      _maybeHydrateMissingSubagentEntries();
       return;
     }
     if (_selectedId == null ||
         !widget.subagents.any((s) => s.id == _selectedId)) {
       _selectedId = _pickDefaultId(widget.subagents);
     }
+    _maybeHydrateMissingSubagentEntries();
+  }
+
+  void _maybeHydrateMissingSubagentEntries() {
+    final session = widget.session;
+    if (session == null || widget.subagents.isEmpty || _hydrateFrameScheduled) {
+      return;
+    }
+    final st = session.state;
+    if (!st.hasMoreBefore || st.loadingMoreBefore) return;
+    final selected = widget.subagents.firstWhere(
+      (s) => s.id == _selectedId,
+      orElse: () => widget.subagents.last,
+    );
+    if (selected.entryCount <= 0) return;
+    final loadedCount = widget.entries
+        .where((e) => !e.detached && e.subagentId == selected.id)
+        .length;
+    if (loadedCount >= selected.entryCount) return;
+    final attemptKey = '${st.id}:${selected.id}';
+    if (_hydratedAttemptKeys.contains(attemptKey)) return;
+    _hydrateFrameScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _hydrateFrameScheduled = false;
+      if (!mounted || widget.session != session) return;
+      final current = session.state;
+      if (!current.hasMoreBefore || current.loadingMoreBefore) return;
+      if (!_hydratedAttemptKeys.add(attemptKey)) return;
+      if (session.isRemoteMirror) {
+        unawaited(session.loadOlderEntries());
+      } else {
+        session.ensureAllEntriesLoaded();
+      }
+    });
   }
 
   @override
@@ -179,8 +222,10 @@ final class _SubagentsTabState extends State<SubagentsTab> {
                       colors,
                       widget.subagents[i].status,
                     ),
-                    onTap: () =>
-                        setState(() => _selectedId = widget.subagents[i].id),
+                    onTap: () {
+                      setState(() => _selectedId = widget.subagents[i].id);
+                      _maybeHydrateMissingSubagentEntries();
+                    },
                   ),
                 ],
               ],
@@ -259,17 +304,43 @@ final class _SubagentsTabState extends State<SubagentsTab> {
             ],
           ),
         ),
+        // Remote-mirror older history affordance when earlier subagent entries
+        // live more than one page back.
+        if (widget.session != null &&
+            widget.session!.isRemoteMirror &&
+            selectedEntries.length < selected.entryCount &&
+            (widget.session!.state.hasMoreBefore ||
+                widget.session!.state.loadingMoreBefore ||
+                widget.session!.state.loadMoreError != null))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Center(
+              child: TranscriptHistoryPaginationPill(
+                state: widget.session!.state,
+                onLoadOlder: () => unawaited(widget.session!.loadOlderEntries()),
+              ),
+            ),
+          ),
         // Filtered subagent transcript stream.
         Expanded(
           child: selectedEntries.isEmpty
               ? Center(
-                  child: Text(
-                    _statusLabel(l10n, selected.status),
-                    style: PolyglotTypography.mono(
-                      colors.textMuted,
-                      size: 11,
-                    ),
-                  ),
+                  child: (widget.session?.state.loadingMoreBefore ?? false)
+                      ? SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: colors.textMuted,
+                          ),
+                        )
+                      : Text(
+                          _statusLabel(l10n, selected.status),
+                          style: PolyglotTypography.mono(
+                            colors.textMuted,
+                            size: 11,
+                          ),
+                        ),
                 )
               : ListView.separated(
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 18),

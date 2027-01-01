@@ -158,14 +158,18 @@ final class SessionMainlineResetHelper {
 
     final state = _host.state;
     final anchorIdx = state.entries.indexWhere(
-      (e) => e.id == anchorEntryId && e.branchId == null && !e.detached,
+      (e) =>
+          e.id == anchorEntryId &&
+          e.branchId == null &&
+          e.subagentId == null &&
+          !e.detached,
     );
     if (anchorIdx < 0) return null;
 
     if (includeAnchor) {
       final hasPriorMainline = state.entries
           .take(anchorIdx)
-          .any((e) => e.branchId == null && !e.detached);
+          .any((e) => e.branchId == null && e.subagentId == null && !e.detached);
       if (!hasPriorMainline) {
         throw StateError(
           'cannot_reset_first_turn: cannot reset the first mainline turn inclusively.',

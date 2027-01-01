@@ -513,7 +513,8 @@ final class SessionManager extends ChangeNotifier
       }
       for (final entry in st.entries) {
         if (entry.detached) continue;
-        if (normalizedScope == 'mainline' && entry.branchId != null) {
+        if (normalizedScope == 'mainline' &&
+            (entry.branchId != null || entry.subagentId != null)) {
           continue;
         }
         if (normalizedScope == 'branch') {
