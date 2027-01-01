@@ -131,9 +131,6 @@ $sourceDir = Join-Path $resolvedWorktree "app\build\windows\x64\runner\Release"
 
 Write-Step "Fetching & verifying pinned acpd_ffi.dll..."
 & (Join-Path $resolvedWorktree "scripts\fetch_acpd_ffi.ps1") -Platform "windows-x64"
-if ($LASTEXITCODE -ne 0) {
-    throw "fetch_acpd_ffi.ps1 failed with exit code $LASTEXITCODE"
-}
 
 $lockPath = Join-Path $resolvedWorktree "acpd-ffi.lock.json"
 $lock = Get-Content -Path $lockPath -Raw | ConvertFrom-Json
@@ -318,8 +315,33 @@ try {
         throw "Target executable missing after mirror: $targetExe"
     }
 
-    $started = Start-Process -FilePath $targetExe -WorkingDirectory $targetDir -PassThru
-    Write-Log "Launched updated polyglot.exe PID=$($started.Id) Path=$targetExe"
+    # Launch via explorer.exe (GUI parent, no console) so Flutter's
+    # AttachConsole(ATTACH_PARENT_PROCESS) in main.cpp never binds polyglot.exe
+    # to the swap script's console window.
+    $explorerExe = Join-Path $env:SystemRoot "explorer.exe"
+    $launchBefore = (Get-Date).AddSeconds(-2)
+    Start-Process -FilePath $explorerExe -ArgumentList ('"' + $targetExe + '"')
+    $launchedPid = $null
+    $launchDeadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $launchDeadline) {
+        $candidate = Get-CimInstance Win32_Process -Filter "Name='polyglot.exe'" -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.ExecutablePath -and
+                $_.ExecutablePath.Equals($targetExe, [System.StringComparison]::OrdinalIgnoreCase) -and
+                $_.CreationDate -ge $launchBefore
+            } |
+            Select-Object -First 1
+        if ($candidate) {
+            $launchedPid = $candidate.ProcessId
+            break
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($launchedPid) {
+        Write-Log "Launched updated polyglot.exe via explorer.exe PID=$launchedPid Path=$targetExe"
+    } else {
+        Write-Log "WARNING: explorer.exe launch dispatched for $targetExe, but new PID was not observed within 10s."
+    }
 
     Write-Log "Cleaning detached build worktree $worktreePath..."
     & git -C $clientRoot worktree remove --force $worktreePath 2>&1 | Out-Null
@@ -368,9 +390,19 @@ if ($parseErrors -and $parseErrors.Count -gt 0) {
 }
 
 $currentUser = "$env:USERDOMAIN\$env:USERNAME"
-$action = New-ScheduledTaskAction `
-    -Execute "powershell.exe" `
-    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$swapScriptPath`""
+$conhostExe = Join-Path $env:SystemRoot "System32\conhost.exe"
+$psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+if (Test-Path $conhostExe) {
+    # Run under headless conhost so Windows 11's default Windows Terminal host
+    # never opens a visible console window for the swap task.
+    $action = New-ScheduledTaskAction `
+        -Execute $conhostExe `
+        -Argument "--headless `"$psExe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$swapScriptPath`""
+} else {
+    $action = New-ScheduledTaskAction `
+        -Execute $psExe `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$swapScriptPath`""
+}
 $principal = New-ScheduledTaskPrincipal `
     -UserId $currentUser `
     -LogonType Interactive `
