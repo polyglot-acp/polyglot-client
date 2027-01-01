@@ -140,6 +140,9 @@ jobs:
         with:
           channel: stable
           cache: true
+          # Skip pub cache on Windows (NTFS tar restore ~38s is slower than direct install);
+          # keep Linux pub cache (~3s) and keep Flutter SDK cache on all OSes.
+          pub-cache: ${{ matrix.os != 'windows-latest' }}
       - name: Cache pinned acpd-ffi binary
         uses: actions/cache@v4
         with:
@@ -192,7 +195,9 @@ jobs:
           flutter analyze --fatal-infos
           flutter test
       - run: flutter pub get
-      - run: flutter analyze --fatal-infos
+      - name: Analyze app (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: flutter analyze --fatal-infos
       - name: Test (only if tests exist)
         run: if [ -d test ]; then flutter test; else echo "No tests (see ADR 0004)"; fi
       - name: Checkout polyglot_guard tooling
@@ -234,6 +239,9 @@ jobs:
         with:
           channel: stable
           cache: true
+          # Skip pub cache on Windows (NTFS tar restore ~38s is slower than direct install);
+          # keep Flutter SDK, acpd-ffi, native hooks, and CEF 149 caches intact.
+          pub-cache: false
       - name: Cache pinned acpd-ffi binary
         uses: actions/cache@v4
         with:
