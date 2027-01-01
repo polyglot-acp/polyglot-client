@@ -1047,7 +1047,7 @@ final class PolyglotMcpRouter {
       anchorEntryId: _optionalString(args, 'anchorEntryId'),
       autoLand: _optionalBool(args, 'autoLand'),
       returnPolicy: _optionalString(args, 'returnPolicy'),
-      fanoutDepth: _optionalInt(args, 'fanoutDepth') ?? 0,
+      fanoutDepth: context.isBranchScoped ? 1 : 0,
       waitForCompletion: args['waitForCompletion'] == true,
       timeoutSec: _optionalInt(args, 'timeoutSec'),
     );

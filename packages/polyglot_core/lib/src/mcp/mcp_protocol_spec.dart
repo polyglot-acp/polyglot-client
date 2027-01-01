@@ -335,8 +335,12 @@ final class PolyglotMcpProtocolSpec {
 
     final fallback = _defaultInstance;
     final serverName = _nonEmptyString(json['serverName']) ?? fallback.serverName;
+    final rawPlanServer = json['planServer'];
+    final planServer = rawPlanServer is Map<Object?, Object?>
+        ? _deepCopyJsonMap(rawPlanServer)
+        : null;
     final planServerName =
-        _nonEmptyString(json['planServerName']) ?? fallback.planServerName;
+        _nonEmptyString(planServer?['serverName']) ?? fallback.planServerName;
     final defaultProtocolVersion =
         _nonEmptyString(json['defaultProtocolVersion']) ??
         fallback.defaultProtocolVersion;
@@ -344,6 +348,7 @@ final class PolyglotMcpProtocolSpec {
         _nonEmptyString(json['instructions']) ?? fallback.instructions;
     final planInstruction =
         _nonEmptyString(json['planProtocolInstruction']) ??
+        _nonEmptyString(planServer?['instructions']) ??
         fallback.planProtocolInstruction;
     final branchInstruction =
         _nonEmptyString(json['mainlineBranchSystemInstruction']) ??
@@ -377,10 +382,21 @@ final class PolyglotMcpProtocolSpec {
       }
     }
 
-    final rawPlanTool = json['planTool'];
-    final planTool = rawPlanTool is Map<Object?, Object?>
-        ? _deepCopyJsonMap(rawPlanTool)
-        : kPolyglotPlanToolDefinition;
+    Map<String, Object?>? parsedPlanTool;
+    final rawPlanTools = planServer?['tools'];
+    if (rawPlanTools is List<Object?>) {
+      final expectedPlanToolName =
+          _nonEmptyString(planServer?['toolName']) ?? kPolyglotPlanToolName;
+      for (final item in rawPlanTools) {
+        if (item is! Map<Object?, Object?>) continue;
+        final copy = _deepCopyJsonMap(item);
+        if (_nonEmptyString(copy['name']) == expectedPlanToolName) {
+          parsedPlanTool = copy;
+          break;
+        }
+      }
+    }
+    final planTool = parsedPlanTool ?? kPolyglotPlanToolDefinition;
 
     return PolyglotMcpProtocolSpec(
       serverName: serverName,
