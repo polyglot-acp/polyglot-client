@@ -2733,6 +2733,12 @@
   "relayUnpairButton": "Unpair",
   "relayShareNodeTitle": "Share this desktop as a Node",
   "relayShareNodeSubtitle": "Advertise local projects, sessions, and approvals to other paired devices on the Hub.",
+  "relayIrohRelayUrlTitle": "Direct P2P Relay (iroh, optional)",
+  "relayIrohRelayUrlSubtitle": "Self-hosted https:// iroh-relay URL for direct QUIC UDP hole-punching. Leave empty to disable.",
+  "relayIrohRelayUrlHint": "https://relay.example.com",
+  "relayIrohRelayUrlSaveButton": "Save",
+  "relayIrohRelayUrlSavedNotice": "Direct P2P iroh relay URL updated.",
+  "relayIrohRelayUrlInvalidError": "Enter an https:// URL with a valid host, or leave empty to disable.",
   "relayPairedAs": "Paired as {deviceName} ({deviceId})",
   "@relayPairedAs": {
     "placeholders": {

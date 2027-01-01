@@ -32,6 +32,10 @@ dependencies:
     path: ../packages/acp
   polyglot_core:
     path: ../packages/polyglot_core
+  polyglot_iroh_flutter:
+    path: ../packages/polyglot_iroh_flutter
+  polyglot_iroh_transport:
+    path: ../packages/polyglot_iroh_transport
   polyglot_ui_kit:
     path: ../packages/polyglot_ui_kit
   flutter:

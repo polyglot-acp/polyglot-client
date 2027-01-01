@@ -150,6 +150,7 @@ void main() {
           'wifi-home': <String>['192.0.2.10:9443'],
         },
         irohEndpointId: 'iroh-ep-a',
+        irohRelayUrl: 'https://relay.example.com/',
         revocationEpoch: 3,
         trustedAt: now,
       );
@@ -159,6 +160,14 @@ void main() {
       expect(cache.byPublicKey('pk-a-v1'), equals(rec1));
       expect(cache.isPublicKeyTrusted('pk-a-v1'), isTrue);
       expect(cache.revocationEpoch, equals(3));
+      expect(
+        rec1.toDirectHints().irohRelayUrl,
+        equals('https://relay.example.com/'),
+      );
+      expect(
+        PeerDirectHints.fromJson(rec1.toDirectHints().toJson()),
+        equals(rec1.toDirectHints()),
+      );
 
       // Rotate public key on same nodeId: old key must no longer be trusted.
       final rec1Rotated = rec1.copyWith(peerPublicKey: 'pk-a-v2', revocationEpoch: 4);

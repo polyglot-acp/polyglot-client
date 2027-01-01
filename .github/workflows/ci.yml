@@ -87,6 +87,7 @@ jobs:
                           f in shared_exact
                           or f.startswith("app/hook/")
                           or f.startswith("packages/acp/")
+                          or f.startswith("packages/polyglot_iroh_flutter/")
                           or f.startswith("app/windows/")
                           or f in win_exact
                       ):
@@ -195,6 +196,20 @@ jobs:
           flutter pub get
           flutter analyze --fatal-infos
           flutter test
+      - name: Analyze and test packages/polyglot_iroh_transport
+        if: steps.skip-gate.outputs.skip != 'true'
+        working-directory: packages/polyglot_iroh_transport
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
+          dart test
+      - name: Analyze and test packages/polyglot_iroh_flutter
+        if: steps.skip-gate.outputs.skip != 'true'
+        working-directory: packages/polyglot_iroh_flutter
+        run: |
+          flutter pub get
+          flutter analyze --fatal-infos
+          flutter test
       - name: Resolve app dependencies
         if: steps.skip-gate.outputs.skip != 'true'
         run: flutter pub get
@@ -279,6 +294,20 @@ jobs:
       - name: Analyze and test packages/polyglot_ui_kit
         if: steps.skip-gate.outputs.skip != 'true'
         working-directory: packages/polyglot_ui_kit
+        run: |
+          flutter pub get
+          flutter analyze --fatal-infos
+          flutter test
+      - name: Analyze and test packages/polyglot_iroh_transport
+        if: steps.skip-gate.outputs.skip != 'true'
+        working-directory: packages/polyglot_iroh_transport
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
+          dart test
+      - name: Analyze and test packages/polyglot_iroh_flutter
+        if: steps.skip-gate.outputs.skip != 'true'
+        working-directory: packages/polyglot_iroh_flutter
         run: |
           flutter pub get
           flutter analyze --fatal-infos
@@ -588,6 +617,15 @@ jobs:
           restore-keys: |
             native-hooks-${{ runner.os }}-windows-
             native-hooks-${{ runner.os }}-
+      - name: Cache Cargo registry and git dependencies (iroh_flutter cargokit)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - run: flutter pub get
       - name: Resolve webview_cef cache path
         id: cef-cache

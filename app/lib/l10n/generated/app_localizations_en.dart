@@ -4302,6 +4302,27 @@ class AppLocalizationsEn extends AppLocalizations {
       'Advertise local projects, sessions, and approvals to other paired devices on the Hub.';
 
   @override
+  String get relayIrohRelayUrlTitle => 'Direct P2P Relay (iroh, optional)';
+
+  @override
+  String get relayIrohRelayUrlSubtitle =>
+      'Self-hosted https:// iroh-relay URL for direct QUIC UDP hole-punching. Leave empty to disable.';
+
+  @override
+  String get relayIrohRelayUrlHint => 'https://relay.example.com';
+
+  @override
+  String get relayIrohRelayUrlSaveButton => 'Save';
+
+  @override
+  String get relayIrohRelayUrlSavedNotice =>
+      'Direct P2P iroh relay URL updated.';
+
+  @override
+  String get relayIrohRelayUrlInvalidError =>
+      'Enter an https:// URL with a valid host, or leave empty to disable.';
+
+  @override
   String relayPairedAs(String deviceName, String deviceId) {
     return 'Paired as $deviceName ($deviceId)';
   }

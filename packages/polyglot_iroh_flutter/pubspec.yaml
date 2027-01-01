@@ -1,0 +1,23 @@
+name: polyglot_iroh_flutter
+description: Shared Flutter adapter bridging polyglot_iroh_transport to iroh_flutter 1.7 native QUIC P2P endpoints for Desktop and Mobile hosts (PLG-43).
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.14.2
+  flutter: ">=3.24.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  iroh_flutter: ^1.7.0
+  meta: ^1.16.0
+  polyglot_core:
+    path: ../polyglot_core
+  polyglot_iroh_transport:
+    path: ../polyglot_iroh_transport
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter

@@ -82,15 +82,18 @@ final class PeerDirectHints {
   PeerDirectHints({
     List<String> lanAddrs = const <String>[],
     String? irohEndpointId,
+    String? irohRelayUrl,
     String? certFingerprint,
   }) : lanAddrs = _dedupeTrimmedStrings(lanAddrs),
        irohEndpointId = _asNullableTrimmedString(irohEndpointId),
+       irohRelayUrl = _asNullableTrimmedString(irohRelayUrl),
        certFingerprint = _asNullableTrimmedString(certFingerprint);
 
   factory PeerDirectHints.fromJson(Map<String, Object?> json) =>
       PeerDirectHints(
         lanAddrs: _asTrimmedStringList(json['lanAddrs']),
         irohEndpointId: _asNullableTrimmedString(json['irohEndpointId']),
+        irohRelayUrl: _asNullableTrimmedString(json['irohRelayUrl']),
         certFingerprint: _asNullableTrimmedString(json['certFingerprint']),
       );
 
@@ -102,28 +105,38 @@ final class PeerDirectHints {
   /// hole-punching (`PLG-43`).
   final String? irohEndpointId;
 
+  /// Optional self-hosted `iroh-relay` HTTPS URL advertised by the peer for
+  /// NAT traversal signaling (`PLG-43`).
+  final String? irohRelayUrl;
+
   /// Optional SHA-256 leaf TLS certificate fingerprint pinned by direct LAN
   /// clients (`PLG-42`).
   final String? certFingerprint;
 
   bool get isEmpty =>
-      lanAddrs.isEmpty && irohEndpointId == null && certFingerprint == null;
+      lanAddrs.isEmpty &&
+      irohEndpointId == null &&
+      irohRelayUrl == null &&
+      certFingerprint == null;
 
   bool get isNotEmpty => !isEmpty;
 
   PeerDirectHints copyWith({
     List<String>? lanAddrs,
     String? irohEndpointId,
+    String? irohRelayUrl,
     String? certFingerprint,
   }) => PeerDirectHints(
     lanAddrs: lanAddrs ?? this.lanAddrs,
     irohEndpointId: irohEndpointId ?? this.irohEndpointId,
+    irohRelayUrl: irohRelayUrl ?? this.irohRelayUrl,
     certFingerprint: certFingerprint ?? this.certFingerprint,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
     if (lanAddrs.isNotEmpty) 'lanAddrs': lanAddrs,
     if (irohEndpointId != null) 'irohEndpointId': irohEndpointId,
+    if (irohRelayUrl != null) 'irohRelayUrl': irohRelayUrl,
     if (certFingerprint != null) 'certFingerprint': certFingerprint,
   };
 
@@ -133,11 +146,16 @@ final class PeerDirectHints {
       other is PeerDirectHints &&
           _listEquals(lanAddrs, other.lanAddrs) &&
           irohEndpointId == other.irohEndpointId &&
+          irohRelayUrl == other.irohRelayUrl &&
           certFingerprint == other.certFingerprint;
 
   @override
-  int get hashCode =>
-      Object.hash(Object.hashAll(lanAddrs), irohEndpointId, certFingerprint);
+  int get hashCode => Object.hash(
+    Object.hashAll(lanAddrs),
+    irohEndpointId,
+    irohRelayUrl,
+    certFingerprint,
+  );
 }
 
 /// Offline-verifiable peer identity and bounded direct-endpoint record stored
@@ -155,6 +173,7 @@ final class PeerTrustRecord {
     Map<String, List<String>> lanAddrsBySubnet =
         const <String, List<String>>{},
     String? irohEndpointId,
+    String? irohRelayUrl,
     this.revocationEpoch = 0,
     required DateTime trustedAt,
   }) : nodeId = nodeId.trim(),
@@ -163,6 +182,7 @@ final class PeerTrustRecord {
        certFingerprint = _asNullableTrimmedString(certFingerprint),
        lanAddrsBySubnet = _freezeSubnetMap(lanAddrsBySubnet),
        irohEndpointId = _asNullableTrimmedString(irohEndpointId),
+       irohRelayUrl = _asNullableTrimmedString(irohRelayUrl),
        trustedAt = trustedAt.toUtc();
 
   factory PeerTrustRecord.fromJson(Map<String, Object?> json) {
@@ -183,6 +203,7 @@ final class PeerTrustRecord {
       certFingerprint: _asNullableTrimmedString(json['certFingerprint']),
       lanAddrsBySubnet: subnets,
       irohEndpointId: _asNullableTrimmedString(json['irohEndpointId']),
+      irohRelayUrl: _asNullableTrimmedString(json['irohRelayUrl']),
       revocationEpoch: _asInt(json['revocationEpoch']),
       trustedAt:
           _parseUtcDateTime(json['trustedAt']) ??
@@ -225,6 +246,9 @@ final class PeerTrustRecord {
   /// Optional iroh P2P endpoint identifier for this peer.
   final String? irohEndpointId;
 
+  /// Optional self-hosted `iroh-relay` HTTPS URL advertised by this peer.
+  final String? irohRelayUrl;
+
   /// Monotonic server revocation epoch at which this trust entry was minted or
   /// refreshed.
   final int revocationEpoch;
@@ -256,6 +280,7 @@ final class PeerTrustRecord {
     return PeerDirectHints(
       lanAddrs: addrs,
       irohEndpointId: irohEndpointId,
+      irohRelayUrl: irohRelayUrl,
       certFingerprint: certFingerprint,
     );
   }
@@ -267,6 +292,7 @@ final class PeerTrustRecord {
     String? certFingerprint,
     Map<String, List<String>>? lanAddrsBySubnet,
     String? irohEndpointId,
+    String? irohRelayUrl,
     int? revocationEpoch,
     DateTime? trustedAt,
   }) => PeerTrustRecord(
@@ -276,6 +302,7 @@ final class PeerTrustRecord {
     certFingerprint: certFingerprint ?? this.certFingerprint,
     lanAddrsBySubnet: lanAddrsBySubnet ?? this.lanAddrsBySubnet,
     irohEndpointId: irohEndpointId ?? this.irohEndpointId,
+    irohRelayUrl: irohRelayUrl ?? this.irohRelayUrl,
     revocationEpoch: revocationEpoch ?? this.revocationEpoch,
     trustedAt: trustedAt ?? this.trustedAt,
   );
@@ -287,6 +314,7 @@ final class PeerTrustRecord {
     if (certFingerprint != null) 'certFingerprint': certFingerprint,
     if (lanAddrsBySubnet.isNotEmpty) 'lanAddrsBySubnet': lanAddrsBySubnet,
     if (irohEndpointId != null) 'irohEndpointId': irohEndpointId,
+    if (irohRelayUrl != null) 'irohRelayUrl': irohRelayUrl,
     'revocationEpoch': revocationEpoch,
     'trustedAt': trustedAt.toUtc().toIso8601String(),
   };
@@ -301,6 +329,7 @@ final class PeerTrustRecord {
           certFingerprint == other.certFingerprint &&
           _subnetMapEquals(lanAddrsBySubnet, other.lanAddrsBySubnet) &&
           irohEndpointId == other.irohEndpointId &&
+          irohRelayUrl == other.irohRelayUrl &&
           revocationEpoch == other.revocationEpoch &&
           trustedAt == other.trustedAt;
 
@@ -311,6 +340,7 @@ final class PeerTrustRecord {
     peerPublicKey,
     certFingerprint,
     irohEndpointId,
+    irohRelayUrl,
     revocationEpoch,
     trustedAt,
   );

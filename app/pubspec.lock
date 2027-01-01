@@ -32,6 +32,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.1.2"
+  build_cli_annotations:
+    dependency: transitive
+    description:
+      name: build_cli_annotations
+      sha256: e563c2e01de8974566a1998410d3f6f03521788160a02503b0b1f1a46c7b3d95
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.1.1"
   characters:
     dependency: transitive
     description:
@@ -96,6 +104,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "3.0.8"
+  cryptography:
+    dependency: transitive
+    description:
+      name: cryptography
+      sha256: "3eda3029d34ec9095a27a198ac9785630fe525c0eb6a49f3d575272f8e792ef0"
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.9.0"
   csslib:
     dependency: transitive
     description:
@@ -250,6 +266,14 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
+  flutter_rust_bridge:
+    dependency: transitive
+    description:
+      name: flutter_rust_bridge
+      sha256: ec69331e2335ab4d456c0a9fc700892c2c85b72b9c0cb39df3ecfe8833d5d5c8
+      url: "https://pub.dev"
+    source: hosted
+    version: "2.13.0"
   flutter_svg:
     dependency: "direct main"
     description:
@@ -332,6 +356,22 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.20.3"
+  iroh_flutter:
+    dependency: transitive
+    description:
+      name: iroh_flutter
+      sha256: "9ae8e3002b903d89a0eabd9bd0f39f00ae758d3b19827547d644469f5c597b3e"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.7.0"
+  iroh_quic:
+    dependency: transitive
+    description:
+      name: iroh_quic
+      sha256: "8f177b978578dc8f61b2815719a457678393a745d7d78034594ba9ca12627e4a"
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.7.0"
   isolate_contactor:
     dependency: transitive
     description:
@@ -536,6 +576,20 @@ packages:
     dependency: "direct main"
     description:
       path: "../packages/polyglot_core"
+      relative: true
+    source: path
+    version: "0.1.0"
+  polyglot_iroh_flutter:
+    dependency: "direct main"
+    description:
+      path: "../packages/polyglot_iroh_flutter"
+      relative: true
+    source: path
+    version: "0.1.0"
+  polyglot_iroh_transport:
+    dependency: "direct main"
+    description:
+      path: "../packages/polyglot_iroh_transport"
       relative: true
     source: path
     version: "0.1.0"

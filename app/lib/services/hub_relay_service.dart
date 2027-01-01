@@ -12,6 +12,9 @@ import 'package:polyglot_core/polyglot_core.dart'
         HubClientTransportRpc,
         KnowledgeMessageType;
 
+import 'package:polyglot_iroh_transport/polyglot_iroh_transport.dart'
+    show IrohTransportBackend;
+
 import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
 import '../infra/acpd_ffi_service.dart';
@@ -32,6 +35,7 @@ import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
 import 'local_api_service.dart';
 import 'relay/desktop_peer_trust_sync.dart';
+import 'relay/direct_iroh_host_coordinator.dart';
 import 'relay/direct_lan_cert_store.dart';
 import 'relay/direct_lan_server.dart';
 import 'relay/host_peer_router.dart';
@@ -78,6 +82,9 @@ final class HubRelayService extends ChangeNotifier
     bool enableDirectLanServer = true,
     int? directLanPreferredPort,
     InternetAddress? directLanBindAddress,
+    DirectIrohHostCoordinator? directIrohHost,
+    IrohTransportBackend? irohBackend,
+    bool enableDirectIrohHost = true,
     this._directHintsProvider,
     String? localEngineNodeId,
     String? appVersionOverride,
@@ -324,6 +331,46 @@ final class HubRelayService extends ChangeNotifier
       _directLanServer = null;
       _ownsDirectLanServer = false;
     }
+    if (directIrohHost != null) {
+      _directIrohHost = directIrohHost;
+      _ownsDirectIrohHost = false;
+    } else if (enableDirectIrohHost) {
+      _directIrohHost = DirectIrohHostCoordinator(
+        identityStore: _peerIdentityStore,
+        getTrustCache: () => _peerTrustSync.cache,
+        hostPeerRouter: _hostPeerRouter,
+        getLocalNodeId: () => localNodeId,
+        backend: irohBackend,
+        getAllowedFileRoots: _collectAllowedFileStreamRoots,
+        resolveEntryAsset: ({
+          required sessionId,
+          required entryId,
+          traceEntryId,
+        }) => _hostHandler.catalogBridge.resolveRawEntryForAsset(
+          sessionId: sessionId,
+          entryId: entryId,
+          traceEntryId: traceEntryId,
+        ),
+        onFileTransferChunk: _handleDirectLanFileTransferChunk,
+        onPeerAuthenticated: (linkId, _) {
+          _hostHandler.sendNodeInventory(
+            includeAgents: true,
+            targetLinkId: linkId,
+          );
+        },
+        onHintsChanged: () {
+          if (!_disposed && isConnected && isRegisteredAsNode) {
+            _hostHandler.sendNodeInventory();
+          }
+          _notifyIfAlive();
+        },
+        onLog: _log,
+      );
+      _ownsDirectIrohHost = true;
+    } else {
+      _directIrohHost = null;
+      _ownsDirectIrohHost = false;
+    }
   }
 
   static const int maxUploadFileBytes = HubClientTransport.maxUploadFileBytes;
@@ -366,6 +413,8 @@ final class HubRelayService extends ChangeNotifier
   late final bool _ownsRouteCoordinator;
   late final DirectLanServer? _directLanServer;
   late final bool _ownsDirectLanServer;
+  late final DirectIrohHostCoordinator? _directIrohHost;
+  late final bool _ownsDirectIrohHost;
   PeerDirectHints? Function()? _directHintsProvider;
   CallbackHubFrameChannel? _managedRelayChannel;
   HubBoundLink? _managedRelayFallbackLink;
@@ -435,6 +484,11 @@ final class HubRelayService extends ChangeNotifier
         current: _directLanServer.activeConnectionCount,
         maxAllowed: _directLanServer.maxConnections,
       ),
+    if (_directIrohHost != null)
+      HostMemoryBudget(
+        metric: 'directIrohActiveConnections',
+        current: _directIrohHost.activeConnectionCount,
+      ),
   ];
 
   /// Underlying host-free [HubClientTransport] for inspection or advanced use.
@@ -460,6 +514,9 @@ final class HubRelayService extends ChangeNotifier
 
   /// Optional standalone Desktop Direct LAN TLS 1.3 server (`PLG-42`).
   DirectLanServer? get directLanServer => _directLanServer;
+
+  /// Optional standalone Desktop Direct iroh QUIC P2P host coordinator (`PLG-43`).
+  DirectIrohHostCoordinator? get directIrohHost => _directIrohHost;
 
   /// Registers a pluggable outbound [HubTransportConnector] (`PLG-42` LAN
   /// Direct, `PLG-43` iroh P2P, or custom Relay connector) onto
@@ -573,6 +630,7 @@ final class HubRelayService extends ChangeNotifier
       _log('Failed to preload local peer Ed25519 identity: $err');
     }
     await _syncDirectLanServerLifecycle();
+    await _syncDirectIrohHostLifecycle();
     final s = settingsService.settings;
     if (s.hubRelayEnabled && s.hasHubRelayPairing) {
       await connect();
@@ -622,12 +680,15 @@ final class HubRelayService extends ChangeNotifier
   /// Opens the outbound authenticated WebSocket to the configured Relay Hub.
   Future<void> connect() async {
     await _syncDirectLanServerLifecycle();
+    await _syncDirectIrohHostLifecycle();
     await _transport.connect(preserveMirrors: false, isAutoReconnect: false);
   }
 
   /// Closes the WebSocket connection cleanly and detaches local streaming hooks.
-  Future<void> disconnect({bool clearError = false}) =>
-      _transport.disconnect(clearError: clearError);
+  Future<void> disconnect({bool clearError = false}) async {
+    await _transport.disconnect(clearError: clearError);
+    await _syncDirectIrohHostLifecycle();
+  }
 
   /// Disconnects, severs all attached direct peer links, clears coordinator
   /// routes, resets cached peer trust & revocation epoch, and wipes the
@@ -635,6 +696,7 @@ final class HubRelayService extends ChangeNotifier
   Future<void> unpair() async {
     await _transport.disconnect(clearError: true, clearConfig: true);
     await _directLanServer?.stop(reason: 'unpaired');
+    await _directIrohHost?.stop(reason: 'unpaired');
     _detachManagedRelayFallbackLink();
     await _hostPeerRouter.closeAllLinks(
       includeRelayHub: true,
@@ -660,9 +722,22 @@ final class HubRelayService extends ChangeNotifier
   Future<void> setShareLocalNode(bool share) async {
     await settingsService.setHubRelayConfig(shareLocalNode: share);
     await _syncDirectLanServerLifecycle();
+    await _syncDirectIrohHostLifecycle();
     if (isConnected) {
       await connect();
     }
+  }
+
+  /// Validates and persists the optional self-hosted `https://` `iroh-relay`
+  /// URL, reconciles [directIrohHost], and refreshes `node.inventory` so paired
+  /// mobile clients immediately receive updated `PeerDirectHints` (`PLG-43`).
+  Future<void> setIrohRelayUrl(String url) async {
+    await settingsService.setIrohRelayUrl(url);
+    await _syncDirectIrohHostLifecycle();
+    if (!_disposed && isConnected && isRegisteredAsNode) {
+      _hostHandler.sendNodeInventory();
+    }
+    _notifyIfAlive();
   }
 
   // ---------------------------------------------------------------------------
@@ -2061,7 +2136,9 @@ final class HubRelayService extends ChangeNotifier
     if (_disposed) return;
     if (summary.trustedPeersResult.status == TrustedPeersSyncStatus.synced) {
       unawaited(_directLanServer?.disconnectRevokedPeers());
+      unawaited(_directIrohHost?.disconnectRevokedPeers());
     }
+    await _syncDirectIrohHostLifecycle();
     if (!hadCachedPubKeyAtRegister &&
         summary.publishResult.publicKeyHex != null &&
         isConnected &&
@@ -2073,12 +2150,38 @@ final class HubRelayService extends ChangeNotifier
   PeerDirectHints? _resolveLocalDirectHints() {
     final custom = _directHintsProvider?.call();
     final lan = _directLanServer?.currentDirectHints;
-    if (custom == null) return lan;
-    if (lan == null) return custom;
-    return PeerDirectHints(
-      lanAddrs: custom.lanAddrs.isNotEmpty ? custom.lanAddrs : lan.lanAddrs,
-      irohEndpointId: custom.irohEndpointId ?? lan.irohEndpointId,
-      certFingerprint: custom.certFingerprint ?? lan.certFingerprint,
+    final iroh = _directIrohHost?.currentDirectHints;
+    if (custom == null && lan == null && iroh == null) return null;
+    final merged = PeerDirectHints(
+      lanAddrs: (custom != null && custom.lanAddrs.isNotEmpty)
+          ? custom.lanAddrs
+          : (lan?.lanAddrs ?? const <String>[]),
+      irohEndpointId:
+          custom?.irohEndpointId ?? iroh?.irohEndpointId ?? lan?.irohEndpointId,
+      irohRelayUrl:
+          custom?.irohRelayUrl ?? iroh?.irohRelayUrl ?? lan?.irohRelayUrl,
+      certFingerprint: custom?.certFingerprint ?? lan?.certFingerprint,
+    );
+    return merged.isNotEmpty ? merged : null;
+  }
+
+  Future<void> _syncDirectIrohHostLifecycle() async {
+    final irohHost = _directIrohHost;
+    if (_disposed || irohHost == null) return;
+    final s = settingsService.settings;
+    final shouldRun = s.hubRelayEnabled && s.hubRelayShareLocalNode;
+    if (shouldRun &&
+        s.hasValidIrohRelayUrl &&
+        _peerIdentityStore.cachedIdentity == null) {
+      try {
+        await _peerIdentityStore.loadOrCreate();
+      } catch (err) {
+        _log('Failed to load peer identity for Direct iroh host: $err');
+      }
+    }
+    await irohHost.syncLifecycle(
+      enabled: shouldRun,
+      irohRelayUrl: s.irohRelayUrl,
     );
   }
 
@@ -2421,6 +2524,14 @@ final class HubRelayService extends ChangeNotifier
         _ownsDirectLanServer
             ? lanServer.dispose()
             : lanServer.stop(reason: 'hub_relay_disposed'),
+      );
+    }
+    final irohHost = _directIrohHost;
+    if (irohHost != null) {
+      unawaited(
+        _ownsDirectIrohHost
+            ? irohHost.dispose()
+            : irohHost.stop(reason: 'hub_relay_disposed'),
       );
     }
     _detachManagedRelayFallbackLink();

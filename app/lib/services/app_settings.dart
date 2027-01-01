@@ -842,6 +842,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     this.hubRelayDeviceName = '',
     this.hubRelayNodeId = '',
     this.hubRelayShareLocalNode = true,
+    this.irohRelayUrl = '',
     this.hasCompletedFirstRun = false,
     this.preferredModelId,
     this.preferredThoughtLevel,
@@ -1025,6 +1026,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     final rawHubRelayDeviceName = json['hubRelayDeviceName'];
     final rawHubRelayNodeId = json['hubRelayNodeId'];
     final rawHubRelayShareLocalNode = json['hubRelayShareLocalNode'];
+    final rawIrohRelayUrl = json['irohRelayUrl'];
 
     final defaultWs = json['defaultWorkspace'];
     final accent = json['accentColorId'];
@@ -1154,6 +1156,9 @@ final class AppSettings implements AgentSettingsSnapshot {
       hubRelayShareLocalNode: rawHubRelayShareLocalNode is bool
           ? rawHubRelayShareLocalNode
           : true,
+      irohRelayUrl: rawIrohRelayUrl is String
+          ? (tryNormalizeIrohRelayUrl(rawIrohRelayUrl) ?? '')
+          : '',
       hasCompletedFirstRun: firstRun is bool ? firstRun : false,
       preferredModelId: prefModel is String && prefModel.trim().isNotEmpty
           ? prefModel.trim()
@@ -1593,9 +1598,59 @@ final class AppSettings implements AgentSettingsSnapshot {
   /// Whether this desktop registers as a shareable Node on the Relay Hub.
   final bool hubRelayShareLocalNode;
 
+  /// Optional self-hosted `iroh-relay` HTTPS URL enabling Direct P2P QUIC
+  /// traversal (`PLG-43`). Empty string disables the iroh listener (default).
+  final String irohRelayUrl;
+
   /// Whether a paired Relay Hub URL and device token are saved.
   bool get hasHubRelayPairing =>
       hubRelayUrl.trim().isNotEmpty && hubRelayToken.trim().isNotEmpty;
+
+  /// Whether a validated self-hosted `https://` iroh relay URL is configured.
+  bool get hasValidIrohRelayUrl =>
+      tryNormalizeIrohRelayUrl(irohRelayUrl)?.isNotEmpty == true;
+
+  /// Normalizes and validates an optional `iroh-relay` URL (`PLG-43`).
+  ///
+  /// Returns `''` when [raw] is empty/whitespace (disabled), the canonical
+  /// `https://` URL string when valid, or `null` if malformed, non-HTTPS,
+  /// missing a host, using port `0` / out-of-range port, containing query
+  /// parameters or fragments, or carrying credentials / `@` in the authority.
+  static String? tryNormalizeIrohRelayUrl(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return '';
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed == null) return null;
+    if (parsed.scheme.toLowerCase() != 'https') return null;
+    if (parsed.host.trim().isEmpty) return null;
+    if (parsed.userInfo.isNotEmpty) return null;
+    if (parsed.hasQuery || parsed.hasFragment) return null;
+    if (parsed.hasPort && (parsed.port <= 0 || parsed.port > 65535)) {
+      return null;
+    }
+    final schemeEnd = trimmed.indexOf('://');
+    if (schemeEnd < 0) return null;
+    final afterScheme = trimmed.substring(schemeEnd + 3);
+    final slashIdx = afterScheme.indexOf('/');
+    final authoritySegment =
+        slashIdx >= 0 ? afterScheme.substring(0, slashIdx) : afterScheme;
+    if (authoritySegment.contains('@')) return null;
+    return parsed.toString();
+  }
+
+  /// Validates [raw] via [tryNormalizeIrohRelayUrl], throwing [ArgumentError]
+  /// if non-empty and not a valid `https://` URL without credentials.
+  static String validateIrohRelayUrl(String raw) {
+    final normalized = tryNormalizeIrohRelayUrl(raw);
+    if (normalized == null) {
+      throw ArgumentError.value(
+        raw,
+        'irohRelayUrl',
+        'iroh relay URL must be empty or a valid https:// URL with a host.',
+      );
+    }
+    return normalized;
+  }
 
   /// Whether the first-run Agents card has been dismissed/completed.
   final bool hasCompletedFirstRun;
@@ -2098,6 +2153,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     String? hubRelayDeviceName,
     String? hubRelayNodeId,
     bool? hubRelayShareLocalNode,
+    String? irohRelayUrl,
     bool? hasCompletedFirstRun,
     String? preferredModelId,
     bool clearPreferredModelId = false,
@@ -2237,6 +2293,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     hubRelayNodeId: hubRelayNodeId ?? this.hubRelayNodeId,
     hubRelayShareLocalNode:
         hubRelayShareLocalNode ?? this.hubRelayShareLocalNode,
+    irohRelayUrl: irohRelayUrl ?? this.irohRelayUrl,
     hasCompletedFirstRun: hasCompletedFirstRun ?? this.hasCompletedFirstRun,
     preferredModelId: clearPreferredModelId
         ? null
@@ -2415,6 +2472,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     if (hubRelayDeviceName.isNotEmpty) 'hubRelayDeviceName': hubRelayDeviceName,
     if (hubRelayNodeId.isNotEmpty) 'hubRelayNodeId': hubRelayNodeId,
     'hubRelayShareLocalNode': hubRelayShareLocalNode,
+    if (irohRelayUrl.isNotEmpty) 'irohRelayUrl': irohRelayUrl,
     'hasCompletedFirstRun': hasCompletedFirstRun,
     'preferredModelId': ?preferredModelId,
     'preferredThoughtLevel': ?preferredThoughtLevel,
@@ -3267,17 +3325,29 @@ final class SettingsService extends ChangeNotifier
     String? deviceName,
     String? nodeId,
     bool? shareLocalNode,
-  }) => update(
-    (current) => current.copyWith(
-      hubRelayEnabled: enabled,
-      hubRelayUrl: url?.trim(),
-      hubRelayToken: token?.trim(),
-      hubRelayDeviceId: deviceId?.trim(),
-      hubRelayDeviceName: deviceName?.trim(),
-      hubRelayNodeId: nodeId?.trim(),
-      hubRelayShareLocalNode: shareLocalNode,
-    ),
-  );
+    String? irohRelayUrl,
+  }) {
+    final normalizedIrohRelayUrl = irohRelayUrl != null
+        ? AppSettings.validateIrohRelayUrl(irohRelayUrl)
+        : null;
+    return update(
+      (current) => current.copyWith(
+        hubRelayEnabled: enabled,
+        hubRelayUrl: url?.trim(),
+        hubRelayToken: token?.trim(),
+        hubRelayDeviceId: deviceId?.trim(),
+        hubRelayDeviceName: deviceName?.trim(),
+        hubRelayNodeId: nodeId?.trim(),
+        hubRelayShareLocalNode: shareLocalNode,
+        irohRelayUrl: normalizedIrohRelayUrl,
+      ),
+    );
+  }
+
+  /// Validates and persists the optional self-hosted `https://` iroh-relay URL
+  /// (`PLG-43`). Pass an empty string to disable the iroh P2P listener.
+  Future<void> setIrohRelayUrl(String url) =>
+      setHubRelayConfig(irohRelayUrl: url);
 
   Future<void> clearHubRelayPairing() => update(
     (current) => current.copyWith(

@@ -7338,6 +7338,42 @@ abstract class AppLocalizations {
   /// **'Advertise local projects, sessions, and approvals to other paired devices on the Hub.'**
   String get relayShareNodeSubtitle;
 
+  /// No description provided for @relayIrohRelayUrlTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct P2P Relay (iroh, optional)'**
+  String get relayIrohRelayUrlTitle;
+
+  /// No description provided for @relayIrohRelayUrlSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Self-hosted https:// iroh-relay URL for direct QUIC UDP hole-punching. Leave empty to disable.'**
+  String get relayIrohRelayUrlSubtitle;
+
+  /// No description provided for @relayIrohRelayUrlHint.
+  ///
+  /// In en, this message translates to:
+  /// **'https://relay.example.com'**
+  String get relayIrohRelayUrlHint;
+
+  /// No description provided for @relayIrohRelayUrlSaveButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get relayIrohRelayUrlSaveButton;
+
+  /// No description provided for @relayIrohRelayUrlSavedNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct P2P iroh relay URL updated.'**
+  String get relayIrohRelayUrlSavedNotice;
+
+  /// No description provided for @relayIrohRelayUrlInvalidError.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an https:// URL with a valid host, or leave empty to disable.'**
+  String get relayIrohRelayUrlInvalidError;
+
   /// No description provided for @relayPairedAs.
   ///
   /// In en, this message translates to:
