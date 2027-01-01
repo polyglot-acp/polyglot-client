@@ -30,6 +30,7 @@ final class RelayHostCatalogBridge {
     required this.getLocalIdentity,
     required this.serializeSessionHeader,
     required this.sendEnvelope,
+    this.sendRoutedEnvelope,
     this.getActiveApprovalPayloads,
     this.isConnected,
     HubWireSessionBridge? bridge,
@@ -49,6 +50,12 @@ final class RelayHostCatalogBridge {
   final Map<String, Object?> Function(SessionController controller)
   serializeSessionHeader;
   final void Function(HubEnvelope envelope) sendEnvelope;
+
+  /// Optional target-aware envelope sink used by [HostPeerRouter] so targeted
+  /// `fromSeq` delta replays and link-scoped snapshots never fan out to
+  /// unrelated peer links (`PLG-41`).
+  final void Function(HubEnvelope envelope, {String? targetLinkId})?
+  sendRoutedEnvelope;
   final List<Map<String, Object?>> Function()? getActiveApprovalPayloads;
   final bool Function()? isConnected;
 
@@ -62,6 +69,10 @@ final class RelayHostCatalogBridge {
   HubWireSessionBridge get wireBridge => _bridge;
   HubOutboundFrameScheduler get outboundScheduler => _scheduler;
 
+  /// Returns the current host process-level monotonic `wireSeq` for
+  /// [sessionId], or `null` if no baseline or delta has been emitted yet.
+  int? currentWireSeq(String sessionId) => _bridge.currentWireSeq(sessionId);
+
   String get _effectiveNodeId => getLocalIdentity().pairedDeviceId;
 
   bool get _canSend => !_disposed && (isConnected?.call() ?? true);
@@ -70,8 +81,9 @@ final class RelayHostCatalogBridge {
   ///
   /// Returns `true` when the request was fully satisfied (`up_to_date` or
   /// replayed wire deltas), or `false` when the caller must emit a fresh
-  /// baseline snapshot.
-  bool tryHandleSubscribeReplay(HubEnvelope env) {
+  /// baseline snapshot. When [targetLinkId] is supplied, replay deltas and
+  /// control acks are delivered exclusively to that requesting link.
+  bool tryHandleSubscribeReplay(HubEnvelope env, {String? targetLinkId}) {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final rawFromSeq = env.payload['fromSeq'];
     if (sessionId.isEmpty || rawFromSeq is! num) return false;
@@ -98,6 +110,7 @@ final class RelayHostCatalogBridge {
               ),
             ],
           ),
+          targetLinkId: targetLinkId,
         );
         return true;
       case HubWireReplayDeltas(:final deltas):
@@ -128,6 +141,7 @@ final class RelayHostCatalogBridge {
               ),
             ],
           ),
+          targetLinkId: targetLinkId,
         );
         return true;
       case HubWireReplayNeedSnapshot():
@@ -145,6 +159,7 @@ final class RelayHostCatalogBridge {
     String? correlationId,
     int windowBaseSeq = 0,
     int? totalEntryCountOverride,
+    String? targetLinkId,
   }) {
     if (!_canSend) return;
     final identity = getLocalIdentity();
@@ -159,7 +174,7 @@ final class RelayHostCatalogBridge {
       windowBaseSeq: windowBaseSeq,
       totalEntryCountOverride: totalEntryCountOverride,
     );
-    _enqueueAndFlush(routed);
+    _enqueueAndFlush(routed, targetLinkId: targetLinkId);
     _armThrottleTimerIfNeeded();
   }
 
@@ -170,6 +185,7 @@ final class RelayHostCatalogBridge {
     required SessionController controller,
     String? correlationId,
     int? maxEntries,
+    String? targetLinkId,
   }) {
     if (!_canSend) return;
     final st = controller.state;
@@ -247,18 +263,27 @@ final class RelayHostCatalogBridge {
       correlationId: correlationId,
       windowBaseSeq: windowBaseSeq,
       totalEntryCountOverride: totalEntryCount,
+      targetLinkId: targetLinkId,
     );
   }
 
   /// Projects and emits a raw `session.delta` from embedded `acpd-core`,
   /// preserving pre-projection O(1) running-entry throttling and strict wire
   /// sequence continuity.
+  ///
+  /// When [recordOnlyWhenDisconnected] is `true` and no link is currently open,
+  /// the delta is still projected into the host process-level `wireSeq` and
+  /// 256-frame `deltaRing` without transmitting frames, allowing a peer
+  /// reconnecting over another transport with `fromSeq` to receive lossless
+  /// incremental replay instead of a full snapshot (`PLG-41`).
   void emitDeltaFromRaw({
     required Map<String, Object?> rawDelta,
     String? envelopeId,
     String? timestamp,
+    bool recordOnlyWhenDisconnected = false,
   }) {
-    if (!_canSend) return;
+    if (_disposed) return;
+    if (!_canSend && !recordOnlyWhenDisconnected) return;
     final sessionId = (rawDelta['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
     final engineSeq = rawDelta['seq'] is num
@@ -290,8 +315,10 @@ final class RelayHostCatalogBridge {
       timestamp: timestamp,
       lookupEntry: (entryId) => _lookupRawEntryWithSeq(sessionId, entryId),
     );
-    _enqueueAndFlush(routed);
-    _armThrottleTimerIfNeeded();
+    if (_canSend) {
+      _enqueueAndFlush(routed);
+      _armThrottleTimerIfNeeded();
+    }
   }
 
   /// Projects and emits an `approval.requested` event in strict paginated wire
@@ -302,6 +329,7 @@ final class RelayHostCatalogBridge {
     String? envelopeId,
     String? timestamp,
     String? correlationId,
+    String? targetLinkId,
   }) {
     if (!_canSend) return;
     final routed = _bridge.translateApprovalRequested(
@@ -311,7 +339,7 @@ final class RelayHostCatalogBridge {
       timestamp: timestamp,
       correlationId: correlationId,
     );
-    _enqueueAndFlush(routed);
+    _enqueueAndFlush(routed, targetLinkId: targetLinkId);
   }
 
   /// Projects and emits a `session.branch.peek.result` strictly bounded to
@@ -694,16 +722,16 @@ final class RelayHostCatalogBridge {
     _armThrottleTimerIfNeeded();
   }
 
-  void resetConnection() {
+  void resetConnection({bool preserveSessionSeq = true}) {
     _throttleTimer?.cancel();
     _throttleTimer = null;
-    _bridge.resetConnection();
+    _bridge.resetConnection(preserveSessionSeq: preserveSessionSeq);
     _scheduler.clear();
   }
 
   void dispose() {
     _disposed = true;
-    resetConnection();
+    resetConnection(preserveSessionSeq: false);
   }
 
   // ---------------------------------------------------------------------------
@@ -746,12 +774,17 @@ final class RelayHostCatalogBridge {
     );
   }
 
-  void _enqueueAndFlush(HubRoutedFrames routed) {
+  void _enqueueAndFlush(HubRoutedFrames routed, {String? targetLinkId}) {
     if (routed.isEmpty || !_canSend) return;
     _scheduler.enqueueRouted(routed);
     for (final frame in _scheduler.drainAll()) {
       if (!_canSend) break;
-      sendEnvelope(frame);
+      final routedSink = sendRoutedEnvelope;
+      if (routedSink != null) {
+        routedSink(frame, targetLinkId: targetLinkId);
+      } else {
+        sendEnvelope(frame);
+      }
     }
   }
 
