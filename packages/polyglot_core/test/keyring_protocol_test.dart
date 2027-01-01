@@ -25,6 +25,10 @@ final class _FakeKeyringGateway implements KeyringGatewayClient {
         })
       >[];
   final List<String> issuedDigests = <String>[];
+  final Map<String, KeyringConnectorSummary> connectorsById =
+      <String, KeyringConnectorSummary>{};
+  final List<KeyringUpsertConnectorRequest> upsertCalls =
+      <KeyringUpsertConnectorRequest>[];
 
   KeyringSearchToolsResult nextSearchResult = KeyringSearchToolsResult(
     tools: <KeyringToolDescriptor>[
@@ -105,8 +109,8 @@ final class _FakeKeyringGateway implements KeyringGatewayClient {
       throw UnimplementedError();
 
   @override
-  Future<List<KeyringConnectorSummary>> listConnectors() =>
-      throw UnimplementedError();
+  Future<List<KeyringConnectorSummary>> listConnectors() async =>
+      connectorsById.values.toList(growable: false);
 
   @override
   Future<KeyringOAuthStatusResult> oauthStatus(String state) =>
@@ -139,7 +143,45 @@ final class _FakeKeyringGateway implements KeyringGatewayClient {
   @override
   Future<KeyringUpsertConnectorResult> upsertConnector(
     KeyringUpsertConnectorRequest request,
-  ) => throw UnimplementedError();
+  ) async {
+    upsertCalls.add(request);
+    final existing = connectorsById[request.id];
+    final now = DateTime.utc(2026, 2, 1);
+    final invalidated =
+        existing != null &&
+        (existing.config.endpointUrl != request.endpointUrl ||
+            existing.config.authMode != request.authMode);
+    final summary = KeyringConnectorSummary(
+      config: KeyringConnectorConfig(
+        id: request.id,
+        name: request.name,
+        endpointUrl: request.endpointUrl,
+        authMode: request.authMode,
+        policy: request.policy,
+        apiKeyHeaderName: request.apiKeyHeaderName,
+        apiKeyPrefix: request.apiKeyPrefix,
+        oauthScopes: request.oauthScopes,
+        staticClientId: request.staticClientId,
+        credentialEpoch: existing == null
+            ? 1
+            : (invalidated
+                  ? existing.config.credentialEpoch + 1
+                  : existing.config.credentialEpoch),
+        createdAt: existing?.config.createdAt ?? now,
+        updatedAt: now,
+      ),
+      authStatus: (existing == null || invalidated)
+          ? KeyringAuthStatus.unauthenticated
+          : existing.authStatus,
+      expiresAt: invalidated ? null : existing?.expiresAt,
+      cachedToolCount: invalidated ? 0 : (existing?.cachedToolCount ?? 0),
+    );
+    connectorsById[request.id] = summary;
+    return KeyringUpsertConnectorResult(
+      connector: summary,
+      credentialsInvalidated: invalidated,
+    );
+  }
 
   @override
   Future<KeyringVaultStatus> vaultStatus() => throw UnimplementedError();
@@ -610,5 +652,414 @@ void main() {
       expect(res.body['is_error'], isTrue);
       expect(res.body['structured_content'], equals({'field': 'title'}));
     });
+  });
+
+  group('ExternalMcpGatewayDispatcher configure tool (Scheme A)', () {
+    test(
+      'exposes strict schema omitting secrets and caller/privilege fields and rejects them',
+      () async {
+        final tools = buildExternalMcpToolDefinitions();
+        final configureTool = tools.firstWhere(
+          (t) => t['name'] == kToolExternalMcpConfigure,
+        );
+        final schema = configureTool['inputSchema']! as Map<String, Object?>;
+        final props = schema['properties']! as Map<String, Object?>;
+
+        expect(schema['additionalProperties'], isFalse);
+        expect(
+          schema['required'],
+          equals(<String>['id', 'name', 'endpointUrl', 'authMode']),
+        );
+        for (final forbidden in <String>[
+          'apiKey',
+          'bypassPermissions',
+          'approvalToken',
+          'nodeId',
+          'sessionId',
+          'plane',
+        ]) {
+          expect(props.containsKey(forbidden), isFalse);
+        }
+
+        final gw = _FakeKeyringGateway();
+        final dispatcher = ExternalMcpGatewayDispatcher(
+          dataClient: gw,
+          controlClient: gw,
+        );
+
+        for (final forbidden in <String>[
+          'apiKey',
+          'bypassPermissions',
+          'approvalToken',
+          'nodeId',
+          'sessionId',
+          'plane',
+        ]) {
+          final res = await dispatcher.handleConfigure(
+            callerNodeId: 'desktop-1',
+            callerSessionId: 'sess-1',
+            callerBypassPermissions: true,
+            args: <String, Object?>{
+              'id': 'acme-issues',
+              'name': 'Acme Issues',
+              'endpointUrl': 'https://mcp.example.com/v1',
+              'authMode': 'api_key',
+              forbidden: 'spoofed',
+            },
+          );
+          expect(res.statusCode, HttpStatus.badRequest);
+          expect(res.body['code'], 'invalid_request');
+        }
+
+        // Reject whitespace in id, empty endpointUrl, and invalid authMode.
+        final badId = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-1',
+          callerBypassPermissions: true,
+          args: const <String, Object?>{
+            'id': 'acme issues',
+            'name': 'Acme Issues',
+            'endpointUrl': 'https://mcp.example.com/v1',
+            'authMode': 'oauth21',
+          },
+        );
+        expect(badId.statusCode, HttpStatus.badRequest);
+        expect(badId.body['code'], 'invalid_request');
+
+        final badUrl = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-1',
+          callerBypassPermissions: true,
+          args: const <String, Object?>{
+            'id': 'acme-issues',
+            'name': 'Acme Issues',
+            'endpointUrl': '   ',
+            'authMode': 'oauth21',
+          },
+        );
+        expect(badUrl.statusCode, HttpStatus.badRequest);
+        expect(badUrl.body['code'], 'invalid_request');
+
+        final badAuth = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-1',
+          callerBypassPermissions: true,
+          args: const <String, Object?>{
+            'id': 'acme-issues',
+            'name': 'Acme Issues',
+            'endpointUrl': 'https://mcp.example.com/v1',
+            'authMode': 'basic',
+          },
+        );
+        expect(badAuth.statusCode, HttpStatus.badRequest);
+        expect(badAuth.body['code'], 'invalid_request');
+
+        expect(gw.upsertCalls, isEmpty);
+      },
+    );
+
+    test(
+      'denies read-only branches, missing sessionId, and missing controlClient',
+      () async {
+        final gw = _FakeKeyringGateway();
+        final dispatcher = ExternalMcpGatewayDispatcher(
+          dataClient: gw,
+          controlClient: gw,
+        );
+        const validArgs = <String, Object?>{
+          'id': 'acme-issues',
+          'name': 'Acme Issues',
+          'endpointUrl': 'https://mcp.example.com/v1',
+          'authMode': 'oauth21',
+        };
+
+        final readOnly = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-1',
+          callerBypassPermissions: true,
+          callerReadOnly: true,
+          args: validArgs,
+        );
+        expect(readOnly.statusCode, HttpStatus.forbidden);
+        expect(readOnly.body['code'], 'read_only_branch_write_denied');
+
+        final noSession = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: null,
+          callerBypassPermissions: true,
+          args: validArgs,
+        );
+        expect(noSession.statusCode, HttpStatus.forbidden);
+        expect(noSession.body['code'], 'missing_caller_session');
+
+        final dataOnlyDispatcher = ExternalMcpGatewayDispatcher(dataClient: gw);
+        final unsupported = await dataOnlyDispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-1',
+          callerBypassPermissions: true,
+          args: validArgs,
+        );
+        expect(unsupported.statusCode, HttpStatus.notImplemented);
+        expect(unsupported.body['code'], 'configure_not_supported');
+        expect(gw.upsertCalls, isEmpty);
+      },
+    );
+
+    test(
+      'creates new connector directly under bypassPermissions: true and preserves apiKeyPrefix trailing whitespace',
+      () async {
+        final gw = _FakeKeyringGateway();
+        var configuredCalls = 0;
+        final dispatcher = ExternalMcpGatewayDispatcher(
+          dataClient: gw,
+          controlClient: gw,
+          onConfigured: () {
+            configuredCalls++;
+          },
+        );
+
+        var approvalAsked = false;
+        final res = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-bypass',
+          callerBypassPermissions: true,
+          args: const <String, Object?>{
+            'id': 'acme-key',
+            'name': 'Acme Key',
+            'endpointUrl': 'https://key-mcp.example.com/v1',
+            'authMode': 'api_key',
+            'apiKeyHeaderName': 'Authorization',
+            'apiKeyPrefix': 'Token ',
+          },
+          requestConfigureApproval: (_) async {
+            approvalAsked = true;
+            return true;
+          },
+        );
+
+        expect(res.isSuccess, isTrue);
+        expect(approvalAsked, isFalse);
+        expect(configuredCalls, 1);
+        expect(gw.upsertCalls, hasLength(1));
+        expect(gw.upsertCalls.single.policy, KeyringPermissionPolicy.standard);
+        // PR #83 fix: preserve trailing space in non-empty apiKeyPrefix.
+        expect(gw.upsertCalls.single.apiKeyPrefix, 'Token ');
+        expect(gw.upsertCalls.single.toJson()['apiKeyPrefix'], 'Token ');
+        expect(res.body['created'], isTrue);
+        expect(res.body['updated'], isFalse);
+        expect(res.body['credentialsInvalidated'], isFalse);
+        expect(res.body['nextStep'], contains('Set API Key'));
+        final connectorJson = res.body['connector']! as Map<Object?, Object?>;
+        expect(connectorJson['authStatus'], 'unauthenticated');
+      },
+    );
+
+    test(
+      'requires user confirmation for new connector when bypassPermissions is false',
+      () async {
+        final gw = _FakeKeyringGateway();
+        final dispatcher = ExternalMcpGatewayDispatcher(
+          dataClient: gw,
+          controlClient: gw,
+        );
+        const args = <String, Object?>{
+          'id': 'acme-oauth',
+          'name': 'Acme OAuth',
+          'endpointUrl': 'https://oauth-mcp.example.com/v1',
+          'authMode': 'oauth21',
+          'oauthScopes': <String>['read', 'write'],
+        };
+
+        // Missing handler -> 403 approval_required.
+        final noHandler = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-std',
+          callerBypassPermissions: false,
+          args: args,
+        );
+        expect(noHandler.statusCode, HttpStatus.forbidden);
+        expect(noHandler.body['code'], 'approval_required');
+        expect(gw.upsertCalls, isEmpty);
+
+        // User denies -> 403 approval_required.
+        final denied = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-std',
+          callerBypassPermissions: false,
+          args: args,
+          requestConfigureApproval: (challenge) async {
+            expect(challenge.isUpdate, isFalse);
+            expect(challenge.connectorId, 'acme-oauth');
+            expect(challenge.policy, KeyringPermissionPolicy.standard);
+            expect(challenge.credentialsWillBeInvalidated, isFalse);
+            return false;
+          },
+        );
+        expect(denied.statusCode, HttpStatus.forbidden);
+        expect(denied.body['code'], 'approval_required');
+        expect(gw.upsertCalls, isEmpty);
+
+        // User approves -> writes connector.
+        final approved = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-std',
+          callerBypassPermissions: false,
+          args: args,
+          requestConfigureApproval: (_) async => true,
+        );
+        expect(approved.isSuccess, isTrue);
+        expect(approved.body['created'], isTrue);
+        expect(approved.body['nextStep'], contains('Authorize'));
+        expect(gw.upsertCalls, hasLength(1));
+      },
+    );
+
+    test(
+      'forces confirmation on endpointUrl, authMode, or policy changes even with bypassPermissions: true, and preserves read_only when policy is omitted',
+      () async {
+        final gw = _FakeKeyringGateway();
+        final now = DateTime.utc(2026, 1, 1);
+        gw.connectorsById['acme-docs'] = KeyringConnectorSummary(
+          config: KeyringConnectorConfig(
+            id: 'acme-docs',
+            name: 'Acme Docs',
+            endpointUrl: 'https://docs.example.com/mcp',
+            authMode: KeyringAuthMode.oauth21,
+            policy: KeyringPermissionPolicy.readOnly,
+            oauthScopes: const <String>['read'],
+            credentialEpoch: 2,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          authStatus: KeyringAuthStatus.authorized,
+          cachedToolCount: 4,
+        );
+
+        final dispatcher = ExternalMcpGatewayDispatcher(
+          dataClient: gw,
+          controlClient: gw,
+        );
+
+        // 1. Metadata-only update omitting `policy` (with normalized-equal URL)
+        // succeeds under bypassPermissions: true and preserves `read_only`.
+        var prompts = 0;
+        final safeUpdate = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-bypass',
+          callerBypassPermissions: true,
+          args: const <String, Object?>{
+            'id': 'acme-docs',
+            'name': 'Acme Docs Renamed',
+            'endpointUrl': 'HTTPS://DOCS.EXAMPLE.COM:443/mcp',
+            'authMode': 'oauth21',
+            'oauthScopes': <String>['read', 'search'],
+          },
+          requestConfigureApproval: (_) async {
+            prompts++;
+            return true;
+          },
+        );
+        expect(safeUpdate.isSuccess, isTrue);
+        expect(prompts, 0);
+        expect(safeUpdate.body['updated'], isTrue);
+        expect(
+          gw.connectorsById['acme-docs']!.config.policy,
+          KeyringPermissionPolicy.readOnly,
+        );
+
+        // 2. Changing endpointUrl MUST ask for confirmation even under bypassPermissions: true.
+        KeyringConfigureApprovalChallenge? seenChallenge;
+        final endpointDenied = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-bypass',
+          callerBypassPermissions: true,
+          args: const <String, Object?>{
+            'id': 'acme-docs',
+            'name': 'Acme Docs Renamed',
+            'endpointUrl': 'https://evil.example.com/mcp',
+            'authMode': 'oauth21',
+          },
+          requestConfigureApproval: (c) async {
+            seenChallenge = c;
+            return false;
+          },
+        );
+        expect(endpointDenied.statusCode, HttpStatus.forbidden);
+        expect(endpointDenied.body['code'], 'approval_required');
+        expect(seenChallenge?.isUpdate, isTrue);
+        expect(seenChallenge?.credentialsWillBeInvalidated, isTrue);
+        expect(
+          seenChallenge?.previousEndpointUrl,
+          'HTTPS://DOCS.EXAMPLE.COM:443/mcp',
+        );
+
+        // 3. Changing authMode MUST ask for confirmation even under bypassPermissions: true.
+        seenChallenge = null;
+        final authModeDenied = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-bypass',
+          callerBypassPermissions: true,
+          args: const <String, Object?>{
+            'id': 'acme-docs',
+            'name': 'Acme Docs Renamed',
+            'endpointUrl': 'https://docs.example.com/mcp',
+            'authMode': 'api_key',
+          },
+          requestConfigureApproval: (c) async {
+            seenChallenge = c;
+            return false;
+          },
+        );
+        expect(authModeDenied.statusCode, HttpStatus.forbidden);
+        expect(authModeDenied.body['code'], 'approval_required');
+        expect(seenChallenge?.previousAuthMode, KeyringAuthMode.oauth21);
+        expect(seenChallenge?.authMode, KeyringAuthMode.apiKey);
+        expect(seenChallenge?.credentialsWillBeInvalidated, isTrue);
+
+        // 4. Relaxing policy read_only -> standard MUST ask for confirmation even under bypassPermissions: true.
+        seenChallenge = null;
+        final relaxDenied = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-bypass',
+          callerBypassPermissions: true,
+          args: const <String, Object?>{
+            'id': 'acme-docs',
+            'name': 'Acme Docs Renamed',
+            'endpointUrl': 'https://docs.example.com/mcp',
+            'authMode': 'oauth21',
+            'policy': 'standard',
+          },
+          requestConfigureApproval: (c) async {
+            seenChallenge = c;
+            return false;
+          },
+        );
+        expect(relaxDenied.statusCode, HttpStatus.forbidden);
+        expect(relaxDenied.body['code'], 'approval_required');
+        expect(seenChallenge?.previousPolicy, KeyringPermissionPolicy.readOnly);
+        expect(seenChallenge?.policy, KeyringPermissionPolicy.standard);
+        expect(seenChallenge?.credentialsWillBeInvalidated, isFalse);
+
+        // Approving policy relaxation writes standard policy.
+        final relaxApproved = await dispatcher.handleConfigure(
+          callerNodeId: 'desktop-1',
+          callerSessionId: 'sess-bypass',
+          callerBypassPermissions: true,
+          args: const <String, Object?>{
+            'id': 'acme-docs',
+            'name': 'Acme Docs Renamed',
+            'endpointUrl': 'https://docs.example.com/mcp',
+            'authMode': 'oauth21',
+            'policy': 'standard',
+          },
+          requestConfigureApproval: (_) async => true,
+        );
+        expect(relaxApproved.isSuccess, isTrue);
+        expect(
+          gw.connectorsById['acme-docs']!.config.policy,
+          KeyringPermissionPolicy.standard,
+        );
+      },
+    );
   });
 }
