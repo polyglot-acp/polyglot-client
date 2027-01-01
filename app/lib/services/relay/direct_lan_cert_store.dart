@@ -7,6 +7,8 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart' show HookCrypto;
 
+import '../../infra/desktop_peer_identity_store.dart';
+
 /// Persisted or in-memory self-signed ECDSA P-256 TLS leaf certificate bundle
 /// served by `DirectLanServer` (`PLG-42`).
 ///
@@ -39,11 +41,18 @@ final class DirectLanTlsBundle {
   Uint8List get certificateDer => Uint8List.fromList(_certificateDer);
 
   /// Builds a fresh [SecurityContext] configured with this certificate chain
-  /// and PKCS#8 private key for `HttpServer.bindSecure`.
+  /// and PKCS#8 private key for `HttpServer.bindSecure`, zeroizing the
+  /// temporary private key byte buffer immediately after loading.
   SecurityContext buildSecurityContext() {
     final context = SecurityContext(withTrustedRoots: false);
-    context.useCertificateChainBytes(utf8.encode(certificatePem));
-    context.usePrivateKeyBytes(utf8.encode(privateKeyPem));
+    final certBytes = Uint8List.fromList(utf8.encode(certificatePem));
+    final keyBytes = Uint8List.fromList(utf8.encode(privateKeyPem));
+    try {
+      context.useCertificateChainBytes(certBytes);
+      context.usePrivateKeyBytes(keyBytes);
+    } finally {
+      keyBytes.fillRange(0, keyBytes.length, 0);
+    }
     return context;
   }
 
@@ -117,24 +126,43 @@ final class MemoryDirectLanCertStore implements DirectLanCertStore {
   }
 }
 
-/// File-backed [DirectLanCertStore] persisting PEM certificate and PKCS#8
-/// private key files atomically with `0600` permissions on POSIX (`PLG-42`).
+/// File-backed [DirectLanCertStore] persisting the public leaf certificate PEM
+/// atomically while protecting the PKCS#8 private key through
+/// [DesktopSecretProtector] (Windows DPAPI fail-closed + POSIX pre-`chmod 600`
+/// fail-closed) (`PLG-42`).
 final class FileDirectLanCertStore implements DirectLanCertStore {
   FileDirectLanCertStore({
     required this.directoryPath,
     this.certFileName = defaultCertFileName,
     this.keyFileName = defaultKeyFileName,
     this.commonName = DirectLanSelfSignedCertGenerator.defaultCommonName,
+    DesktopSecretProtector? keyProtector,
+    String? privateKeySecretKey,
+    this.enableWindowsDpapi = true,
     Random? random,
     DateTime Function()? clock,
     this._posixChmodRunner,
   }) : _random = random ?? Random.secure(),
-       _clock = clock ?? _utcNow;
+       _clock = clock ?? _utcNow,
+       _keyProtector =
+           keyProtector ??
+           FileDesktopSecretProtector(
+             directoryPath: directoryPath,
+             defaultFileName: keyFileName,
+             enableWindowsDpapi: enableWindowsDpapi,
+             posixChmodRunner: _posixChmodRunner,
+           ),
+       _privateKeySecretKey =
+           privateKeySecretKey ??
+           (keyProtector == null
+               ? DesktopPeerIdentityStore.defaultSecretKey
+               : defaultPrivateKeySecretName);
 
   static DateTime _utcNow() => DateTime.now().toUtc();
 
   static const String defaultCertFileName = 'direct_lan_cert.pem';
   static const String defaultKeyFileName = 'direct_lan_key.pem';
+  static const String defaultPrivateKeySecretName = 'direct_lan_tls_key_v1';
 
   /// Regenerate persisted self-signed certificates when within 30 days of
   /// expiry so long-lived hosts never present an expired leaf cert.
@@ -144,8 +172,11 @@ final class FileDirectLanCertStore implements DirectLanCertStore {
   final String certFileName;
   final String keyFileName;
   final String commonName;
+  final bool enableWindowsDpapi;
   final Random _random;
   final DateTime Function() _clock;
+  final DesktopSecretProtector _keyProtector;
+  final String _privateKeySecretKey;
   final Future<int> Function(String mode, String path)? _posixChmodRunner;
 
   DirectLanTlsBundle? _cached;
@@ -180,14 +211,14 @@ final class FileDirectLanCertStore implements DirectLanCertStore {
 
   Future<DirectLanTlsBundle> _loadOrCreateInternal(int startGen) async {
     final loaded = await _tryLoadPersisted();
+    if (_generation != startGen) {
+      final current = _cached;
+      if (current != null && !_isExpired(current, _clock())) return current;
+      throw StateError(
+        'FileDirectLanCertStore was cleared while loadOrCreate() was in flight.',
+      );
+    }
     if (loaded != null && !_isExpired(loaded, _clock())) {
-      if (_generation != startGen) {
-        final current = _cached;
-        if (current != null) return current;
-        throw StateError(
-          'FileDirectLanCertStore was cleared while loadOrCreate() was in flight.',
-        );
-      }
       _cached = loaded;
       return loaded;
     }
@@ -196,13 +227,17 @@ final class FileDirectLanCertStore implements DirectLanCertStore {
 
   Future<DirectLanTlsBundle?> _tryLoadPersisted() async {
     final certFile = File(certFilePath);
-    final keyFile = File(keyFilePath);
-    if (!await certFile.exists() || !await keyFile.exists()) {
+    if (!await certFile.exists()) {
       return null;
     }
+    Uint8List? rawKeyBytes;
     try {
+      rawKeyBytes = await _keyProtector.readSecret(_privateKeySecretKey);
+      if (rawKeyBytes == null || rawKeyBytes.isEmpty) {
+        return null;
+      }
       final certPem = await certFile.readAsString();
-      final keyPem = await keyFile.readAsString();
+      final keyPem = utf8.decode(rawKeyBytes);
       final der = DirectLanSelfSignedCertGenerator.tryDecodeCertificatePem(
         certPem,
       );
@@ -223,6 +258,10 @@ final class FileDirectLanCertStore implements DirectLanCertStore {
       return bundle;
     } catch (_) {
       return null;
+    } finally {
+      if (rawKeyBytes != null) {
+        rawKeyBytes.fillRange(0, rawKeyBytes.length, 0);
+      }
     }
   }
 
@@ -254,6 +293,7 @@ final class FileDirectLanCertStore implements DirectLanCertStore {
     _inflightLoad = null;
     _cached = null;
     await _enqueueWrite(() async {
+      await _keyProtector.deleteSecret(_privateKeySecretKey);
       for (final path in <String>[certFilePath, keyFilePath]) {
         final f = File(path);
         if (await f.exists()) {
@@ -278,11 +318,12 @@ final class FileDirectLanCertStore implements DirectLanCertStore {
             }
           }
         }
-        await _writeAtomicFile(
-          path: keyFilePath,
-          bytes: Uint8List.fromList(utf8.encode(bundle.privateKeyPem)),
-          mode: '600',
-        );
+        final keyBytes = Uint8List.fromList(utf8.encode(bundle.privateKeyPem));
+        try {
+          await _keyProtector.writeSecret(_privateKeySecretKey, keyBytes);
+        } finally {
+          keyBytes.fillRange(0, keyBytes.length, 0);
+        }
         await _writeAtomicFile(
           path: certFilePath,
           bytes: Uint8List.fromList(utf8.encode(bundle.certificatePem)),
@@ -438,7 +479,12 @@ abstract final class DirectLanSelfSignedCertGenerator {
     );
 
     final certPem = _encodePem('CERTIFICATE', certDer);
-    final keyPem = _encodePem('PRIVATE KEY', pkcs8Der);
+    late final String keyPem;
+    try {
+      keyPem = _encodePem('PRIVATE KEY', pkcs8Der);
+    } finally {
+      pkcs8Der.fillRange(0, pkcs8Der.length, 0);
+    }
     final fingerprint = computeFingerprint(certDer);
 
     final bundle = DirectLanTlsBundle(
@@ -689,16 +735,24 @@ abstract final class DirectLanSelfSignedCertGenerator {
     required Uint8List uncompressedPublicKey,
   }) {
     final dBytes = _P256.encodeBigEndian32(privateScalar);
-    final ecPrivateKey = _Der.sequence(<Uint8List>[
-      _Der.integerInt(1),
-      _Der.octetString(dBytes),
-      _Der.explicitTag(1, _Der.bitString(uncompressedPublicKey)),
-    ]);
-    return _Der.sequence(<Uint8List>[
-      _Der.integerInt(0),
-      _ecPublicKeyAlgorithmId(),
-      _Der.octetString(ecPrivateKey),
-    ]);
+    Uint8List? ecPrivateKey;
+    try {
+      ecPrivateKey = _Der.sequence(<Uint8List>[
+        _Der.integerInt(1),
+        _Der.octetString(dBytes),
+        _Der.explicitTag(1, _Der.bitString(uncompressedPublicKey)),
+      ]);
+      return _Der.sequence(<Uint8List>[
+        _Der.integerInt(0),
+        _ecPublicKeyAlgorithmId(),
+        _Der.octetString(ecPrivateKey),
+      ]);
+    } finally {
+      dBytes.fillRange(0, dBytes.length, 0);
+      if (ecPrivateKey != null) {
+        ecPrivateKey.fillRange(0, ecPrivateKey.length, 0);
+      }
+    }
   }
 
   static Uint8List _generatePositiveSerialNumber(Random rng) {

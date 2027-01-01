@@ -62,8 +62,11 @@ final class DirectLanServer {
     InternetAddress? bindAddress,
     this.preferredPort = defaultPort,
     this.handshakeTimeout = defaultHandshakeTimeout,
+    this.httpIdleTimeout = defaultHttpIdleTimeout,
+    this.transferChunkReadTimeout = defaultTransferChunkReadTimeout,
     this.wsPingInterval = defaultWsPingInterval,
     this.maxConnections = maxConcurrentConnections,
+    this.maxInboundFrameBytes = kDefaultHubMaxOutboundFrameBytes,
     this.listNetworkInterfaces,
     this.getAllowedFileRoots,
     this.resolveEntryAsset,
@@ -108,15 +111,22 @@ final class DirectLanServer {
   /// RFC 6455 control Ping keepalive interval enabled after handshake succeeds.
   static const Duration defaultWsPingInterval = Duration(seconds: 20);
 
+  /// Tight HTTP keep-alive idle timeout preventing slow/idle LAN clients from
+  /// pinning server sockets (`PLG-42`).
+  static const Duration defaultHttpIdleTimeout = Duration(seconds: 15);
+
+  /// Bounded body-read timeout for `PUT /transfers/{transferId}/chunks`.
+  static const Duration defaultTransferChunkReadTimeout = Duration(seconds: 15);
+
   static const String directWsPath = '/v1/direct/ws';
 
   /// Matches virtual, container, hypervisor, and VPN tunnel network interface
   /// names excluded from physical LAN advertisement (`PLG-42`).
   static final RegExp _virtualInterfaceNameRe = RegExp(
-    r'(^|[\s_\-.])('
+    r'(^|[\s_\-.()])('
     r'wsl\d*|vethernet|docker\d*|hyper-?v|tailscale\d*|utun\d*|tun\d*|tap\d*|'
     r'veth\w*|virbr\d*|vmnet\d*|vboxnet\d*|wg\d*|zt\w*|br-[0-9a-f]+|loopback'
-    r')($|[\s_\-.(])',
+    r')($|[\s_\-.()])',
     caseSensitive: false,
   );
 
@@ -129,8 +139,11 @@ final class DirectLanServer {
   final InternetAddress bindAddress;
   final int preferredPort;
   final Duration handshakeTimeout;
+  final Duration httpIdleTimeout;
+  final Duration transferChunkReadTimeout;
   final Duration? wsPingInterval;
   final int maxConnections;
+  final int maxInboundFrameBytes;
   final DirectLanNetworkInterfaceLister? listNetworkInterfaces;
   final Iterable<String> Function()? getAllowedFileRoots;
   final EntryAssetRawEntryResolver? resolveEntryAsset;
@@ -147,6 +160,7 @@ final class DirectLanServer {
   Future<void>? _startFuture;
   int _lifecycleGen = 0;
   int _linkSeq = 0;
+  int _upgradingConnections = 0;
   bool _disposed = false;
 
   final Set<_PendingHandshake> _pendingHandshakes = <_PendingHandshake>{};
@@ -227,21 +241,24 @@ final class DirectLanServer {
       );
     }
 
+    server.idleTimeout = httpIdleTimeout;
+
     if (_disposed || _lifecycleGen != startGen) {
       await server.close(force: true);
       return;
     }
 
+    final discoveredAddrs = await _discoverCurrentLanAddrs(server.port);
+    if (_disposed || _lifecycleGen != startGen) {
+      await server.close(force: true);
+      return;
+    }
+
+    // Atomically publish server handle, discovered LAN addresses, and listener
+    // subscription only after all async startup steps pass lifecycle checks.
     _tlsBundle = bundle;
+    _lanAddrs = discoveredAddrs;
     _server = server;
-    _lanAddrs = await _discoverCurrentLanAddrs(server.port);
-    if (_disposed || _lifecycleGen != startGen) {
-      _server = null;
-      _lanAddrs = const <String>[];
-      await server.close(force: true);
-      return;
-    }
-
     _requestSub = server.listen(
       (req) => unawaited(_handleHttpRequest(req)),
       onError: (Object err) {
@@ -461,10 +478,11 @@ final class DirectLanServer {
         return;
       }
 
-      final requestedNodeId = Uri.decodeComponent(segments[2]).trim();
+      final requestedNodeId = segments[2].trim();
       final localNodeId = getLocalNodeId().trim();
       if (requestedNodeId.isEmpty ||
-          (localNodeId.isNotEmpty && requestedNodeId != localNodeId)) {
+          localNodeId.isEmpty ||
+          requestedNodeId != localNodeId) {
         await _writeJsonError(
           request.response,
           HttpStatus.notFound,
@@ -497,12 +515,12 @@ final class DirectLanServer {
         );
         return;
       }
-      final transferId = Uri.decodeComponent(segments[4]).trim();
+      final transferId = segments[4].trim();
       await _handleTransferChunkPut(
         request,
         nodeId: requestedNodeId,
         transferId: transferId,
-        linkId: authorizedSession.linkId,
+        authorizedSession: authorizedSession,
       );
     } catch (err) {
       onLog?.call('Direct LAN request error (${request.uri.path}): $err');
@@ -534,7 +552,10 @@ final class DirectLanServer {
       return;
     }
 
-    if (_activeSessions.length + _pendingHandshakes.length >= maxConnections) {
+    if (_activeSessions.length +
+            _pendingHandshakes.length +
+            _upgradingConnections >=
+        maxConnections) {
       await _writeJsonError(
         request.response,
         HttpStatus.serviceUnavailable,
@@ -545,8 +566,10 @@ final class DirectLanServer {
     }
 
     final bundle = _tlsBundle;
-    final identity = identityStore.cachedIdentity;
-    if (bundle == null || identity == null || identity.isZeroized) {
+    final initialIdentity = identityStore.cachedIdentity;
+    if (bundle == null ||
+        initialIdentity == null ||
+        initialIdentity.isZeroized) {
       await _writeJsonError(
         request.response,
         HttpStatus.serviceUnavailable,
@@ -556,7 +579,20 @@ final class DirectLanServer {
       return;
     }
 
-    final ws = await WebSocketTransformer.upgrade(request);
+    final upgradeGen = _lifecycleGen;
+    _upgradingConnections += 1;
+    late final WebSocket ws;
+    try {
+      ws = await WebSocketTransformer.upgrade(request);
+    } finally {
+      _upgradingConnections -= 1;
+    }
+
+    if (_disposed || _server == null || _lifecycleGen != upgradeGen) {
+      await _safeCloseWs(ws, WebSocketStatus.goingAway, 'server_stopped');
+      return;
+    }
+
     final serverNonce = _generateRandomHex(32);
     final localNodeId = getLocalNodeId().trim();
     final localDeviceId =
@@ -583,6 +619,12 @@ final class DirectLanServer {
         pending.timeoutTimer?.cancel();
         _pendingHandshakes.remove(pending);
 
+        if (_disposed || _server == null || _lifecycleGen != upgradeGen) {
+          unawaited(wsSub.cancel());
+          unawaited(_safeCloseWs(ws, WebSocketStatus.goingAway, 'server_stopped'));
+          return;
+        }
+
         final authResult = _verifyClientAuthFrame(
           rawFrame: rawFrame,
           certFingerprint: bundle.certFingerprint,
@@ -601,11 +643,36 @@ final class DirectLanServer {
           return;
         }
 
+        // Re-read and verify local Ed25519 identity immediately before signing
+        // so concurrent clear()/rotate()/zeroize() closes cleanly with 4401
+        // instead of throwing an uncaught StateError.
+        final currentIdentity = identityStore.cachedIdentity;
+        if (currentIdentity == null || currentIdentity.isZeroized) {
+          onLog?.call(
+            'Rejected direct LAN peer handshake: host identity unavailable or zeroized.',
+          );
+          unawaited(wsSub.cancel());
+          unawaited(
+            _safeCloseWs(ws, wsCloseUnauthorized, 'identity_unavailable'),
+          );
+          return;
+        }
+
         final peerRecord = authResult.trustRecord!;
         final transcript = authResult.transcript!;
-        final serverSigHex = identity.signHex(
-          transcript.toServerSigningBytes(),
-        );
+        final String serverSigHex;
+        try {
+          serverSigHex = currentIdentity.signHex(
+            transcript.toServerSigningBytes(),
+          );
+        } catch (err) {
+          onLog?.call('Direct LAN host signature failed: $err');
+          unawaited(wsSub.cancel());
+          unawaited(
+            _safeCloseWs(ws, wsCloseUnauthorized, 'identity_unavailable'),
+          );
+          return;
+        }
         final httpFileToken = _generateRandomHex(32);
         final linkId = 'lan_${++_linkSeq}_${peerRecord.nodeId}';
 
@@ -617,7 +684,7 @@ final class DirectLanServer {
           ...DirectReadyPayload(
             nodeId: localNodeId,
             deviceId: localDeviceId,
-            peerPublicKey: identity.publicKeyHex,
+            peerPublicKey: currentIdentity.publicKeyHex,
             serverSignature: serverSigHex,
             revocationEpoch: getTrustCache().revocationEpoch,
             accepted: true,
@@ -645,6 +712,7 @@ final class DirectLanServer {
           wsSub: wsSub,
           peerRecord: peerRecord,
           httpFileToken: httpFileToken,
+          maxInboundFrameBytes: maxInboundFrameBytes,
           onClosed: () {
             final removed = _activeSessions.remove(linkId);
             if (removed != null) {
@@ -709,7 +777,7 @@ final class DirectLanServer {
         protocolVersion: kHubProtocolVersion,
         nodeId: localNodeId,
         deviceId: localDeviceId,
-        peerPublicKey: identity.publicKeyHex,
+        peerPublicKey: initialIdentity.publicKeyHex,
         certFingerprint: bundle.certFingerprint,
         serverNonce: serverNonce,
         revocationEpoch: trustCache.revocationEpoch,
@@ -1051,7 +1119,7 @@ final class DirectLanServer {
     HttpRequest request, {
     required String nodeId,
     required String transferId,
-    required String linkId,
+    required _ActiveDirectPeerSession authorizedSession,
   }) async {
     if (transferId.isEmpty) {
       await _writeJsonError(
@@ -1102,18 +1170,42 @@ final class DirectLanServer {
 
     final builder = BytesBuilder(copy: false);
     var total = 0;
-    await for (final part in request) {
-      total += part.length;
-      if (total > maxUploadChunkBytes) {
-        await _writeJsonError(
-          request.response,
-          HttpStatus.requestEntityTooLarge,
-          'Chunk exceeds maximum allowed size ($maxUploadChunkBytes bytes).',
-          code: 'payload_too_large',
-        );
-        return;
+    try {
+      await for (final part in request.timeout(transferChunkReadTimeout)) {
+        total += part.length;
+        if (total > maxUploadChunkBytes) {
+          await _writeJsonError(
+            request.response,
+            HttpStatus.requestEntityTooLarge,
+            'Chunk exceeds maximum allowed size ($maxUploadChunkBytes bytes).',
+            code: 'payload_too_large',
+          );
+          return;
+        }
+        builder.add(part);
       }
-      builder.add(part);
+    } on TimeoutException {
+      await _writeJsonError(
+        request.response,
+        HttpStatus.requestTimeout,
+        'Timed out reading file transfer chunk body.',
+        code: 'chunk_read_timeout',
+      );
+      return;
+    }
+
+    // Re-verify the direct peer link is still open and trusted after body
+    // reception so a peer disconnected or revoked mid-upload cannot commit
+    // chunks to host storage.
+    if (!authorizedSession.isOpen ||
+        !getTrustCache().isPublicKeyTrusted(authorizedSession.peerPublicKey)) {
+      await _writeJsonError(
+        request.response,
+        HttpStatus.unauthorized,
+        'Direct LAN peer session is no longer active or trusted.',
+        code: 'unauthorized',
+      );
+      return;
     }
 
     try {
@@ -1123,7 +1215,7 @@ final class DirectLanServer {
         offset: offset,
         chunkBytes: builder.takeBytes(),
         isLast: isLast,
-        linkId: linkId,
+        linkId: authorizedSession.linkId,
       );
       await _writeJson(request.response, HttpStatus.ok, <String, Object?>{
         'transferId': result.transferId,
@@ -1137,10 +1229,13 @@ final class DirectLanServer {
         code: err.code ?? 'file_transfer_failed',
       );
     } catch (err) {
+      onLog?.call(
+        'Direct LAN file transfer chunk handler failed ($transferId): $err',
+      );
       await _writeJsonError(
         request.response,
         HttpStatus.internalServerError,
-        err.toString(),
+        'File chunk transfer failed.',
         code: 'file_transfer_failed',
       );
     }
@@ -1245,7 +1340,8 @@ final class _ActiveDirectPeerSession {
     required this.ws,
     required this.wsSub,
     required this.peerRecord,
-    required this.httpFileToken,
+    required String httpFileToken,
+    required this.maxInboundFrameBytes,
     required this.onClosed,
     this.onLog,
   }) : httpFileTokenBytes = Uint8List.fromList(utf8.encode(httpFileToken)) {
@@ -1262,8 +1358,8 @@ final class _ActiveDirectPeerSession {
   final WebSocket ws;
   final StreamSubscription<dynamic> wsSub;
   final PeerTrustRecord peerRecord;
-  final String httpFileToken;
   final Uint8List httpFileTokenBytes;
+  final int maxInboundFrameBytes;
   final void Function() onClosed;
   final void Function(String message)? onLog;
   late final _DirectLanFrameChannel channel;
@@ -1274,9 +1370,23 @@ final class _ActiveDirectPeerSession {
 
   bool get isOpen => !_closed && channel.isOpen;
 
+  void _zeroizeToken() {
+    httpFileTokenBytes.fillRange(0, httpFileTokenBytes.length, 0);
+  }
+
   void handleInboundWireFrame(dynamic rawFrame) {
     if (_closed) return;
     if (rawFrame is! String) return;
+    if (maxInboundFrameBytes > 0 &&
+        (rawFrame.length > maxInboundFrameBytes ||
+            utf8.encode(rawFrame).length > maxInboundFrameBytes)) {
+      onLog?.call(
+        'Closing direct LAN peer "$linkId": inbound frame exceeded '
+        '$maxInboundFrameBytes byte limit.',
+      );
+      unawaited(close(WebSocketStatus.messageTooBig, 'frame_too_large'));
+      return;
+    }
     try {
       final decoded = jsonDecode(rawFrame);
       if (decoded is! Map) return;
@@ -1290,6 +1400,7 @@ final class _ActiveDirectPeerSession {
   Future<void> handleTransportClosed({String? reason}) async {
     if (_closed) return;
     _closed = true;
+    _zeroizeToken();
     onClosed();
     await channel.markClosed(reason: reason);
   }
@@ -1297,6 +1408,7 @@ final class _ActiveDirectPeerSession {
   Future<void> close([int? code, String? reason]) async {
     if (_closed) return;
     _closed = true;
+    _zeroizeToken();
     onClosed();
     try {
       await wsSub.cancel();

@@ -2059,7 +2059,7 @@ final class HubRelayService extends ChangeNotifier
       certFingerprint: certFp,
     );
     if (_disposed) return;
-    if (summary.trustedPeersResult.revokedCount > 0) {
+    if (summary.trustedPeersResult.status == TrustedPeersSyncStatus.synced) {
       unawaited(_directLanServer?.disconnectRevokedPeers());
     }
     if (!hadCachedPubKeyAtRegister &&

@@ -305,6 +305,91 @@ void main() {
         final third = await recoveredStore.loadOrCreate();
         expect(third.certFingerprint, matches(RegExp(r'^[0-9a-f]{64}$')));
         expect(third.certFingerprint, isNot(equals(first.certFingerprint)));
+
+        // On Windows, private key on disk MUST be DPAPI-encrypted (PGDP header),
+        // never plaintext PEM.
+        if (Platform.isWindows) {
+          final rawKeyOnDisk = await File(store.keyFilePath).readAsBytes();
+          expect(rawKeyOnDisk.length, greaterThan(4));
+          expect(
+            utf8.decode(rawKeyOnDisk.sublist(0, 4), allowMalformed: true),
+            equals('PGDP'),
+          );
+          expect(
+            utf8.decode(rawKeyOnDisk, allowMalformed: true),
+            isNot(contains('PRIVATE KEY')),
+          );
+        }
+      },
+    );
+
+    test(
+      'fails closed when DPAPI protection fails, zeroizes temporary private key buffers, and guards concurrent clear() during loadOrCreate()',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync('plg42_cert_sec_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+
+        // 1. DPAPI fail-closed: refusing to persist plaintext private key.
+        final failingProtector = FileDesktopSecretProtector(
+          directoryPath: p.join(tmpDir.path, 'dpapi_fail'),
+          defaultFileName: FileDirectLanCertStore.defaultKeyFileName,
+          enableWindowsDpapi: true,
+          dpapiProtectOverride: (_) => null,
+        );
+        final failStore = FileDirectLanCertStore(
+          directoryPath: p.join(tmpDir.path, 'dpapi_fail'),
+          keyProtector: failingProtector,
+        );
+        await expectLater(failStore.loadOrCreate(), throwsA(isA<StateError>()));
+        expect(File(failStore.keyFilePath).existsSync(), isFalse);
+
+        // 2. Buffer zeroization spy: buffers passed to writeSecret and returned
+        //    from readSecret are wiped in finally blocks.
+        Uint8List? observedWriteBuf;
+        Uint8List? observedReadBuf;
+        final spyProtector = _SpyZeroizeProtector(
+          onWriteRef: (buf) => observedWriteBuf = buf,
+          onReadRef: (buf) => observedReadBuf = buf,
+        );
+        final spyDir = p.join(tmpDir.path, 'zeroize');
+        final spyStore1 = FileDirectLanCertStore(
+          directoryPath: spyDir,
+          keyProtector: spyProtector,
+        );
+        final created = await spyStore1.loadOrCreate();
+        expect(observedWriteBuf, isNotNull);
+        expect(observedWriteBuf!.every((b) => b == 0), isTrue);
+
+        final spyStore2 = FileDirectLanCertStore(
+          directoryPath: spyDir,
+          keyProtector: spyProtector,
+        );
+        final reloaded = await spyStore2.loadOrCreate();
+        expect(reloaded.certFingerprint, equals(created.certFingerprint));
+        expect(observedReadBuf, isNotNull);
+        expect(observedReadBuf!.every((b) => b == 0), isTrue);
+
+        // 3. Concurrent clear() while loadOrCreate() is awaiting _tryLoadPersisted
+        //    returning null must NOT resurrect a newly rotated certificate.
+        final raceGate = Completer<void>();
+        final raceProtector = _GatedNullProtector(raceGate);
+        final raceDir = p.join(tmpDir.path, 'clear_race');
+        Directory(raceDir).createSync(recursive: true);
+        File(
+          p.join(raceDir, FileDirectLanCertStore.defaultCertFileName),
+        ).writeAsStringSync('placeholder');
+        final raceStore = FileDirectLanCertStore(
+          directoryPath: raceDir,
+          keyProtector: raceProtector,
+        );
+        final inflightLoad = raceStore.loadOrCreate();
+        await raceProtector.readStarted.future;
+        await raceStore.clear();
+        raceGate.complete();
+        await expectLater(inflightLoad, throwsA(isA<StateError>()));
+        expect(raceStore.cachedBundle, isNull);
       },
     );
   });
@@ -325,6 +410,10 @@ void main() {
           DirectLanNetworkInterface(
             name: 'WSL2',
             addresses: <InternetAddress>[InternetAddress('172.24.0.1')],
+          ),
+          DirectLanNetworkInterface(
+            name: 'Ethernet (WSL)',
+            addresses: <InternetAddress>[InternetAddress('172.25.0.1')],
           ),
           DirectLanNetworkInterface(
             name: 'docker0',
@@ -384,6 +473,8 @@ void main() {
         expect(addrs, isNot(contains('127.0.0.1:37890')));
         expect(addrs, isNot(contains('169.254.12.34:37890')));
         expect(addrs, isNot(contains('172.29.16.1:37890')));
+        expect(addrs, isNot(contains('172.24.0.1:37890')));
+        expect(addrs, isNot(contains('172.25.0.1:37890')));
         expect(addrs, isNot(contains('172.17.0.1:37890')));
         expect(addrs, isNot(contains('100.100.10.20:37890')));
         expect(addrs, isNot(contains('10.8.0.2:37890')));
@@ -874,6 +965,232 @@ void main() {
       expect(fallbackServer.boundPort, isNot(equals(blocker.port)));
       expect(fallbackServer.boundPort, greaterThan(0));
     });
+
+    test(
+      'P1/P2 hardening: enforces maxConnections under burst upgrades, handles zeroized identity with 4401, fails closed on empty localNodeId, avoids double URL decode, bounds inbound WS frame size, and hides internal 500 error details',
+      () async {
+        // 1. Burst upgrade cap (maxConnections: 2).
+        final burstRouter = HostPeerRouter();
+        final burstServer = DirectLanServer(
+          identityStore: hostIdentityStore,
+          getTrustCache: () => trustCache,
+          hostPeerRouter: burstRouter,
+          getLocalNodeId: () => 'desktop-burst',
+          certStore: MemoryDirectLanCertStore(),
+          bindAddress: InternetAddress.loopbackIPv4,
+          preferredPort: 0,
+          maxConnections: 2,
+          maxInboundFrameBytes: 256,
+          onFileTransferChunk: ({
+            required nodeId,
+            required transferId,
+            required offset,
+            required chunkBytes,
+            required isLast,
+            required linkId,
+          }) async {
+            if (transferId == 'boom') {
+              throw StateError('SECRET_INTERNAL_STACK_DETAIL');
+            }
+            return HubFileTransferChunkResult(
+              transferId: transferId,
+              receivedOffset: offset + chunkBytes.length,
+            );
+          },
+        );
+        addTearDown(() async {
+          await burstServer.dispose();
+          burstRouter.dispose();
+        });
+        await burstServer.start();
+
+        final sockets = <WebSocket>[];
+        var rejectedCount = 0;
+        await Future.wait(
+          List<Future<void>>.generate(6, (_) async {
+            try {
+              final c = await _connectPinnedWss(
+                port: burstServer.boundPort!,
+                expectedFingerprint: burstServer.certFingerprint!,
+              );
+              sockets.add(c.socket);
+            } on WebSocketException {
+              rejectedCount += 1;
+            }
+          }),
+        );
+        expect(sockets.length, lessThanOrEqualTo(2));
+        expect(rejectedCount, greaterThanOrEqualTo(4));
+        for (final ws in sockets) {
+          await ws.close();
+        }
+        // Wait for server pending handshakes to release.
+        final authConn = await _performMutualHandshake(
+          port: burstServer.boundPort!,
+          expectedFingerprint: burstServer.certFingerprint!,
+          clientIdentity: trustedClientId,
+          clientDeviceId: 'mobile-peer-1',
+        );
+
+        // 2. Single-decode percent-encoded transferId (`xfer%251` -> `xfer%1`,
+        //    must not double-decode or throw ArgumentError).
+        final pctResp = await _httpsRequest(
+          port: burstServer.boundPort!,
+          expectedFingerprint: burstServer.certFingerprint!,
+          method: 'PUT',
+          pathAndQuery:
+              '/v1/nodes/desktop-burst/transfers/xfer%251/chunks?offset=0',
+          bearerToken: authConn.httpFileToken,
+          bodyBytes: utf8.encode('abc'),
+        );
+        expect(pctResp.statusCode, equals(HttpStatus.ok));
+        final pctJson =
+            jsonDecode(utf8.decode(pctResp.body)) as Map<String, dynamic>;
+        expect(pctJson['transferId'], equals('xfer%1'));
+        expect(pctJson['receivedOffset'], equals(3));
+
+        // 3. Internal handler exception returns generic 500 without leaking
+        //    raw exception text.
+        final boomResp = await _httpsRequest(
+          port: burstServer.boundPort!,
+          expectedFingerprint: burstServer.certFingerprint!,
+          method: 'PUT',
+          pathAndQuery:
+              '/v1/nodes/desktop-burst/transfers/boom/chunks?offset=0',
+          bearerToken: authConn.httpFileToken,
+          bodyBytes: utf8.encode('abc'),
+        );
+        expect(boomResp.statusCode, equals(HttpStatus.internalServerError));
+        expect(
+          utf8.decode(boomResp.body),
+          isNot(contains('SECRET_INTERNAL_STACK_DETAIL')),
+        );
+
+        // 4. Oversize post-auth WS frame closes with 1009 Message Too Big.
+        final oversizeClosed = Completer<int?>();
+        final oversizeSub = authConn.socket.done.then((_) {
+          if (!oversizeClosed.isCompleted) {
+            oversizeClosed.complete(authConn.socket.closeCode);
+          }
+        });
+        authConn.socket.add('{"x":"${'A' * 512}"}');
+        final oversizeCode = await oversizeClosed.future.timeout(
+          const Duration(seconds: 3),
+        );
+        await oversizeSub;
+        await authConn.rawSub.cancel();
+        expect(oversizeCode, equals(WebSocketStatus.messageTooBig));
+
+        // 5. Zeroized host identity mid-handshake closes cleanly with 4401
+        //    instead of crashing with uncaught StateError.
+        final zeroizeIdentityStore = DesktopPeerIdentityStore(
+          protector: MemoryDesktopSecretProtector(),
+        );
+        await zeroizeIdentityStore.loadOrCreate();
+        final zeroizeRouter = HostPeerRouter();
+        final zeroizeServer = DirectLanServer(
+          identityStore: zeroizeIdentityStore,
+          getTrustCache: () => trustCache,
+          hostPeerRouter: zeroizeRouter,
+          getLocalNodeId: () => 'desktop-zeroize',
+          certStore: MemoryDirectLanCertStore(),
+          bindAddress: InternetAddress.loopbackIPv4,
+          preferredPort: 0,
+        );
+        addTearDown(() async {
+          await zeroizeServer.dispose();
+          zeroizeRouter.dispose();
+        });
+        await zeroizeServer.start();
+
+        final zeroizeConn = await _connectPinnedWss(
+          port: zeroizeServer.boundPort!,
+          expectedFingerprint: zeroizeServer.certFingerprint!,
+        );
+        final zeroizeClosed = Completer<int?>();
+        var sentZeroizeAuth = false;
+        final zeroizeSub = zeroizeConn.socket.listen(
+          (dynamic raw) {
+            if (sentZeroizeAuth || raw is! String) return;
+            final env = HubEnvelope.fromJson(
+              (jsonDecode(raw) as Map<Object?, Object?>).map(
+                (k, v) => MapEntry(k.toString(), v),
+              ),
+            );
+            if (env.type == DirectAuthMessageType.challenge) {
+              sentZeroizeAuth = true;
+              // Zeroize host identity right before sending valid client auth!
+              zeroizeIdentityStore.cachedIdentity!.zeroize();
+              final ch = DirectChallengePayload.fromJson(env.payload);
+              final transcript = DirectAuthTranscript(
+                certFingerprint: zeroizeConn.observedFingerprint,
+                serverNonce: ch.serverNonce,
+                clientNonce: 'zeroize_nonce',
+              );
+              zeroizeConn.socket.add(
+                jsonEncode(
+                  HubEnvelope(
+                    type: DirectAuthMessageType.auth,
+                    payload: DirectAuthPayload(
+                      deviceId: 'mobile-peer-1',
+                      peerPublicKey: trustedClientId.publicKeyHex,
+                      clientNonce: 'zeroize_nonce',
+                      signature: trustedClientId.signHex(
+                        transcript.toClientSigningBytes(),
+                      ),
+                    ).toJson(),
+                  ).toJson(),
+                ),
+              );
+            }
+          },
+          onDone: () {
+            if (!zeroizeClosed.isCompleted) {
+              zeroizeClosed.complete(zeroizeConn.socket.closeCode);
+            }
+          },
+        );
+        final zeroizeCode = await zeroizeClosed.future.timeout(
+          const Duration(seconds: 3),
+        );
+        await zeroizeSub.cancel();
+        expect(zeroizeCode, equals(DirectLanServer.wsCloseUnauthorized));
+        expect(zeroizeRouter.hasActiveDirectLinks, isFalse);
+
+        // 6. Empty localNodeId fails closed with 404 on HTTPS file endpoints.
+        final emptyNodeRouter = HostPeerRouter();
+        final emptyNodeServer = DirectLanServer(
+          identityStore: hostIdentityStore,
+          getTrustCache: () => trustCache,
+          hostPeerRouter: emptyNodeRouter,
+          getLocalNodeId: () => '',
+          certStore: MemoryDirectLanCertStore(),
+          bindAddress: InternetAddress.loopbackIPv4,
+          preferredPort: 0,
+        );
+        addTearDown(() async {
+          await emptyNodeServer.dispose();
+          emptyNodeRouter.dispose();
+        });
+        await emptyNodeServer.start();
+        final emptyConn = await _performMutualHandshake(
+          port: emptyNodeServer.boundPort!,
+          expectedFingerprint: emptyNodeServer.certFingerprint!,
+          clientIdentity: trustedClientId,
+          clientDeviceId: 'mobile-peer-1',
+        );
+        final emptyNodeResp = await _httpsRequest(
+          port: emptyNodeServer.boundPort!,
+          expectedFingerprint: emptyNodeServer.certFingerprint!,
+          method: 'GET',
+          pathAndQuery: '/v1/nodes/any-node/files/raw?path=hello.txt',
+          bearerToken: emptyConn.httpFileToken,
+        );
+        expect(emptyNodeResp.statusCode, equals(HttpStatus.notFound));
+        await emptyConn.rawSub.cancel();
+        await emptyConn.socket.close();
+      },
+    );
   });
 
   group('PLG-42 HubRelayService thin integration & Relay-drop direct continuity', () {
@@ -1276,5 +1593,217 @@ void main() {
         await conn.socket.close();
       },
     );
+
+    test(
+      'P1-3: Ed25519 key rotation during trusted-peers sync (revokedCount == 0) immediately kicks existing direct LAN peer and invalidates its httpFileToken',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync('plg42_key_rotate_');
+        final workspaceDir = Directory(p.join(tmpDir.path, 'ws'))..createSync();
+        await File(p.join(workspaceDir.path, 'note.txt')).writeAsString('hi');
+
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmpDir.path, 'settings.json')),
+        );
+        await settingsService.load();
+        await settingsService.setDefaultWorkspace(workspaceDir.path);
+        final db = PolyglotDatabase.inMemory();
+        final workspaceService = WorkspaceService(
+          settingsService: settingsService,
+        );
+        final runner = const NoopProcessRunner();
+        final logBuffer = LogBuffer();
+        final agentRegistry = AgentRegistry(
+          processRunner: runner,
+          settingsService: settingsService,
+          database: db,
+          logBuffer: logBuffer,
+        );
+        final eventBus = AgentStateEventBus();
+        final sessionManager = SessionManager(
+          processRunner: runner,
+          eventBus: eventBus,
+          logBuffer: logBuffer,
+          agentRegistry: agentRegistry,
+          database: db,
+        );
+
+        final oldMobileId = _identityFromByte(0x81);
+        final rotatedMobileId = _identityFromByte(0x82);
+        var currentAdvertisedMobilePubKey = oldMobileId.publicKeyHex;
+        var currentServerEpoch = 1;
+
+        final hostIdentityStore = DesktopPeerIdentityStore(
+          protector: MemoryDesktopSecretProtector(),
+        );
+        await hostIdentityStore.loadOrCreate();
+        final trustSync = DesktopPeerTrustSync(
+          identityStore: hostIdentityStore,
+          httpExecutor: ({
+            required method,
+            required uri,
+            required bearerToken,
+            body,
+          }) async {
+            if (method == 'PUT' && uri.path.endsWith('/v1/devices/me/peer-key')) {
+              return const PeerTrustHttpResponse(
+                statusCode: HttpStatus.ok,
+                body: <String, Object?>{'ok': true},
+              );
+            }
+            if (method == 'GET' &&
+                uri.path.endsWith('/v1/devices/trusted-peers')) {
+              return PeerTrustHttpResponse(
+                statusCode: HttpStatus.ok,
+                body: <String, Object?>{
+                  'ok': true,
+                  'revocationEpoch': currentServerEpoch,
+                  'peers': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'deviceId': 'mobile-rot-1',
+                      'peerPublicKey': currentAdvertisedMobilePubKey,
+                    },
+                  ],
+                },
+              );
+            }
+            return const PeerTrustHttpResponse(
+              statusCode: HttpStatus.notFound,
+              body: <String, Object?>{},
+            );
+          },
+        );
+
+        final hubServer = await TestHubServer.start();
+        final relay = HubRelayService(
+          settingsService: settingsService,
+          workspaceService: workspaceService,
+          agentRegistry: agentRegistry,
+          getSessionManager: () => sessionManager,
+          logBuffer: logBuffer,
+          peerIdentityStore: hostIdentityStore,
+          peerTrustSync: trustSync,
+          autoReconnect: false,
+        );
+        addTearDown(() async {
+          relay.dispose();
+          await hubServer.close();
+          sessionManager.dispose();
+          agentRegistry.dispose();
+          workspaceService.dispose();
+          settingsService.dispose();
+          db.close();
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+
+        await relay.pairWithCode(
+          serverUrl: hubServer.baseUrl,
+          pairingCode: 'TEST-PAIR-1234',
+          deviceName: 'Desktop Rotate Host',
+        );
+        // Ensure initial trust cache has oldMobileId.
+        await trustSync.syncTrustedPeers(
+          baseUri: Uri.parse(hubServer.baseUrl),
+          token: settingsService.settings.hubRelayToken,
+        );
+        expect(
+          relay.peerTrustCache.isPublicKeyTrusted(oldMobileId.publicKeyHex),
+          isTrue,
+        );
+
+        final lan = relay.directLanServer!;
+        expect(lan.isRunning, isTrue);
+
+        // Mobile connects over direct LAN using oldMobileId.
+        final directConn = await _performMutualHandshake(
+          port: lan.boundPort!,
+          expectedFingerprint: lan.certFingerprint!,
+          clientIdentity: oldMobileId,
+          clientDeviceId: 'mobile-rot-1',
+        );
+        expect(lan.activeConnectionCount, equals(1));
+
+        // Watch for server-initiated disconnect when key rotates.
+        final kickedCompleter = Completer<int?>();
+        final doneFuture = directConn.socket.done.then((_) {
+          if (!kickedCompleter.isCompleted) {
+            kickedCompleter.complete(directConn.socket.closeCode);
+          }
+        });
+
+        // Rotate mobile's Ed25519 key on the server (same deviceId ->
+        // revokedCount == 0, status == synced!) and reconnect Relay Hub.
+        currentAdvertisedMobilePubKey = rotatedMobileId.publicKeyHex;
+        currentServerEpoch = 2;
+        await relay.connect();
+
+        final closeCode = await kickedCompleter.future.timeout(
+          const Duration(seconds: 3),
+        );
+        await doneFuture;
+        await directConn.rawSub.cancel();
+        expect(closeCode, equals(DirectLanServer.wsCloseUnauthorized));
+        expect(lan.activeConnectionCount, equals(0));
+
+        // Old httpFileToken MUST be invalidated immediately -> 401.
+        final staleResp = await _httpsRequest(
+          port: lan.boundPort!,
+          expectedFingerprint: lan.certFingerprint!,
+          method: 'GET',
+          pathAndQuery:
+              '/v1/nodes/${Uri.encodeComponent(relay.localNodeId)}/files/raw'
+              '?path=note.txt&workspacePath=${Uri.encodeQueryComponent(workspaceDir.path)}',
+          bearerToken: directConn.httpFileToken,
+        );
+        expect(staleResp.statusCode, equals(HttpStatus.unauthorized));
+      },
+    );
   });
+}
+
+final class _SpyZeroizeProtector implements DesktopSecretProtector {
+  _SpyZeroizeProtector({required this.onWriteRef, required this.onReadRef});
+
+  final void Function(Uint8List buf) onWriteRef;
+  final void Function(Uint8List buf) onReadRef;
+  final Map<String, Uint8List> _stored = <String, Uint8List>{};
+
+  @override
+  Future<void> writeSecret(String key, Uint8List bytes) async {
+    onWriteRef(bytes);
+    _stored[key] = Uint8List.fromList(bytes);
+  }
+
+  @override
+  Future<Uint8List?> readSecret(String key) async {
+    final saved = _stored[key];
+    if (saved == null) return null;
+    final copy = Uint8List.fromList(saved);
+    onReadRef(copy);
+    return copy;
+  }
+
+  @override
+  Future<void> deleteSecret(String key) async {
+    _stored.remove(key);
+  }
+}
+
+final class _GatedNullProtector implements DesktopSecretProtector {
+  _GatedNullProtector(this._gate);
+
+  final Completer<void> _gate;
+  final Completer<void> readStarted = Completer<void>();
+
+  @override
+  Future<Uint8List?> readSecret(String key) async {
+    if (!readStarted.isCompleted) readStarted.complete();
+    await _gate.future;
+    return null;
+  }
+
+  @override
+  Future<void> writeSecret(String key, Uint8List bytes) async {}
+
+  @override
+  Future<void> deleteSecret(String key) async {}
 }
