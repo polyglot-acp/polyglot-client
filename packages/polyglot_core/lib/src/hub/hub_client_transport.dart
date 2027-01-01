@@ -11,6 +11,7 @@ import 'hub_page_scheduler.dart';
 import 'hub_protocol_types.dart';
 import 'hub_relay_client.dart';
 import 'hub_sync.dart';
+import 'peer_trust_cache.dart';
 
 /// Connection credentials and local identity used by [HubClientTransport]
 /// without coupling to any host-specific settings store (ADR 0011).
@@ -1003,6 +1004,13 @@ final class HubClientTransport {
         sawUnknownNode = true;
         updated.add(HubNodeInfo.fromJson(map));
       } else {
+        final rawPeerKey = (map['peerPublicKey'] as String?)?.trim();
+        final rawHints = map['directHints'];
+        final parsedHints = rawHints is Map
+            ? PeerDirectHints.fromJson(
+                rawHints.map((k, v) => MapEntry(k.toString(), v)),
+              )
+            : null;
         updated.add(
           existing.copyWith(
             name: map['name'] as String?,
@@ -1017,6 +1025,12 @@ final class HubClientTransport {
             pendingApprovalCount: map['pendingApprovalCount'] is num
                 ? (map['pendingApprovalCount']! as num).toInt()
                 : existing.pendingApprovalCount,
+            peerPublicKey: (rawPeerKey != null && rawPeerKey.isNotEmpty)
+                ? rawPeerKey
+                : existing.peerPublicKey,
+            directHints: (parsedHints != null && parsedHints.isNotEmpty)
+                ? parsedHints
+                : existing.directHints,
           ),
         );
       }
@@ -1070,6 +1084,18 @@ final class HubClientTransport {
               .toList(growable: false)
         : null;
 
+    final rawPeerKey = (env.payload['peerPublicKey'] as String?)?.trim();
+    final peerPublicKey =
+        (rawPeerKey != null && rawPeerKey.isNotEmpty) ? rawPeerKey : null;
+    final rawHints = env.payload['directHints'];
+    final parsedHints = rawHints is Map
+        ? PeerDirectHints.fromJson(
+            rawHints.map((k, v) => MapEntry(k.toString(), v)),
+          )
+        : null;
+    final directHints =
+        (parsedHints != null && parsedHints.isNotEmpty) ? parsedHints : null;
+
     var found = false;
     final next = <HubNodeInfo>[];
     for (final node in _nodes) {
@@ -1093,6 +1119,8 @@ final class HubClientTransport {
             activeSessionCount: nextSessions.length,
             runningSessionCount: runningCount,
             lastSeenAt: DateTime.now().toUtc(),
+            peerPublicKey: peerPublicKey ?? node.peerPublicKey,
+            directHints: directHints ?? node.directHints,
           ),
         );
       } else {
@@ -1109,6 +1137,8 @@ final class HubClientTransport {
           projects: projects ?? const <HubRemoteProject>[],
           sessions: sessions ?? const <HubRemoteSession>[],
           activeSessionCount: sessions?.length ?? 0,
+          peerPublicKey: peerPublicKey,
+          directHints: directHints,
         ),
       );
     }

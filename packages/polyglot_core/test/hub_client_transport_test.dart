@@ -1948,5 +1948,111 @@ void main() {
         'taskId': 'bg-task-42',
       });
     });
+
+    test(
+      'preserves updated peerPublicKey and directHints across node.presence and node.inventory',
+      () async {
+        final config = HubClientConnectionConfig(
+          serverUrl: hub.baseUri.toString(),
+          token: 'tok-direct-hints',
+        );
+        final presenceApplied = Completer<void>();
+        final inventoryApplied = Completer<void>();
+        late HubClientTransport transport;
+        transport = HubClientTransport(
+          configProvider: () => config,
+          onStateChanged: () {
+            final node = transport.allNodes
+                .where((n) => n.nodeId == 'node-desktop-1')
+                .firstOrNull;
+            if (node == null) return;
+            if (!presenceApplied.isCompleted &&
+                node.directHints?.lanAddrs.contains('192.0.2.10:37890') == true) {
+              presenceApplied.complete();
+            }
+            if (!inventoryApplied.isCompleted &&
+                node.directHints?.lanAddrs.contains('192.0.2.20:37890') == true) {
+              inventoryApplied.complete();
+            }
+          },
+        );
+        addTearDown(transport.dispose);
+
+        await transport.connect();
+        final serverSocket = hub.sockets.single;
+
+        hub.sendTo(
+          serverSocket,
+          HubEnvelope(
+            type: HubMessageType.nodePresence,
+            payload: const <String, Object?>{
+              'nodes': <Map<String, Object?>>[
+                <String, Object?>{
+                  'nodeId': 'node-desktop-1',
+                  'name': 'Desktop',
+                  'platform': 'windows',
+                  'online': true,
+                  'peerPublicKey':
+                      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                  'directHints': <String, Object?>{
+                    'lanAddrs': <String>['192.0.2.10:37890'],
+                    'irohEndpointId':
+                        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                    'irohRelayUrl': 'https://relay.example.com',
+                    'certFingerprint':
+                        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                  },
+                },
+              ],
+            },
+          ),
+        );
+        await presenceApplied.future.timeout(const Duration(seconds: 2));
+        final afterPresence = transport.allNodes.firstWhere(
+          (n) => n.nodeId == 'node-desktop-1',
+        );
+        expect(
+          afterPresence.peerPublicKey,
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        );
+        expect(afterPresence.directHints?.lanAddrs, <String>['192.0.2.10:37890']);
+        expect(
+          afterPresence.directHints?.irohRelayUrl,
+          'https://relay.example.com',
+        );
+
+        hub.sendTo(
+          serverSocket,
+          HubEnvelope(
+            type: HubMessageType.nodeInventory,
+            nodeId: 'node-desktop-1',
+            payload: const <String, Object?>{
+              'nodeId': 'node-desktop-1',
+              'sessions': <Map<String, Object?>>[],
+              'peerPublicKey':
+                  'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+              'directHints': <String, Object?>{
+                'lanAddrs': <String>['192.0.2.20:37890'],
+                'certFingerprint':
+                    'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+              },
+            },
+          ),
+        );
+        await inventoryApplied.future.timeout(const Duration(seconds: 2));
+        final afterInventory = transport.allNodes.firstWhere(
+          (n) => n.nodeId == 'node-desktop-1',
+        );
+        expect(
+          afterInventory.peerPublicKey,
+          'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+        );
+        expect(afterInventory.directHints?.lanAddrs, <String>['192.0.2.20:37890']);
+        expect(
+          afterInventory.directHints?.certFingerprint,
+          'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+        );
+      },
+    );
   });
 }

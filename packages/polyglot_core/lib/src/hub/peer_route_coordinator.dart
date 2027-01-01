@@ -73,6 +73,7 @@ final class PeerRouteCoordinator {
     this.irohDirectBudget = defaultIrohDirectBudget,
     this.maxNegativeCacheEntries = defaultMaxNegativeCacheEntries,
     this.verifyHandover,
+    this.onLog,
     DateTime Function()? clock,
     String? initialNetworkId,
   }) : assert(maxNegativeCacheEntries > 0),
@@ -109,6 +110,7 @@ final class PeerRouteCoordinator {
   final Duration irohDirectBudget;
   final int maxNegativeCacheEntries;
   final HandoverVerifier? verifyHandover;
+  final void Function(String message)? onLog;
   final DateTime Function() _clock;
 
   final Map<String, HubBoundLink> _directLinks = <String, HubBoundLink>{};
@@ -250,11 +252,19 @@ final class PeerRouteCoordinator {
 
     // 1. Happy Eyeballs Stage 1: LAN Direct (800 ms budget, negative-cached on failure).
     final lanConnector = _connectors[HubTransportKind.lanDirect];
-    final lanEligible =
-        lanConnector != null &&
-        lanConnector.canConnect(candidate) &&
-        (bypassNegativeCache ||
-            !isLanNegativelyCached(nodeId, networkId: effectiveNetworkId));
+    final lanCanConnect = lanConnector != null && lanConnector.canConnect(candidate);
+    final lanNegCached =
+        !bypassNegativeCache &&
+        isLanNegativelyCached(nodeId, networkId: effectiveNetworkId);
+    final lanEligible = lanCanConnect && !lanNegCached;
+    if (lanConnector != null && !lanEligible) {
+      onLog?.call(
+        'Skipping lan_direct probe for $nodeId '
+        '(trigger=${trigger.wireValue}, canConnect=$lanCanConnect, '
+        'negCached=$lanNegCached, lanAddrs=${candidate.lanAddrs.length}, '
+        'hasCertFp=${candidate.certFingerprint?.isNotEmpty == true})',
+      );
+    }
 
     if (lanEligible) {
       final lanLink = await _connectWithBudget(
@@ -282,6 +292,10 @@ final class PeerRouteCoordinator {
         if (switched) {
           return lanLink;
         }
+        onLog?.call(
+          'lan_direct handover verification rejected for $nodeId '
+          '(trigger=${trigger.wireValue})',
+        );
         if (isStale()) {
           return activeLinkFor(nodeId);
         }
@@ -712,7 +726,16 @@ final class PeerRouteCoordinator {
       completer.complete(link);
     }
 
-    cancelProbe = () => finish(null);
+    cancelProbe = () {
+      if (!settled) {
+        onLog?.call(
+          '${connector.kind.wireValue} probe timed out after '
+          '${budget.inMilliseconds} ms for ${candidate.nodeId} '
+          '(trigger=${trigger.wireValue})',
+        );
+      }
+      finish(null);
+    };
     _activeProbeCancelers.add(cancelProbe);
     timer = Timer(budget, cancelProbe);
 
@@ -720,7 +743,15 @@ final class PeerRouteCoordinator {
       () => connector.connect(candidate, trigger: trigger, timeout: budget),
     ).then<void>(
       (link) => finish(link),
-      onError: (Object _, StackTrace _) => finish(null),
+      onError: (Object err, StackTrace _) {
+        if (!settled) {
+          onLog?.call(
+            '${connector.kind.wireValue} probe failed for ${candidate.nodeId} '
+            '(trigger=${trigger.wireValue}): $err',
+          );
+        }
+        finish(null);
+      },
     );
 
     return completer.future;
