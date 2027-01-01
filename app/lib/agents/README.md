@@ -3,7 +3,7 @@
 Host-side customization and presentation metadata for external ACP coding agents (see [ADR 0003](../../../docs/adr/0003-layering-and-state.md) and [ADR 0010](../../../docs/adr/0010-dart-client-governance-and-ui-decomposition.md)).
 
 ## Domain Scope
-- Provider registry, profile metadata, auth/detection helpers, and custom API environment builders.
+- Provider registry, profile metadata (`agent_capability_profile.dart`), auth/detection helpers, and custom API environment builders.
 - Zero-token provider quota fetchers and structured provider error classification.
 - Multimodal `ComposerAttachment` encoding into ACP `ContentBlock` payloads.
 

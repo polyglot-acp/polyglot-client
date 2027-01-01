@@ -3,7 +3,7 @@
 Cross-platform presentation layer built on plain Flutter (`ChangeNotifier` / `ValueNotifier` + `ListenableBuilder`) following unidirectional Action -> State -> View flow (see [ADR 0003](../../../docs/adr/0003-layering-and-state.md), [ADR 0006](../../../docs/adr/0006-flutter-thin-ui-and-pluggable-rust-cores.md), and [ADR 0010](../../../docs/adr/0010-dart-client-governance-and-ui-decomposition.md)).
 
 ## Structure
-- `design/` — Desktop backdrops/web-chip themes plus compatibility shims re-exporting shared Aerospace tokens, primitives, and icons from `packages/polyglot_ui_kit`.
+- `design/` — Desktop backdrops/web-chip themes, shared telemetry formatting helpers (`telemetry_format.dart`), plus compatibility shims re-exporting shared Aerospace tokens, primitives, and icons from `packages/polyglot_ui_kit`.
 - `shell/` — Root desktop/mobile window shell, sidebar, context panel, status bar, and global shortcut wiring.
 - `features/<feature>/` — Feature-scoped folders organized around:
   - Descriptive entry shell (`<feature>_view.dart` / `<feature>_bar.dart`; **no `index.dart`**)
