@@ -69,7 +69,8 @@ final class LocalApiMcpExecutor {
     String? callerBranchId,
   }) async {
     if (toolName != kToolExternalMcpSearch &&
-        toolName != kToolExternalMcpCall) {
+        toolName != kToolExternalMcpCall &&
+        toolName != kToolExternalMcpConfigure) {
       return null;
     }
     if (bridge == null) return null;
@@ -116,7 +117,7 @@ final class LocalApiMcpExecutor {
         callerReadOnly: caller.readOnly,
         args: args,
       );
-    } else {
+    } else if (toolName == kToolExternalMcpCall) {
       result = await dispatcher.handleCall(
         callerNodeId: caller.nodeId,
         callerSessionId: caller.sessionId,
@@ -126,6 +127,21 @@ final class LocalApiMcpExecutor {
         args: args,
         requestApproval: bridge.onApprovalRequired != null
             ? (challenge) => bridge.onApprovalRequired!(
+                challenge: challenge,
+                callerSessionId: caller.sessionId,
+              )
+            : null,
+      );
+    } else {
+      result = await dispatcher.handleConfigure(
+        callerNodeId: caller.nodeId,
+        callerSessionId: caller.sessionId,
+        callerProviderId: caller.providerId,
+        callerBypassPermissions: caller.bypassPermissions,
+        callerReadOnly: caller.readOnly,
+        args: args,
+        requestConfigureApproval: bridge.onConfigureApprovalRequired != null
+            ? (challenge) => bridge.onConfigureApprovalRequired!(
                 challenge: challenge,
                 callerSessionId: caller.sessionId,
               )

@@ -251,14 +251,24 @@ typedef ExternalMcpApprovalCallback =
       String? callerSessionId,
     });
 
+/// Callback requesting interactive host user approval for a challenged
+/// `polyglot_external_mcp_configure` call (`PLG-9`).
+typedef ExternalMcpConfigureApprovalHandler =
+    Future<bool> Function({
+      required KeyringConfigureApprovalChallenge challenge,
+      String? callerSessionId,
+    });
+
 /// Binding mounted onto [PolyglotLocalApiServer] to serve
-/// `polyglot_external_mcp_search` and `polyglot_external_mcp_call` through the
-/// local `polyglot-keyring` gateway (`PLG-9`).
+/// `polyglot_external_mcp_search`, `polyglot_external_mcp_call`, and
+/// `polyglot_external_mcp_configure` through the local `polyglot-keyring`
+/// gateway (`PLG-9`).
 final class ExternalMcpBridgeBinding {
   const ExternalMcpBridgeBinding({
     required this.getDispatcher,
     this.resolveCallerContext,
     this.onApprovalRequired,
+    this.onConfigureApprovalRequired,
     this.getUnavailableMessage,
   });
 
@@ -272,6 +282,10 @@ final class ExternalMcpBridgeBinding {
 
   /// Optional interactive approval callback triggered on `approval_required`.
   final ExternalMcpApprovalCallback? onApprovalRequired;
+
+  /// Optional interactive approval callback triggered when
+  /// `polyglot_external_mcp_configure` requires explicit human confirmation.
+  final ExternalMcpConfigureApprovalHandler? onConfigureApprovalRequired;
 
   /// Optional secret-free diagnostic message when [getDispatcher] returns `null`.
   final String? Function()? getUnavailableMessage;

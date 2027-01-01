@@ -93,8 +93,8 @@ List<Map<String, Object?>> buildLocalApiMcpToolDefinitions(
   }
 
   if (includeExternalMcpTools) {
-    // Preserve exact PLG-8 schemas (`additionalProperties: false`, zero
-    // `nodeId`/`bypassPermissions`/`approvalToken` fields).
+    // Preserve exact PLG-8/PLG-9 schemas (`additionalProperties: false`, zero
+    // `apiKey`/`nodeId`/`bypassPermissions`/`approvalToken` fields).
     for (final fallbackTool in buildExternalMcpToolDefinitions()) {
       final name = fallbackTool['name']! as String;
       if (!seenNames.add(name)) continue;

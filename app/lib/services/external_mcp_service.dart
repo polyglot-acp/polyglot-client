@@ -21,12 +21,14 @@ final class PendingExternalMcpApproval {
     required this.challenge,
     required this.createdAt,
     this.callerSessionId,
+    this.configureChallenge,
   });
 
   /// Stable local correlation identifier for resolving this prompt.
   final String id;
 
-  /// Authoritative challenge payload returned by `polyglot-keyring`.
+  /// Authoritative challenge payload returned by `polyglot-keyring` (or a
+  /// synthesized card view for [configureChallenge]).
   final KeyringApprovalChallenge challenge;
 
   /// Verified originating session identifier, when available.
@@ -34,6 +36,10 @@ final class PendingExternalMcpApproval {
 
   /// Timestamp when the challenge was queued.
   final DateTime createdAt;
+
+  /// Original connector configuration challenge when triggered by
+  /// `polyglot_external_mcp_configure`.
+  final KeyringConfigureApprovalChallenge? configureChallenge;
 }
 
 /// Decoupled Control-Plane management port consumed by `ExternalMcpSettingsTab`
@@ -47,9 +53,6 @@ abstract interface class ExternalMcpManagerPort implements ChangeNotifier {
   String? get lastError;
 
   Future<void> refresh();
-  Future<KeyringUpsertConnectorResult> upsertConnector(
-    KeyringUpsertConnectorRequest request,
-  );
   Future<KeyringConnectorSummary> setPolicy({
     required String connectorId,
     required KeyringPermissionPolicy policy,
@@ -111,6 +114,9 @@ final class ExternalMcpService extends ChangeNotifier
   bool _isLoading = false;
   String? _lastError;
   bool _disposed = false;
+  KeyringDataPlaneClient? _dispatcherDataClient;
+  KeyringControlPlaneClient? _dispatcherControlClient;
+  ExternalMcpGatewayDispatcher? _dispatcher;
 
   /// Live list of external MCP approval challenges awaiting user decision.
   ValueListenable<List<PendingExternalMcpApproval>> get pendingApprovals =>
@@ -134,12 +140,36 @@ final class ExternalMcpService extends ChangeNotifier
   @override
   String? get lastError => _lastError;
 
+  ExternalMcpGatewayDispatcher? _resolveDispatcher() {
+    final dataClient = sidecar.dataClient;
+    final controlClient = sidecar.controlClient;
+    if (dataClient == null) {
+      _dispatcher = null;
+      _dispatcherDataClient = null;
+      _dispatcherControlClient = null;
+      return null;
+    }
+    if (_dispatcher == null ||
+        !identical(_dispatcherDataClient, dataClient) ||
+        !identical(_dispatcherControlClient, controlClient)) {
+      _dispatcherDataClient = dataClient;
+      _dispatcherControlClient = controlClient;
+      _dispatcher = ExternalMcpGatewayDispatcher(
+        dataClient: dataClient,
+        controlClient: controlClient,
+        onConfigured: () => refresh(),
+      );
+    }
+    return _dispatcher;
+  }
+
   /// Builds the [ExternalMcpBridgeBinding] attached to [PolyglotLocalApiServer].
   ExternalMcpBridgeBinding buildLocalApiBridgeBinding() =>
       ExternalMcpBridgeBinding(
-        getDispatcher: () => sidecar.externalMcpDispatcher,
+        getDispatcher: _resolveDispatcher,
         resolveCallerContext: _resolveCallerContext,
         onApprovalRequired: _requestApproval,
+        onConfigureApprovalRequired: _requestConfigureApproval,
         getUnavailableMessage: () =>
             sidecar.statusMessage ??
             'Local polyglot-keyring daemon is not running.',
@@ -159,6 +189,9 @@ final class ExternalMcpService extends ChangeNotifier
     if (!sidecar.isReady) {
       _vaultStatus = null;
       _connectors = const <KeyringConnectorSummary>[];
+      _dispatcher = null;
+      _dispatcherDataClient = null;
+      _dispatcherControlClient = null;
     }
     notifyListeners();
   }
@@ -197,6 +230,7 @@ final class ExternalMcpService extends ChangeNotifier
   Future<bool> _requestApproval({
     required KeyringApprovalChallenge challenge,
     String? callerSessionId,
+    KeyringConfigureApprovalChallenge? configureChallenge,
   }) async {
     if (_disposed) return false;
     _approvalSeq++;
@@ -206,6 +240,7 @@ final class ExternalMcpService extends ChangeNotifier
       challenge: challenge,
       callerSessionId: callerSessionId,
       createdAt: DateTime.now().toUtc(),
+      configureChallenge: configureChallenge,
     );
 
     if (approvalHandler != null) {
@@ -230,6 +265,29 @@ final class ExternalMcpService extends ChangeNotifier
       resolveApproval(id, false);
       return false;
     }
+  }
+
+  Future<bool> _requestConfigureApproval({
+    required KeyringConfigureApprovalChallenge challenge,
+    String? callerSessionId,
+  }) {
+    final relaxesReadOnly =
+        challenge.previousPolicy == KeyringPermissionPolicy.readOnly &&
+        challenge.policy == KeyringPermissionPolicy.standard;
+    final overlayChallenge = KeyringApprovalChallenge(
+      connectorId: challenge.connectorId,
+      toolName: kToolExternalMcpConfigure,
+      destructive: challenge.credentialsWillBeInvalidated || relaxesReadOnly,
+      summary: challenge.summary,
+      bindingDigest:
+          'configure:${challenge.connectorId}:${challenge.endpointUrl}:'
+          '${challenge.authMode.wireValue}:${challenge.policy.wireValue}',
+    );
+    return _requestApproval(
+      challenge: overlayChallenge,
+      callerSessionId: callerSessionId,
+      configureChallenge: challenge,
+    );
   }
 
   /// Resolves a pending interactive external MCP approval card by [approvalId].
@@ -282,7 +340,6 @@ final class ExternalMcpService extends ChangeNotifier
     }
   }
 
-  @override
   Future<KeyringUpsertConnectorResult> upsertConnector(
     KeyringUpsertConnectorRequest request,
   ) async {

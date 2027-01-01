@@ -22,13 +22,11 @@ final class _FakeExternalMcpManager extends ChangeNotifier
 
   final KeyringSidecarStatus _sidecarStatus;
   final String? _sidecarStatusMessage;
-  KeyringVaultStatus? _vaultStatus;
+  final KeyringVaultStatus? _vaultStatus;
   final List<KeyringConnectorSummary> _connectors;
   bool _isLoading = false;
   String? _lastError;
 
-  final List<KeyringUpsertConnectorRequest> upserts =
-      <KeyringUpsertConnectorRequest>[];
   final List<({String connectorId, KeyringPermissionPolicy policy})>
   policyChanges = <({String connectorId, KeyringPermissionPolicy policy})>[];
   final List<({String connectorId, String apiKey})> savedApiKeys =
@@ -65,46 +63,6 @@ final class _FakeExternalMcpManager extends ChangeNotifier
   Future<void> refresh() async {
     _isLoading = false;
     notifyListeners();
-  }
-
-  @override
-  Future<KeyringUpsertConnectorResult> upsertConnector(
-    KeyringUpsertConnectorRequest request,
-  ) async {
-    upserts.add(request);
-    final now = DateTime.utc(2026, 1, 1);
-    final summary = KeyringConnectorSummary(
-      config: KeyringConnectorConfig(
-        id: request.id,
-        name: request.name,
-        endpointUrl: request.endpointUrl,
-        authMode: request.authMode,
-        policy: request.policy,
-        apiKeyHeaderName: request.apiKeyHeaderName,
-        apiKeyPrefix: request.apiKeyPrefix,
-        oauthScopes: request.oauthScopes,
-        staticClientId: request.staticClientId,
-        credentialEpoch: 1,
-        createdAt: now,
-        updatedAt: now,
-      ),
-      authStatus: KeyringAuthStatus.unauthenticated,
-      cachedToolCount: 0,
-    );
-    _connectors.removeWhere((c) => c.config.id == request.id);
-    _connectors.add(summary);
-    _vaultStatus = KeyringVaultStatus(
-      backendId: _vaultStatus?.backendId ?? 'windows-dpapi-v1',
-      securityLevel:
-          _vaultStatus?.securityLevel ?? KeyringSecurityLevel.windowsDpapi,
-      keyId: _vaultStatus?.keyId ?? 'kek-001',
-      connectorCount: _connectors.length,
-    );
-    notifyListeners();
-    return KeyringUpsertConnectorResult(
-      connector: summary,
-      credentialsInvalidated: false,
-    );
   }
 
   @override
@@ -283,10 +241,41 @@ void main() {
 
       expect(find.textContaining('POLYGLOT_KEYRING_BIN'), findsOneWidget);
       expect(find.text('Refresh'), findsOneWidget);
+      expect(find.text('Add Connector'), findsNothing);
     });
 
     testWidgets(
-      'supports Add Connector, Policy toggle, OAuth authorize+poll+sync, API Key modal, Revoke, and Delete',
+      'empty state omits Add Connector form button and guides user to configure via chat agent',
+      (WidgetTester tester) async {
+        final manager = _FakeExternalMcpManager(
+          initialStatus: KeyringSidecarStatus.ready,
+          initialVaultStatus: const KeyringVaultStatus(
+            backendId: 'windows-dpapi-v1',
+            securityLevel: KeyringSecurityLevel.windowsDpapi,
+            keyId: 'kek-001',
+            connectorCount: 0,
+          ),
+        );
+        addTearDown(manager.dispose);
+
+        await tester.pumpWidget(
+          _wrapTab(ExternalMcpSettingsTab(externalMcpService: manager)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('windows_dpapi'), findsOneWidget);
+        expect(find.text('Refresh'), findsOneWidget);
+        expect(find.text('Add Connector'), findsNothing);
+        expect(
+          find.textContaining('Ask any agent in chat to configure'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Authorize'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'supports Policy toggle, OAuth authorize+poll+sync, API Key modal, Revoke, and Delete without Add Connector form',
       (WidgetTester tester) async {
         tester.view.physicalSize = const Size(1280, 1400);
         tester.view.devicePixelRatio = 1.0;
@@ -345,30 +334,15 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Top vault status card shows security level & connector count.
+        // Top vault status card shows security level & connector count with zero Add Connector button.
         expect(find.text('windows_dpapi'), findsOneWidget);
         expect(find.text('2 connectors'), findsOneWidget);
+        expect(find.text('Refresh'), findsOneWidget);
+        expect(find.text('Add Connector'), findsNothing);
         expect(find.text('Acme OAuth'), findsOneWidget);
         expect(find.text('Acme Key'), findsOneWidget);
 
-        // 1. Add Connector modal submits new connector.
-        await tester.tap(find.text('Add Connector'));
-        await tester.pumpAndSettle();
-
-        final textFields = find.byType(TextField);
-        await tester.enterText(textFields.at(0), 'Example Tracker');
-        await tester.pump();
-        await tester.enterText(textFields.at(2), 'https://tracker.example.com/mcp');
-        await tester.pump();
-        await tester.tap(find.text('Save Connector'));
-        await tester.pumpAndSettle();
-
-        expect(manager.upserts, hasLength(1));
-        expect(manager.upserts.single.id, 'example-tracker');
-        expect(manager.upserts.single.endpointUrl, 'https://tracker.example.com/mcp');
-        expect(find.text('Example Tracker'), findsOneWidget);
-
-        // 2. Policy toggle switches connector to Read Only.
+        // 1. Policy toggle switches connector to Read Only.
         await tester.tap(find.text('Read Only').first);
         await tester.pumpAndSettle();
         expect(manager.policyChanges, hasLength(1));

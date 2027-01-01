@@ -280,12 +280,15 @@ final class LocalApiMcpProtocol {
   }) async {
     final localIdentity = resolveLocalNodeIdentity();
     final isExternalMcpTool =
-        toolName == kToolExternalMcpSearch || toolName == kToolExternalMcpCall;
+        toolName == kToolExternalMcpSearch ||
+        toolName == kToolExternalMcpCall ||
+        toolName == kToolExternalMcpConfigure;
     final rawTargetNodeId = args['nodeId'] is String
         ? (args['nodeId']! as String).trim()
         : '';
-    // External MCP tools are strictly local-keyring Data Plane tools; never
-    // forward remotely (passing `nodeId` is rejected by schema validation).
+    // External MCP tools are strictly local-keyring tools; never forward
+    // remotely over `node.mcp.call` (passing `nodeId` is rejected by schema
+    // validation).
     final isRemote =
         !isExternalMcpTool && localIdentity.isRemote(rawTargetNodeId);
     final localNodeId = localIdentity.pairedDeviceId.isNotEmpty

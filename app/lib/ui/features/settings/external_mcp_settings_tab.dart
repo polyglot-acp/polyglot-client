@@ -104,32 +104,6 @@ final class _ExternalMcpSettingsTabState extends State<ExternalMcpSettingsTab> {
     }
   }
 
-  Future<void> _openAddConnectorDialog() async {
-    final request = await showDialog<KeyringUpsertConnectorRequest>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.36),
-      builder: (_) => const ExternalMcpAddConnectorDialog(),
-    );
-    if (request == null || !mounted) return;
-
-    setState(() => _busyConnectorId = request.id);
-    try {
-      final result = await widget.externalMcpService.upsertConnector(request);
-      if (!mounted) return;
-      final invalidated = result.credentialsInvalidated
-          ? ' Prior credentials were cleared because the endpoint changed.'
-          : '';
-      _setNotice(
-        'Saved connector "${result.connector.config.name}".$invalidated',
-        SettingsTone.success,
-      );
-    } catch (error) {
-      _setNotice(_formatError(error), SettingsTone.danger);
-    } finally {
-      if (mounted) setState(() => _busyConnectorId = null);
-    }
-  }
-
   Future<void> _setPolicy(
     KeyringConnectorSummary summary,
     KeyringPermissionPolicy policy,
@@ -383,25 +357,12 @@ final class _ExternalMcpSettingsTabState extends State<ExternalMcpSettingsTab> {
           title: 'Local Credential Vault',
           description:
               'External MCP tokens and API keys stay encrypted inside the OS keyring sidecar and are never stored in Polyglot settings or exposed to agents.',
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SettingsButton(
-                label: 'Refresh',
-                icon: Icons.refresh_rounded,
-                compact: true,
-                loading: svc.isLoading,
-                onTap: _refresh,
-              ),
-              const SizedBox(width: 8),
-              SettingsButton(
-                label: 'Add Connector',
-                icon: Icons.add_rounded,
-                variant: SettingsButtonVariant.primary,
-                compact: true,
-                onTap: ready ? _openAddConnectorDialog : null,
-              ),
-            ],
+          trailing: SettingsButton(
+            label: 'Refresh',
+            icon: Icons.refresh_rounded,
+            compact: true,
+            loading: svc.isLoading,
+            onTap: _refresh,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -507,30 +468,15 @@ final class _ExternalMcpSettingsTabState extends State<ExternalMcpSettingsTab> {
           description:
               'Tools are discovered on demand via polyglot_external_mcp_search. Read Only locks out all non-read-only tools even when session bypass is enabled.',
           child: connectors.isEmpty
-              ? Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        ready
-                            ? 'No external MCP connectors configured yet.'
-                            : 'Connect the local keyring daemon to list or add external MCP servers.',
-                        style: PolyglotTypography.uiLabel(
-                          colors.textMuted,
-                          size: 12,
-                          weight: FontWeight.w400,
-                        ),
-                      ),
-                    ),
-                    if (ready) ...[
-                      const SizedBox(width: 12),
-                      SettingsButton(
-                        label: 'Add Connector',
-                        icon: Icons.add_rounded,
-                        compact: true,
-                        onTap: _openAddConnectorDialog,
-                      ),
-                    ],
-                  ],
+              ? Text(
+                  ready
+                      ? 'Ask any agent in chat to configure an external MCP server for you. Once configured, it will appear here so you can click Authorize or enter an API key.'
+                      : 'Connect the local keyring daemon to view and authorize external MCP servers.',
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 12,
+                    weight: FontWeight.w400,
+                  ).copyWith(height: 1.45),
                 )
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
