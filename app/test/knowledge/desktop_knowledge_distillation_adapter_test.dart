@@ -10,7 +10,7 @@ import 'package:polyglot/knowledge/knowledge_sqlite_store.dart';
 import 'package:polyglot/services/acpd_engine_bridge.dart';
 import 'package:polyglot/services/desktop_knowledge_distillation_adapter.dart';
 import 'package:polyglot/session/polyglot_db.dart';
-import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 

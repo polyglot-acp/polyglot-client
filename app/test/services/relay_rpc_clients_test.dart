@@ -16,7 +16,7 @@ import 'package:polyglot/services/hub_relay_service.dart';
 import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
-import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 import 'package:polyglot/session/transcript_models.dart' hide SessionDiffEntry;
 import 'package:polyglot_core/polyglot_core.dart' show SessionDiffEntry;
 

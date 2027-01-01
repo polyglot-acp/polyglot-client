@@ -19,7 +19,7 @@ import 'package:polyglot/services/skills_registry.dart';
 import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
-import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 
 import '../helpers/fake_acpd_engine_bridge.dart';
 import '../helpers/test_fakes.dart';

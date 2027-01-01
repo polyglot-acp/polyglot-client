@@ -30,6 +30,7 @@ import '../../services/web_chip_live_service.dart';
 import '../../services/web_chip_yaml_plugin.dart';
 import '../../services/workspace_service.dart';
 import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
 import '../features/composer/broadcast_config_tray.dart';

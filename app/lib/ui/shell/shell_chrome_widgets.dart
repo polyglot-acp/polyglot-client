@@ -15,6 +15,7 @@ import '../../services/local_api_service.dart';
 import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../../session/transcript_models.dart';
 import '../design/atmosphere_backdrop.dart';
 import '../design/glow_layer.dart';

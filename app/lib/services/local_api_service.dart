@@ -12,6 +12,7 @@ import '../infra/git_worktree_inspector.dart';
 import '../infra/host_memory_governance.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../session/session_controller.dart';
+import '../session/session_manager.dart';
 import '../session/transcript_models.dart';
 import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';

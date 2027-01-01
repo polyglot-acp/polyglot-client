@@ -9,6 +9,7 @@ import '../infra/hub_protocol.dart';
 import '../knowledge/knowledge_distillation_service.dart';
 import '../session/polyglot_db.dart';
 import '../session/session_controller.dart';
+import '../session/session_manager.dart';
 import '../session/transcript_models.dart';
 import 'acpd_engine_bridge.dart';
 

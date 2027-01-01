@@ -11,7 +11,7 @@ import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
-import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 import 'package:polyglot/ui/design/glow_layer.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/shell/project_folder_dialog.dart';

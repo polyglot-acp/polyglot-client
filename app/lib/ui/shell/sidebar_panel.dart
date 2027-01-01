@@ -17,6 +17,7 @@ import '../../services/hub_relay_service.dart';
 import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../../session/transcript_models.dart';
 import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';

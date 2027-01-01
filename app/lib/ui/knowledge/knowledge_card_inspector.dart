@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import '../../knowledge/knowledge_service.dart';
-import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../design/polyglot_theme.dart';
 import '../features/settings/settings_primitives.dart';
 import 'knowledge_card_action_dialogs.dart';

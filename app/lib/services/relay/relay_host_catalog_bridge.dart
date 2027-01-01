@@ -8,6 +8,7 @@ import 'package:polyglot_core/polyglot_core.dart' show SessionDiffEntry;
 import '../../infra/hub_protocol.dart';
 import '../../session/hub_session_mapper.dart';
 import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../../session/transcript_models.dart' hide SessionDiffEntry;
 
 /// Desktop Host adapter around [HubWireSessionBridge] and

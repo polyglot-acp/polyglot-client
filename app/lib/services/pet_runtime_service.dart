@@ -7,7 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../infra/windows_window_style.dart';
 import '../session/agent_state_event.dart';
-import '../session/session_controller.dart';
+import '../session/session_manager.dart';
 import '../session/transcript_models.dart';
 import 'app_settings.dart';
 import 'pet_state_aggregator.dart';

@@ -29,6 +29,7 @@ import '../../services/skills_registry.dart';
 import '../../services/web_chip_yaml_plugin.dart';
 import '../../services/workspace_service.dart';
 import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../../session/transcript_exporter.dart';
 import '../../session/transcript_models.dart';
 import '../features/composer/composer_overlays.dart';

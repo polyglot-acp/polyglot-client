@@ -22,6 +22,7 @@ import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/runtime/session_config_coordinator.dart';
 import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart' as ui_kit;
 
 import '../helpers/fake_acpd_engine_bridge.dart';
