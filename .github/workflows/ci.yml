@@ -160,34 +160,13 @@ jobs:
           check-name: Test (ACP + Flutter) — Windows
       - name: Evaluate cache-hit-first main skip gate
         id: skip-gate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         working-directory: .
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          GIT_REF: ${{ github.ref }}
-          FLUTTER_HIT: ${{ steps.flutter.outputs.CACHE-HIT }}
-          ACPD_HIT: ${{ steps.acpd-cache.outputs.cache-hit }}
-          HOOKS_HIT: ${{ steps.native-hooks-cache.outputs.cache-hit }}
-          MAIN_SKIP: ${{ steps.main-skip.outputs.skip }}
-          MAIN_SKIP_REASON: ${{ steps.main-skip.outputs.reason }}
+          SKIP: ${{ steps.flutter.outputs.CACHE-HIT == 'true' && steps.acpd-cache.outputs.cache-hit == 'true' && steps.native-hooks-cache.outputs.cache-hit == 'true' && steps.main-skip.outputs.skip == 'true' }}
         run: |
-          set -euo pipefail
-          skip="false"
-          if [[ "${EVENT_NAME}" == "push" && "${GIT_REF}" == "refs/heads/main" \
-            && "${FLUTTER_HIT}" == "true" \
-            && "${ACPD_HIT}" == "true" \
-            && "${HOOKS_HIT}" == "true" \
-            && "${MAIN_SKIP}" == "true" ]]; then
-            skip="true"
-          fi
-          echo "skip=${skip}" >> "${GITHUB_OUTPUT}"
-          echo "skip=${skip} (flutter=${FLUTTER_HIT:-false}, acpd=${ACPD_HIT:-false}, hooks=${HOOKS_HIT:-false}, main_skip=${MAIN_SKIP:-false})"
-          if [[ "${EVENT_NAME}" == "push" && "${GIT_REF}" == "refs/heads/main" ]]; then
-            echo "check-main-skip reason: ${MAIN_SKIP_REASON:-<none>}"
-            if [[ "${skip}" == "true" ]]; then
-              echo "### Main Duplicate-Test Skip (Windows)" >> "${GITHUB_STEP_SUMMARY}"
-              echo "Skipped duplicate Windows test execution (exact cache hits on Flutter SDK, acpd-ffi, and native hooks; ${MAIN_SKIP_REASON})." >> "${GITHUB_STEP_SUMMARY}"
-            fi
-          fi
+          echo "skip=${SKIP}" >> "${GITHUB_OUTPUT}"
+          echo "Cache-hit-first main skip (Windows): skip=${SKIP}"
       - name: Fetch pinned acpd-ffi (Windows x64)
         if: steps.skip-gate.outputs.skip != 'true'
         working-directory: .
@@ -263,36 +242,13 @@ jobs:
           check-name: Test (ACP + Flutter) — Linux (POSIX)
       - name: Evaluate cache-hit-first main skip gate
         id: skip-gate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         working-directory: .
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          GIT_REF: ${{ github.ref }}
-          FLUTTER_HIT: ${{ steps.flutter.outputs.CACHE-HIT }}
-          PUB_HIT: ${{ steps.flutter.outputs.PUB-CACHE-HIT }}
-          ACPD_HIT: ${{ steps.acpd-cache.outputs.cache-hit }}
-          HOOKS_HIT: ${{ steps.native-hooks-cache.outputs.cache-hit }}
-          MAIN_SKIP: ${{ steps.main-skip.outputs.skip }}
-          MAIN_SKIP_REASON: ${{ steps.main-skip.outputs.reason }}
+          SKIP: ${{ steps.flutter.outputs.CACHE-HIT == 'true' && steps.flutter.outputs.PUB-CACHE-HIT == 'true' && steps.acpd-cache.outputs.cache-hit == 'true' && steps.native-hooks-cache.outputs.cache-hit == 'true' && steps.main-skip.outputs.skip == 'true' }}
         run: |
-          set -euo pipefail
-          skip="false"
-          if [[ "${EVENT_NAME}" == "push" && "${GIT_REF}" == "refs/heads/main" \
-            && "${FLUTTER_HIT}" == "true" \
-            && "${PUB_HIT}" == "true" \
-            && "${ACPD_HIT}" == "true" \
-            && "${HOOKS_HIT}" == "true" \
-            && "${MAIN_SKIP}" == "true" ]]; then
-            skip="true"
-          fi
-          echo "skip=${skip}" >> "${GITHUB_OUTPUT}"
-          echo "skip=${skip} (flutter=${FLUTTER_HIT:-false}, pub=${PUB_HIT:-false}, acpd=${ACPD_HIT:-false}, hooks=${HOOKS_HIT:-false}, main_skip=${MAIN_SKIP:-false})"
-          if [[ "${EVENT_NAME}" == "push" && "${GIT_REF}" == "refs/heads/main" ]]; then
-            echo "check-main-skip reason: ${MAIN_SKIP_REASON:-<none>}"
-            if [[ "${skip}" == "true" ]]; then
-              echo "### Main Duplicate-Test Skip (Linux)" >> "${GITHUB_STEP_SUMMARY}"
-              echo "Skipped duplicate Linux test execution (exact cache hits on Flutter SDK, pub-cache, acpd-ffi, and native hooks; ${MAIN_SKIP_REASON})." >> "${GITHUB_STEP_SUMMARY}"
-            fi
-          fi
+          echo "skip=${SKIP}" >> "${GITHUB_OUTPUT}"
+          echo "Cache-hit-first main skip (Linux): skip=${SKIP}"
       - name: Fetch pinned acpd-ffi (Linux x64)
         if: steps.skip-gate.outputs.skip != 'true'
         working-directory: .
@@ -606,8 +562,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - id: flutter
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
@@ -615,13 +570,17 @@ jobs:
           # keep Flutter SDK, acpd-ffi, native hooks, and CEF 149 caches intact.
           pub-cache: false
       - name: Cache pinned acpd-ffi binary
-        id: acpd-cache
         uses: actions/cache@v4
         with:
           path: app/windows/acpd
           key: acpd-ffi-windows-x64-${{ hashFiles('acpd-ffi.lock.json') }}
+      - name: Fetch pinned acpd-ffi (Windows)
+        working-directory: .
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/fetch_acpd_ffi.ps1 -Platform windows-x64 -AllowUnreleased
       - name: Cache Dart native assets hooks
-        id: native-hooks-cache
         uses: actions/cache@v4
         with:
           path: app/.dart_tool/hooks_runner
@@ -629,65 +588,9 @@ jobs:
           restore-keys: |
             native-hooks-${{ runner.os }}-windows-
             native-hooks-${{ runner.os }}-
-      - name: Lookup CEF 149 cache (main skip check)
-        id: cef-cache-lookup
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/cef-lookup-only
-          key: cef-v1-${{ runner.os }}-windows-debug-${{ hashFiles('app/pubspec.lock') }}
-          lookup-only: true
-      - name: Check main duplicate-build skip
-        id: main-skip
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: polyglot-acp/.github/actions/check-main-skip@main
-        with:
-          check-name: windows-latest
-      - name: Evaluate cache-hit-first main skip gate
-        id: skip-gate
-        working-directory: .
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          GIT_REF: ${{ github.ref }}
-          FLUTTER_HIT: ${{ steps.flutter.outputs.CACHE-HIT }}
-          ACPD_HIT: ${{ steps.acpd-cache.outputs.cache-hit }}
-          HOOKS_HIT: ${{ steps.native-hooks-cache.outputs.cache-hit }}
-          CEF_HIT: ${{ steps.cef-cache-lookup.outputs.cache-hit }}
-          MAIN_SKIP: ${{ steps.main-skip.outputs.skip }}
-          MAIN_SKIP_REASON: ${{ steps.main-skip.outputs.reason }}
-        run: |
-          set -euo pipefail
-          skip="false"
-          if [[ "${EVENT_NAME}" == "push" && "${GIT_REF}" == "refs/heads/main" \
-            && "${FLUTTER_HIT}" == "true" \
-            && "${ACPD_HIT}" == "true" \
-            && "${HOOKS_HIT}" == "true" \
-            && "${CEF_HIT}" == "true" \
-            && "${MAIN_SKIP}" == "true" ]]; then
-            skip="true"
-          fi
-          echo "skip=${skip}" >> "${GITHUB_OUTPUT}"
-          echo "skip=${skip} (flutter=${FLUTTER_HIT:-false}, acpd=${ACPD_HIT:-false}, hooks=${HOOKS_HIT:-false}, cef=${CEF_HIT:-false}, main_skip=${MAIN_SKIP:-false})"
-          if [[ "${EVENT_NAME}" == "push" && "${GIT_REF}" == "refs/heads/main" ]]; then
-            echo "check-main-skip reason: ${MAIN_SKIP_REASON:-<none>}"
-            if [[ "${skip}" == "true" ]]; then
-              echo "### Main Duplicate-Build Skip (windows-latest)" >> "${GITHUB_STEP_SUMMARY}"
-              echo "Skipped duplicate Windows debug build (exact cache hits on Flutter SDK, acpd-ffi, native hooks, and CEF 149; ${MAIN_SKIP_REASON})." >> "${GITHUB_STEP_SUMMARY}"
-            fi
-          fi
-      - name: Fetch pinned acpd-ffi (Windows)
-        if: steps.skip-gate.outputs.skip != 'true'
-        working-directory: .
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/fetch_acpd_ffi.ps1 -Platform windows-x64 -AllowUnreleased
-      - name: Resolve app dependencies
-        if: steps.skip-gate.outputs.skip != 'true'
-        run: flutter pub get
+      - run: flutter pub get
       - name: Resolve webview_cef cache path
         id: cef-cache
-        if: steps.skip-gate.outputs.skip != 'true'
         run: |
           PY="$(command -v python3 || command -v python)"
           CEF_DIR="$("$PY" -c '
@@ -700,7 +603,7 @@ jobs:
           ')"
           echo "path=${CEF_DIR}" >> "$GITHUB_OUTPUT"
       - name: Cache CEF 149 runtime & wrapper
-        if: steps.skip-gate.outputs.skip != 'true' && steps.cef-cache.outputs.path != ''
+        if: steps.cef-cache.outputs.path != ''
         uses: actions/cache@v4
         with:
           path: ${{ steps.cef-cache.outputs.path }}
@@ -708,7 +611,6 @@ jobs:
           restore-keys: |
             cef-v1-${{ runner.os }}-windows-debug-
       - name: Build windows Debug
-        if: steps.skip-gate.outputs.skip != 'true'
         run: flutter build windows --debug
 
   guard:
@@ -731,7 +633,15 @@ jobs:
   dispatch-integration:
     name: Dispatch Org Integration
     needs: [test-linux-gate, test-windows]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.POLYGLOT_APP_ID != ''
+    # Explicit !cancelled() + direct needs.result checks avoid actions/runner#491,
+    # where implicit success() skips this job when transitive PR-only stress jobs are skipped.
+    if: >-
+      !cancelled() &&
+      needs.test-linux-gate.result == 'success' &&
+      needs.test-windows.result == 'success' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      vars.POLYGLOT_APP_ID != ''
     uses: polyglot-acp/.github/.github/workflows/dispatch-integration.yml@main
     with:
       app_id: ${{ vars.POLYGLOT_APP_ID }}
