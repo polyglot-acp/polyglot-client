@@ -26,8 +26,7 @@ import '../skills_registry.dart';
 import '../workspace_service.dart';
 import 'relay_file_stream_uploader.dart';
 import 'relay_host_catalog_bridge.dart';
-
-part 'relay_host_serialization.dart';
+import 'relay_host_serialization.dart';
 
 /// Host-side (Node role) relay handler exposing this Polyglot desktop's local
 /// sessions, inline shell, skills metadata, and workspace files to remote peer
@@ -67,9 +66,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
     _catalogBridge = RelayHostCatalogBridge(
       getSessionManager: getSessionManager,
       getLocalIdentity: () => localIdentity,
-      serializeSessionHeader: (c) => _serializeSession(
+      serializeSessionHeader: (c) => RelayHostSerialization.serializeSession(
         c,
         activeSessionId: getSessionManager().activeSessionId,
+        localNodeId: getLocalNodeId(),
+        workspaceService: workspaceService,
       ),
       sendEnvelope: sendEnvelope,
       getActiveApprovalPayloads: () =>
@@ -395,7 +396,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
     final localNodeId = getLocalNodeId();
     final mgr = getSessionManager();
     final totalSessions = mgr.sessions.length;
-    final cappedSessions = _serializeLocalSessions(
+    final cappedSessions = RelayHostSerialization.serializeLocalSessions(
+      sessions: mgr.sessions,
+      activeSessionId: mgr.activeSessionId,
+      localNodeId: localNodeId,
+      workspaceService: workspaceService,
       maxCount: defaultInventorySessionLimit,
     );
     _agentsDirty = false;
@@ -418,13 +423,18 @@ final class RelayHostHandler implements HostMemoryParticipant {
             'supportsCrossSession': s.crossSessionSendEnabled,
             'supportsFtsSearch': true,
           },
-          'agents': _serializeLocalAgents(),
+          'agents': RelayHostSerialization.serializeLocalAgents(
+            agentRegistry: agentRegistry,
+          ),
           if (workspaceService.activeWorkspacePath != null &&
               workspaceService.activeWorkspacePath!.isNotEmpty)
             'activeWorkspacePath': workspaceService.activeWorkspacePath,
           if (mgr.activeSessionId != null)
             'activeSessionId': mgr.activeSessionId,
-          'projects': _serializeLocalProjects(),
+          'projects': RelayHostSerialization.serializeLocalProjects(
+            workspaceService: workspaceService,
+            sessions: mgr.sessions,
+          ),
           'sessions': cappedSessions,
           'totalSessionCount': totalSessions,
           'hasMoreSessions': cappedSessions.length < totalSessions,
@@ -466,7 +476,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
     final mgr = getSessionManager();
     _pruneClosedRelayedSessions(mgr);
     final totalSessions = mgr.sessions.length;
-    final cappedSessions = _serializeLocalSessions(
+    final cappedSessions = RelayHostSerialization.serializeLocalSessions(
+      sessions: mgr.sessions,
+      activeSessionId: mgr.activeSessionId,
+      localNodeId: localNodeId,
+      workspaceService: workspaceService,
       maxCount: defaultInventorySessionLimit,
     );
     final emitAgents = includeAgents || _agentsDirty;
@@ -484,11 +498,17 @@ final class RelayHostHandler implements HostMemoryParticipant {
             'activeWorkspacePath': workspaceService.activeWorkspacePath,
           if (mgr.activeSessionId != null)
             'activeSessionId': mgr.activeSessionId,
-          'projects': _serializeLocalProjects(),
+          'projects': RelayHostSerialization.serializeLocalProjects(
+            workspaceService: workspaceService,
+            sessions: mgr.sessions,
+          ),
           'sessions': cappedSessions,
           'totalSessionCount': totalSessions,
           'hasMoreSessions': cappedSessions.length < totalSessions,
-          if (emitAgents) 'agents': _serializeLocalAgents(),
+          if (emitAgents)
+            'agents': RelayHostSerialization.serializeLocalAgents(
+              agentRegistry: agentRegistry,
+            ),
         },
       ),
     );
@@ -650,9 +670,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
         _rustRelayedSessions.add(createdController.state.id);
       }
 
-      final serialized = _serializeSession(
+      final serialized = RelayHostSerialization.serializeSession(
         createdController,
         activeSessionId: getSessionManager().activeSessionId,
+        localNodeId: getLocalNodeId(),
+        workspaceService: workspaceService,
       );
       sendNodeInventory();
       _sendAck(corr, <String, Object?>{
@@ -818,9 +840,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
         ),
         cachedCapabilities: cachedCaps,
       );
-      final serialized = _serializeSession(
+      final serialized = RelayHostSerialization.serializeSession(
         controller,
         activeSessionId: getSessionManager().activeSessionId,
+        localNodeId: getLocalNodeId(),
+        workspaceService: workspaceService,
       );
       sendNodeInventory();
       _sendAck(corr, <String, Object?>{
@@ -884,7 +908,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
       _sendAck(corr, <String, Object?>{
         'ok': true,
         'platform': wirePlatform(),
-        'shellName': _detectLocalShellName(),
+        'shellName': RelayHostSerialization.detectLocalShellName(),
         'spans': [for (final s in spans) s.toJson()],
       });
     } catch (err) {
@@ -1260,7 +1284,10 @@ final class RelayHostHandler implements HostMemoryParticipant {
 
       final mgr = getSessionManager();
       final activeId = mgr.activeSessionId;
-      final ordered = _orderedSessionsForInventory(mgr);
+      final ordered = RelayHostSerialization.orderedSessionsForInventory(
+        sessions: mgr.sessions,
+        activeSessionId: activeId,
+      );
 
       Set<String>? ftsMatchedIds;
       if (query.isNotEmpty && mgr.database != null) {
@@ -1293,9 +1320,17 @@ final class RelayHostHandler implements HostMemoryParticipant {
       final total = filtered.length;
       final safeStart = offset > total ? total : offset;
       final safeEnd = (safeStart + limit) > total ? total : (safeStart + limit);
+      final localNodeId = getLocalNodeId();
       final page = filtered
           .sublist(safeStart, safeEnd)
-          .map((c) => _serializeSession(c, activeSessionId: activeId))
+          .map(
+            (c) => RelayHostSerialization.serializeSession(
+              c,
+              activeSessionId: activeId,
+              localNodeId: localNodeId,
+              workspaceService: workspaceService,
+            ),
+          )
           .toList(growable: false);
 
       _sendAck(corr, <String, Object?>{
