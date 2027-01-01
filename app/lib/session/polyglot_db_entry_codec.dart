@@ -1,6 +1,13 @@
-part of 'polyglot_db.dart';
+import 'dart:convert';
 
-_SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
+import 'package:acp/acp.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import 'transcript_models.dart';
+
+/// Encodes an immutable [TranscriptEntry] into its SQLite relational columns
+/// and JSON-safe payload map for `transcript_entries` (`ADR 0003` / `ADR 0010`).
+SerializedDbEntry serializeDbEntry(TranscriptEntry entry) => switch (entry) {
   UserPromptEntry(
     :final text,
     :final attachments,
@@ -13,7 +20,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final senderDeviceName,
     :final turnMeta,
   ) =>
-    _SerializedEntry(
+    SerializedDbEntry(
       kind: 'user',
       payload: <String, Object?>{
         'text': text,
@@ -41,7 +48,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final turnMeta,
     :final subagentId,
   ) =>
-    _SerializedEntry(
+    SerializedDbEntry(
       kind: 'thought',
       agentId: agentId,
       modelId: modelId,
@@ -71,7 +78,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final turnMeta,
     :final subagentId,
   ) =>
-    _SerializedEntry(
+    SerializedDbEntry(
       kind: 'assistant',
       agentId: agentId,
       modelId: modelId,
@@ -105,7 +112,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final turnMeta,
     :final subagentId,
   ) =>
-    _SerializedEntry(
+    SerializedDbEntry(
       kind: 'tool_call',
       agentId: agentId,
       payload: <String, Object?>{
@@ -129,7 +136,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final toModelLabel,
     :final summaryNote,
   ) =>
-    _SerializedEntry(
+    SerializedDbEntry(
       kind: 'handoff',
       agentId: toAgentId,
       modelLabel: toModelLabel,
@@ -152,7 +159,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final contextDelivered,
     :final durationMs,
   ) =>
-    _SerializedEntry(
+    SerializedDbEntry(
       kind: 'local_shell',
       payload: <String, Object?>{
         'command': command,
@@ -174,7 +181,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final tokensAfter,
     :final error,
   ) =>
-    _SerializedEntry(
+    SerializedDbEntry(
       kind: 'compaction',
       payload: <String, Object?>{
         'status': status.wireValue,
@@ -193,7 +200,7 @@ _SerializedEntry _serializeEntry(TranscriptEntry entry) => switch (entry) {
     :final summary,
     :final error,
   ) =>
-    _SerializedEntry(
+    SerializedDbEntry(
       kind: 'child_completion',
       payload: <String, Object?>{
         'childSessionId': childSessionId,
@@ -212,7 +219,10 @@ String? _optNonEmptySubagentId(Object? raw) {
   return trimmed.isEmpty ? null : trimmed;
 }
 
-TranscriptEntry? _deserializeEntry(Row row) {
+/// Decodes a `transcript_entries` SQLite [row] into a cold-restored
+/// [TranscriptEntry], or returns `null` if the row kind or JSON payload is
+/// unrecognized or malformed (`ADR 0003` / `ADR 0010`).
+TranscriptEntry? deserializeDbEntry(Row row) {
   final id = row['id'] as String;
   final kind = row['kind'] as String;
   final tsMs = row['timestamp_ms'] as int? ?? 0;
@@ -548,8 +558,10 @@ bool _isJsonSafe(Object? value) {
   return false;
 }
 
-final class _SerializedEntry {
-  const _SerializedEntry({
+/// Serialized SQLite row payload produced by [serializeDbEntry] for
+/// persistence into `transcript_entries` (`ADR 0003` / `ADR 0010`).
+final class SerializedDbEntry {
+  const SerializedDbEntry({
     required this.kind,
     required this.payload,
     this.agentId,
@@ -557,9 +569,18 @@ final class _SerializedEntry {
     this.modelLabel,
   });
 
+  /// Discriminator stored in `transcript_entries.kind`.
   final String kind;
+
+  /// JSON-encodable entry body stored in `transcript_entries.payload_json`.
   final Map<String, Object?> payload;
+
+  /// Optional owning agent profile ID stored in `transcript_entries.agent_id`.
   final String? agentId;
+
+  /// Optional model ID stored in `transcript_entries.model_id`.
   final String? modelId;
+
+  /// Optional display model label stored in `transcript_entries.model_label`.
   final String? modelLabel;
 }
