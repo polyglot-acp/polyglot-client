@@ -213,9 +213,24 @@ jobs:
       - name: Resolve app dependencies
         if: steps.skip-gate.outputs.skip != 'true'
         run: flutter pub get
+      - name: Restore flutter test compilation cache
+        id: test-cache
+        if: steps.skip-gate.outputs.skip != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: app/build/test_cache
+          key: flutter-test-cache-v1-${{ steps.flutter.outputs.CACHE-KEY }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/lib/**', 'app/test/**', 'packages/**/lib/**') }}
+          restore-keys: |
+            flutter-test-cache-v1-${{ steps.flutter.outputs.CACHE-KEY }}-${{ hashFiles('app/pubspec.lock') }}-
       - name: Test (only if tests exist)
         if: steps.skip-gate.outputs.skip != 'true'
         run: if [ -d test ]; then flutter test; else echo "No tests (see ADR 0004)"; fi
+      - name: Save flutter test compilation cache (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.skip-gate.outputs.skip != 'true' && steps.test-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app/build/test_cache
+          key: flutter-test-cache-v1-${{ steps.flutter.outputs.CACHE-KEY }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/lib/**', 'app/test/**', 'packages/**/lib/**') }}
 
   test-linux:
     name: Linux Test Suite (ACP + Flutter)
@@ -318,9 +333,24 @@ jobs:
       - name: Analyze app (Linux)
         if: steps.skip-gate.outputs.skip != 'true'
         run: flutter analyze --fatal-infos
+      - name: Restore flutter test compilation cache
+        id: test-cache
+        if: steps.skip-gate.outputs.skip != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: app/build/test_cache
+          key: flutter-test-cache-v1-${{ steps.flutter.outputs.CACHE-KEY }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/lib/**', 'app/test/**', 'packages/**/lib/**') }}
+          restore-keys: |
+            flutter-test-cache-v1-${{ steps.flutter.outputs.CACHE-KEY }}-${{ hashFiles('app/pubspec.lock') }}-
       - name: Test (only if tests exist)
         if: steps.skip-gate.outputs.skip != 'true'
         run: if [ -d test ]; then flutter test; else echo "No tests (see ADR 0004)"; fi
+      - name: Save flutter test compilation cache (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.skip-gate.outputs.skip != 'true' && steps.test-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: app/build/test_cache
+          key: flutter-test-cache-v1-${{ steps.flutter.outputs.CACHE-KEY }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/lib/**', 'app/test/**', 'packages/**/lib/**') }}
 
   flake-stress-plan:
     name: Flake Stress Plan
