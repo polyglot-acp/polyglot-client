@@ -36,7 +36,6 @@ import 'user_question.dart';
 export 'runtime/remote_session_delegate.dart'
     show LiveCapabilitiesCallback, RemoteSessionDelegate;
 export 'runtime/session_mainline_reset.dart' show MainlineResetOutcome;
-export 'session_manager.dart' show SessionManager;
 export 'session_ports.dart'
     show
         PolyglotStorageStats,

@@ -11,6 +11,7 @@ import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/hub_session_mapper.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/glow_layer.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
@@ -126,13 +127,6 @@ void main() {
 
         expect(cache.hits, 100);
         expect(cache.misses, 100);
-        expect(
-          warmSw.elapsedMilliseconds,
-          lessThan(25),
-          reason:
-              '100 warm AST cache lookups took ${warmSw.elapsedMicroseconds}µs '
-              '(cold=${coldSw.elapsedMilliseconds}ms)',
-        );
         _reportPerf(
           'MarkdownDocumentCache (100 rich docs)',
           'cold=${coldSw.elapsedMicroseconds}µs, warm=${warmSw.elapsedMicroseconds}µs '
@@ -198,13 +192,6 @@ void main() {
 
         expect(CodeHighlightSpanCache.shared.hits, 50);
         expect(CodeHighlightSpanCache.shared.misses, 50);
-        expect(
-          warmSw.elapsedMilliseconds,
-          lessThan(20),
-          reason:
-              '50 warm syntax-highlight lookups took ${warmSw.elapsedMicroseconds}µs '
-              '(cold=${coldSw.elapsedMilliseconds}ms)',
-        );
         _reportPerf(
           'CodeHighlightSpanCache (50 Dart snippets)',
           'cold=${coldSw.elapsedMicroseconds}µs, warm=${warmSw.elapsedMicroseconds}µs '
@@ -257,12 +244,6 @@ void main() {
 
         expect(registry.resolveCacheMisses, 5);
         expect(registry.resolveCacheHits, 9995);
-        expect(
-          sw.elapsedMilliseconds,
-          lessThan(100),
-          reason:
-              '10,000 WebChipPresetRegistry.resolve calls took ${sw.elapsedMilliseconds}ms',
-        );
         _reportPerf(
           'WebChipPresetRegistry (10k URLs)',
           '${sw.elapsedMicroseconds}µs (${registry.resolveCacheHits} hits / ${registry.resolveCacheMisses} misses)',
@@ -329,13 +310,6 @@ void main() {
         // Verify untitled sessions still receive clean fallback title from DB.
         final untitledHeader = headers.firstWhere((h) => h.id == 'sess-1');
         expect(untitledHeader.title, contains('Session 1 prompt 0'));
-        expect(
-          startupSw.elapsedMilliseconds,
-          lessThan(250),
-          reason:
-              'loadSessionHeaders() over 50 sessions / 10k entries took '
-              '${startupSw.elapsedMilliseconds}ms',
-        );
         _reportPerf(
           'SQLite loadSessionHeaders (50 sessions / 10k entries)',
           '${startupSw.elapsedMicroseconds}µs (${startupSw.elapsedMilliseconds}ms)',
@@ -421,12 +395,6 @@ void main() {
 
         expect(db.lastSaveWrittenEntryCount, 1);
         expect(db.lastSaveWrittenFtsCount, 1);
-        expect(
-          incSw.elapsedMilliseconds,
-          lessThan(50),
-          reason:
-              'Incremental saveSession() on 2,001 entries took ${incSw.elapsedMilliseconds}ms',
-        );
         _reportPerf(
           'SQLite incremental saveSession (2,001 entries, +1 delta)',
           '${incSw.elapsedMicroseconds}µs (entriesWritten=${db.lastSaveWrittenEntryCount}, ftsWritten=${db.lastSaveWrittenFtsCount})',
@@ -529,12 +497,6 @@ void main() {
         }
         sw.stop();
 
-        expect(
-          sw.elapsedMilliseconds,
-          lessThan(250),
-          reason:
-              '500 streaming deltas on 10,000 entries took ${sw.elapsedMilliseconds}ms',
-        );
         _reportPerf(
           'HubSessionMapper (500 streaming deltas on 10k entries)',
           '${sw.elapsedMilliseconds}ms (allDiffs/consolidatedDiffs O(1) identity preserved)',

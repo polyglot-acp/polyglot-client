@@ -2,7 +2,7 @@ import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 
 import '../infra/storage_models.dart';
-import 'agent_adapter.dart';
+import 'agent_capability_profile.dart';
 import 'agent_profile.dart';
 import 'agent_quota.dart';
 

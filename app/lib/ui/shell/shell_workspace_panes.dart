@@ -22,6 +22,7 @@ import '../../services/shell_assistant_service.dart';
 import '../../services/skills_registry.dart';
 import '../../services/workspace_service.dart';
 import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../design/polyglot_theme.dart';
 import '../features/composer/broadcast_config_tray.dart';
 import '../features/composer/composer_overlays.dart';

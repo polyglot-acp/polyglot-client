@@ -44,7 +44,7 @@ import 'services/workspace_service.dart';
 import 'session/agent_state_event.dart';
 import 'session/hooks/hook_models.dart';
 import 'session/polyglot_db.dart';
-import 'session/session_controller.dart';
+import 'session/session_manager.dart';
 import 'ui/design/polyglot_theme.dart';
 import 'ui/design/web_chip_presets.dart';
 import 'ui/design/web_chip_site_theme.dart';

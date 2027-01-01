@@ -5,7 +5,7 @@ import '../../../../session/transcript_models.dart';
 import '../../../design/polyglot_icons.dart';
 import '../../../design/polyglot_theme.dart';
 import '../../../design/primitives.dart';
-import '../../usage/usage_widgets.dart';
+import '../../../design/telemetry_format.dart';
 
 final class CompactionBoundaryDivider extends StatefulWidget {
   const CompactionBoundaryDivider({super.key, required this.entry});

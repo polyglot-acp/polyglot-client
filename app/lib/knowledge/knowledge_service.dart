@@ -43,7 +43,7 @@ final class KnowledgeCompactionOutcome {
 /// - Participates in `ADR 0015` [HostMemoryParticipant] diagnostics and
 ///   releases its owned [KnowledgeSqliteStore] cleanly on [dispose].
 final class KnowledgeService extends ChangeNotifier
-    implements HostMemoryParticipant {
+    implements HostMemoryParticipant, KnowledgeDistillationAuthorityPort {
   KnowledgeService({
     required KnowledgeStore store,
     this.ownsStore = true,
@@ -184,6 +184,7 @@ final class KnowledgeService extends ChangeNotifier
   int _tagsByIdCacheRev = -1;
   int _tagsByIdCacheGen = -1;
 
+  @override
   KnowledgeStore get store => _store;
   KnowledgeEngine get engine => _engine;
 
@@ -202,6 +203,7 @@ final class KnowledgeService extends ChangeNotifier
   }
 
   /// Current UTC epoch milliseconds from the service's deterministic clock.
+  @override
   int nowMs() => _clock();
 
   /// Active Hub server partition key (`'local'` when unpaired).
@@ -343,10 +345,12 @@ final class KnowledgeService extends ChangeNotifier
   String? get lastAutoCompactionPatchId => _lastAutoCompactionPatchId;
 
   /// Current linear authoritative revision.
+  @override
   int get currentRev => store.currentRev;
 
   /// Effective Primary Knowledge Authority node ID (prefers live Hub node ID
   /// once paired/registered, falling back to persisted `store.authorityNodeId`).
+  @override
   String get authorityNodeId {
     final live = _getLocalNodeId?.call().trim() ?? '';
     if (live.isNotEmpty) {
@@ -432,6 +436,7 @@ final class KnowledgeService extends ChangeNotifier
   }
 
   /// Generates a collision-resistant identifier with [prefix].
+  @override
   String generateId(String prefix) {
     final ts = _clock().toRadixString(36);
     final rand = _idRandom.nextInt(1 << 30).toRadixString(36).padLeft(6, '0');
@@ -441,6 +446,7 @@ final class KnowledgeService extends ChangeNotifier
   /// Commits [patch] through [KnowledgeEngine], emits `knowledge.changed` when
   /// `rev` advances, and evaluates counter-triggered `autoWithUndo` compaction
   /// for non-compaction mutations.
+  @override
   KnowledgeCommitResult commitPatch(
     CurationPatch patch, {
     bool triggerAutoCompaction = true,
@@ -784,6 +790,7 @@ final class KnowledgeService extends ChangeNotifier
   /// Looks up a [SessionOverlay] for [sessionId] (checking exact local
   /// `authorityNodeId` first, then empty-nodeId fallback, then indexed
   /// `session_id` lookup across any nodeId).
+  @override
   SessionOverlay? findOverlayForSession(String sessionId, {String? nodeId}) {
     _ensureAlive();
     final trimmedSessionId = sessionId.trim();
@@ -1142,6 +1149,7 @@ final class KnowledgeService extends ChangeNotifier
 
   /// Builds an $O(1)$ Stage A retrieval funnel (`<= 5` related cards + `<= 3`
   /// candidate MOCs) with privacy-gated optional semantic embeddings.
+  @override
   Future<StageAFunnelPackage> buildStageAFunnel({
     KnowledgeCard? targetCard,
     String? folderId,
@@ -1164,6 +1172,7 @@ final class KnowledgeService extends ChangeNotifier
 
   /// Runs $O(1)$ two-stage KB consolidation & grounded Auto-MOC synthesis in
   /// `dryRun` or CAS-guarded reversible `apply` mode (`ADR 0016 Stage 2`).
+  @override
   KnowledgeConsolidationOutcome consolidate({
     bool dryRun = false,
     String? folderId,

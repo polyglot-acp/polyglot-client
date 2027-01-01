@@ -5,7 +5,7 @@ import '../../agents/agent_profile.dart';
 import '../../knowledge/knowledge_kb_operations.dart';
 import '../../knowledge/knowledge_service.dart';
 import '../../services/hub_relay_service.dart';
-import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 
 /// Top-level projection mode for the desktop left sidebar (`ADR 0016` N5 + Stage 2).
 ///

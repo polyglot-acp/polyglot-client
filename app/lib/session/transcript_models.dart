@@ -1,7 +1,4 @@
-import 'dart:io';
-
 import 'package:acp/acp.dart';
-import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart'
     show ChildCompletionStatus, HostTurnMeta, SubagentRecord;
 
@@ -10,6 +7,7 @@ import '../agents/agent_error.dart';
 import '../agents/composer_attachment.dart';
 import 'agent_state_event.dart';
 import 'remote_catalog_state.dart';
+import 'session_diff_models.dart';
 import 'user_question.dart';
 
 export 'package:polyglot_core/polyglot_core.dart'
@@ -21,6 +19,14 @@ export 'package:polyglot_core/polyglot_core.dart'
         SubagentStatus,
         TurnOrigin,
         TurnPresentation;
+export 'session_diff_models.dart'
+    show
+        SessionDiffEntry,
+        SessionFileChange,
+        canonicalFileKey,
+        countDiffLineDelta,
+        displayRelativePath,
+        normalizeAcpPath;
 
 /// High-level lifecycle status of a chat session.
 enum SessionStatus { idle, connecting, running, needsPermission, error }
@@ -28,70 +34,9 @@ enum SessionStatus { idle, connecting, running, needsPermission, error }
 /// Maximum number of parallel broadcast targets permitted per turn (ADR 0007 v2 #3).
 const int kMaxBroadcastTargets = 10;
 
-final RegExp _leadingDriveSlashRe = RegExp(r'^/[A-Za-z]:[/\\]');
 final RegExp _trailingSlashRe = RegExp(r'/$');
 final RegExp _lineBreakRe = RegExp(r'\r?\n');
 final RegExp _driveLetterRe = RegExp(r'^[A-Za-z]:/');
-
-/// Normalizes ACP file paths across platforms (strips leading `/C:/` drive
-/// prefixes emitted by some Windows agents and normalizes separators).
-String normalizeAcpPath(String raw) {
-  var cleaned = raw.trim();
-  if (cleaned.startsWith('file://')) {
-    cleaned = Uri.tryParse(cleaned)?.toFilePath() ?? cleaned;
-  }
-  if (_leadingDriveSlashRe.hasMatch(cleaned)) {
-    cleaned = cleaned.substring(1);
-  }
-  return cleaned.replaceAll('\\', '/');
-}
-
-/// Returns a canonical lookup key for [rawPath] normalized via
-/// [normalizeAcpPath] and lowercased on Windows.
-String canonicalFileKey(String rawPath) {
-  final norm = normalizeAcpPath(rawPath);
-  return Platform.isWindows ? norm.toLowerCase() : norm;
-}
-
-/// Computes a display path relative to [workspacePath] when possible.
-String displayRelativePath(String rawPath, String workspacePath) {
-  final normPath = normalizeAcpPath(rawPath);
-  final normWs = normalizeAcpPath(workspacePath)
-      .replaceFirst(_trailingSlashRe, '');
-  final comparePath = Platform.isWindows ? normPath.toLowerCase() : normPath;
-  final compareWs = Platform.isWindows ? normWs.toLowerCase() : normWs;
-  if (compareWs.isNotEmpty && comparePath.startsWith('$compareWs/')) {
-    return normPath.substring(normWs.length + 1);
-  }
-  return normPath;
-}
-
-/// Counts added and removed lines in a single-hunk diff replacement.
-(int added, int removed) countDiffLineDelta(String? oldText, String newText) {
-  final oldLines = (oldText == null || oldText.isEmpty)
-      ? const <String>[]
-      : oldText.split('\n');
-  final newLines = newText.isEmpty ? const <String>[] : newText.split('\n');
-  if (oldLines.isEmpty) return (newLines.length, 0);
-  if (newLines.isEmpty) return (0, oldLines.length);
-
-  var prefix = 0;
-  while (prefix < oldLines.length &&
-      prefix < newLines.length &&
-      oldLines[prefix] == newLines[prefix]) {
-    prefix++;
-  }
-  var suffix = 0;
-  while (suffix < oldLines.length - prefix &&
-      suffix < newLines.length - prefix &&
-      oldLines[oldLines.length - 1 - suffix] ==
-          newLines[newLines.length - 1 - suffix]) {
-    suffix++;
-  }
-  final removed = (oldLines.length - prefix - suffix).clamp(0, oldLines.length);
-  final added = (newLines.length - prefix - suffix).clamp(0, newLines.length);
-  return (added, removed);
-}
 
 /// Immutable document-style transcript item rendered in the session view.
 sealed class TranscriptEntry {
@@ -1011,76 +956,6 @@ final class ChildCompletionEntry extends TranscriptEntry {
       );
 }
 
-/// Diff entry surfaced in the Review tab and expandable tool rows.
-final class SessionDiffEntry {
-  const SessionDiffEntry({
-    required this.id,
-    required this.toolCallId,
-    required this.path,
-    required this.displayPath,
-    required this.newText,
-    required this.status,
-    required this.addedLines,
-    required this.removedLines,
-    this.oldText,
-    this.isDeleted = false,
-    this.editCount = 1,
-  });
-
-  final String id;
-  final String toolCallId;
-  final String path;
-  final String displayPath;
-  final String? oldText;
-  final String newText;
-  final ToolCallStatus status;
-  final int addedLines;
-  final int removedLines;
-  final bool isDeleted;
-  final int editCount;
-
-  bool get isPending =>
-      status == ToolCallStatus.pending || status == ToolCallStatus.inProgress;
-
-  String get fileName {
-    final base = p.posix.basename(normalizeAcpPath(path));
-    return base.isNotEmpty ? base : displayPath;
-  }
-}
-
-/// Deduplicated file touched during a session (surfaced in the Changes tab).
-final class SessionFileChange {
-  const SessionFileChange({
-    required this.path,
-    required this.displayPath,
-    required this.status,
-    required this.kind,
-    required this.addedLines,
-    required this.removedLines,
-    required this.hasDiff,
-    this.latestToolCallId,
-    this.isDeleted = false,
-  });
-
-  final String path;
-  final String displayPath;
-  final ToolCallStatus status;
-  final String kind;
-  final int addedLines;
-  final int removedLines;
-  final bool hasDiff;
-  final String? latestToolCallId;
-  final bool isDeleted;
-
-  bool get isPending =>
-      status == ToolCallStatus.pending || status == ToolCallStatus.inProgress;
-
-  String get fileName {
-    final base = p.posix.basename(normalizeAcpPath(path));
-    return base.isNotEmpty ? base : displayPath;
-  }
-}
-
 /// Aggregated plan step progress for the Title Bar pill and Plan tab.
 final class PlanProgress {
   const PlanProgress({
@@ -1850,6 +1725,36 @@ final class BranchPeekResult {
   final List<TranscriptEntry> mainlineDelta;
   final List<SideBranchSummaryIndex> siblingSummaries;
   final List<TranscriptEntry> peerEntries;
+}
+
+/// Summary returned by `SessionController.resetMainline` describing the
+/// cascading tombstones applied and the newly advanced `mainlineEpoch`.
+///
+/// Origin: ADR 0007 (Multi-Branch & Mainline Reset).
+final class MainlineResetOutcome {
+  const MainlineResetOutcome({
+    required this.anchorEntryId,
+    required this.previousEpoch,
+    required this.mainlineEpoch,
+    required this.detachedEntryIds,
+    required this.detachedBranchIds,
+    this.unlandedBranchIds = const <String>[],
+    this.noOp = false,
+  });
+
+  final String anchorEntryId;
+  final int previousEpoch;
+  final int mainlineEpoch;
+  final List<String> detachedEntryIds;
+  final List<String> detachedBranchIds;
+
+  /// Surviving branches reverted from `landed` -> `active` because their
+  /// mainline `summaryEntryId` was detached by this reset (`#14`).
+  final List<String> unlandedBranchIds;
+
+  /// `true` when no entries or branches were affected and epoch/undo state
+  /// remained untouched (`#15`).
+  final bool noOp;
 }
 
 /// Per-provider native ACP session affinity remembered within one Polyglot

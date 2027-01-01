@@ -15,6 +15,7 @@ import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 import 'package:polyglot/session/transcript_exporter.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/features/transcript/transcript_search_bar.dart';

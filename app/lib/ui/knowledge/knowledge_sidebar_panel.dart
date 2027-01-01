@@ -5,7 +5,7 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import '../../knowledge/knowledge_service.dart';
 import '../../services/hub_relay_service.dart';
-import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';

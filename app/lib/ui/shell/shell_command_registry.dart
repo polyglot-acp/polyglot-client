@@ -13,6 +13,7 @@ import '../../services/computer_use_service.dart';
 import '../../services/pet_runtime_service.dart';
 import '../../services/skills_registry.dart';
 import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../design/shortcut_key_bridge.dart';
 import '../features/settings/settings_dialog.dart';
 import 'context_panel.dart';

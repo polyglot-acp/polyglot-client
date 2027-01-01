@@ -12,6 +12,7 @@ import '../../infra/quick_prompt_hotkey.dart';
 import '../../infra/quick_prompt_ipc.dart';
 import '../../services/app_settings.dart';
 import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../../session/transcript_models.dart';
 import '../features/quick_prompt/quick_prompt_window.dart';
 import '../features/settings/shortcuts_settings_tab.dart';

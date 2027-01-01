@@ -9,7 +9,7 @@ import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
-import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
 import '../helpers/fake_acpd_engine_bridge.dart';

@@ -20,6 +20,7 @@ import 'package:polyglot/session/hub_session_mapper.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/remote_catalog_state.dart';
 import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/session/turn_graph_layout.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';

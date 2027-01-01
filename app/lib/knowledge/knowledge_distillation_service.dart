@@ -6,7 +6,49 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'knowledge_kb_operations.dart';
 import 'knowledge_mcp_schemas.dart';
-import 'knowledge_service.dart';
+
+/// Narrow Knowledge Authority port required by [KnowledgeDistillationService].
+///
+/// Origin: ADR 0016 Stage 2 / PLG-3 — breaks the `knowledge_service.dart <->`
+/// `knowledge_distillation_service.dart` import cycle while preserving full
+/// API compatibility for callers passing a `KnowledgeService`.
+/// Callers: `knowledge/knowledge_distillation_service.dart`.
+/// Callees (implementations): `KnowledgeService` in `knowledge/knowledge_service.dart`.
+abstract interface class KnowledgeDistillationAuthorityPort {
+  KnowledgeStore get store;
+  String get authorityNodeId;
+  int get currentRev;
+  int nowMs();
+  String generateId(String prefix);
+
+  SessionOverlay? findOverlayForSession(String sessionId, {String? nodeId});
+
+  Future<StageAFunnelPackage> buildStageAFunnel({
+    KnowledgeCard? targetCard,
+    String? folderId,
+    String? queryText,
+    KnowledgeEmbeddingProvider? embeddingProvider,
+    int maxRelatedCards = KnowledgeGuardrails.maxStageARelatedCards,
+    int maxCandidateMocs = KnowledgeGuardrails.maxStageACandidateMocs,
+  });
+
+  KnowledgeCommitResult commitPatch(
+    CurationPatch patch, {
+    bool triggerAutoCompaction = true,
+  });
+
+  KnowledgeConsolidationOutcome consolidate({
+    bool dryRun = false,
+    String? folderId,
+    List<String>? candidateCardIds,
+    int? expectedRev,
+    int? maxCandidates,
+    bool excludeIsolatedFolders = false,
+    CurationActor actor = CurationActor.librarian,
+    String? deviceId,
+    String? clientOpId,
+  });
+}
 
 /// Execution path selected by [KnowledgeDistillationService] following
 /// `ADR 0007 §3.4` (`summarize.rs`) and `ADR 0016 Stage 2 §1`.
@@ -189,8 +231,8 @@ typedef DistillationTranscriptExcerptLoader =
 ///    or on pre-timeout fork failure.
 /// 3. Parses canonical candidate cards, mints fresh card IDs (never trusting
 ///    LLM-supplied IDs to overwrite unrelated cards), and commits atomically
-///    via [KnowledgeService] / [KnowledgeEngine] (which enforces
-///    [GroundingValidator] transactionally).
+///    via [KnowledgeDistillationAuthorityPort] / [KnowledgeEngine] (which
+///    enforces [GroundingValidator] transactionally).
 /// 4. Optionally triggers Stage B high-hysteresis [KbConsolidator] Auto-MOC
 ///    consolidation scoped strictly to the target folder or `'__inbox__'`.
 final class KnowledgeDistillationService {
@@ -203,7 +245,7 @@ final class KnowledgeDistillationService {
     this.transcriptExcerptLoader,
   });
 
-  final KnowledgeService knowledgeService;
+  final KnowledgeDistillationAuthorityPort knowledgeService;
   final DistillationHostTurnPort? hostTurnPort;
   final DistillationSessionForkPort? forkPort;
   final DistillationFallbackPort? fallbackPort;

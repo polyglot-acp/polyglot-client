@@ -16,6 +16,7 @@ import '../../infra/hub_protocol.dart';
 import '../../infra/polyglot_local_api_server.dart';
 import '../../infra/session_tool_node_identity.dart';
 import '../../session/session_controller.dart';
+import '../../session/session_manager.dart';
 import '../../session/slash_command_catalog.dart';
 import '../../session/transcript_models.dart';
 import '../acpd_engine_bridge.dart';

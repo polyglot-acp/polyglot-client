@@ -15,6 +15,7 @@ import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
 /// Live End-to-End Browser Use test (opt-in via `POLYGLOT_LIVE_BROWSER_E2E=1`):

@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import '../../agents/composer_attachment.dart';
 import '../../infra/hub_protocol.dart';
 import '../transcript_models.dart';
-import 'session_mainline_reset.dart';
 
 /// Callback notified whenever a session receives fresh live ACP capabilities,
 /// `configOptions`, tier metadata, or slash commands (for SQLite caching).

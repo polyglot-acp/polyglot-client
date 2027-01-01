@@ -24,6 +24,7 @@ import 'package:polyglot/session/hooks/hook_models.dart';
 import 'package:polyglot/session/hooks/session_hook_pipeline.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/session_manager.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
 import '../helpers/fake_acpd_engine_bridge.dart';

@@ -23,6 +23,7 @@ import '../infra/polyglot_local_api_server.dart';
 import '../knowledge/knowledge_mcp_handler.dart';
 import '../knowledge/knowledge_service.dart';
 import '../session/session_controller.dart';
+import '../session/session_manager.dart';
 import '../session/transcript_models.dart';
 import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
