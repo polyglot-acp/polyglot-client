@@ -39,8 +39,9 @@ IrohPathSnapshot? selectBestDirectPath(
 ///
 /// Serializes outbound writes to prevent frame interleaving, enforces
 /// [maxFrameBytes] on both outbound and inbound frames, and optionally watches
-/// [IrohConnectionHandle.pathsStream] to fail over cleanly if an active Direct
-/// UDP path degrades to Relay-only longer than [degradedGracePeriod].
+/// [IrohConnectionHandle.pathsStream] (including an immediate snapshot check
+/// upon construction) to fail over cleanly if an active Direct UDP path
+/// degrades to Relay-only longer than [degradedGracePeriod].
 final class IrohHubFrameChannel implements HubFrameChannel {
   IrohHubFrameChannel({
     required IrohConnectionHandle connection,
@@ -62,6 +63,20 @@ final class IrohHubFrameChannel implements HubFrameChannel {
            : 'iroh-p2p-${++_nextChannelSeq}',
        _clock = clock ?? _utcNow,
        _reader = IrohStreamReader(controlStream.readChunks()) {
+    if (maxFrameBytes <= 0) {
+      throw ArgumentError.value(
+        maxFrameBytes,
+        'maxFrameBytes',
+        'Must be strictly positive (> 0).',
+      );
+    }
+    if (degradedGracePeriod <= Duration.zero) {
+      throw ArgumentError.value(
+        degradedGracePeriod,
+        'degradedGracePeriod',
+        'Must be greater than zero.',
+      );
+    }
     _currentHealth = HubLinkHealth(
       kind: HubTransportKind.irohP2p,
       connected: !connection.isClosed,
@@ -74,14 +89,35 @@ final class IrohHubFrameChannel implements HubFrameChannel {
       _pathsSub = _connection.pathsStream.listen(
         _handlePathUpdate,
         onError: (Object error, StackTrace _) {
-          unawaited(_handleClosed(reason: 'paths_stream_error: $error'));
+          unawaited(
+            _handleClosed(
+              reason: 'paths_stream_error: $error',
+              closeUnderlying: true,
+            ),
+          );
         },
         onDone: () {
           if (_connection.isClosed) {
-            unawaited(_handleClosed(reason: 'connection_closed'));
+            unawaited(
+              _handleClosed(
+                reason: 'connection_closed',
+                closeUnderlying: closeConnectionOnClose,
+              ),
+            );
           }
         },
       );
+      // Immediately inspect current paths so a Direct -> Relay degradation
+      // that happened during `openBiStream()` before `pathsStream.listen()`
+      // attached can never be missed.
+      final currentPaths = _connection.paths;
+      if (selectBestDirectPath(
+            currentPaths,
+            maxAcceptableRttMs: maxAcceptableRttMs,
+          ) ==
+          null) {
+        _handlePathUpdate(currentPaths);
+      }
     }
     unawaited(_readLoop());
   }
@@ -105,8 +141,7 @@ final class IrohHubFrameChannel implements HubFrameChannel {
   /// Relay-only and failed to recover.
   final Duration degradedGracePeriod;
 
-  /// Whether closing this frame channel also closes the underlying QUIC
-  /// [IrohConnectionHandle].
+  /// Whether [close] also closes the underlying QUIC [IrohConnectionHandle].
   final bool closeConnectionOnClose;
 
   final StreamController<HubEnvelope> _incomingController =
@@ -150,10 +185,17 @@ final class IrohHubFrameChannel implements HubFrameChannel {
     String encodedJson, {
     int maxFrameBytes = kDefaultHubMaxOutboundFrameBytes,
   }) {
+    if (maxFrameBytes <= 0) {
+      throw ArgumentError.value(
+        maxFrameBytes,
+        'maxFrameBytes',
+        'Must be strictly positive (> 0).',
+      );
+    }
     if (!isOpen) {
       throw const HubRelayException('iroh control channel is closed.');
     }
-    final effectiveCap = maxFrameBytes > 0 && maxFrameBytes < this.maxFrameBytes
+    final effectiveCap = maxFrameBytes < this.maxFrameBytes
         ? maxFrameBytes
         : this.maxFrameBytes;
     final Uint8List framed;
@@ -171,7 +213,12 @@ final class IrohHubFrameChannel implements HubFrameChannel {
           await _controlStream.writeBytes(framed);
         })
         .catchError((Object err, StackTrace _) {
-          unawaited(_handleClosed(reason: 'control_write_failed: $err'));
+          unawaited(
+            _handleClosed(
+              reason: 'control_write_failed: $err',
+              closeUnderlying: closeConnectionOnClose,
+            ),
+          );
         });
   }
 
@@ -184,7 +231,7 @@ final class IrohHubFrameChannel implements HubFrameChannel {
     await _handleClosed(
       code: code ?? 0,
       reason: reason,
-      closeUnderlying: true,
+      closeUnderlying: closeConnectionOnClose,
     );
   }
 
@@ -244,7 +291,10 @@ final class IrohHubFrameChannel implements HubFrameChannel {
           maxFrameBytes: maxFrameBytes,
         );
         if (frameBytes == null) {
-          await _handleClosed(reason: 'peer_closed_control_stream');
+          await _handleClosed(
+            reason: 'peer_closed_control_stream',
+            closeUnderlying: closeConnectionOnClose,
+          );
           return;
         }
         final envelope = decodeHubEnvelopeBytes(frameBytes);
@@ -273,7 +323,7 @@ final class IrohHubFrameChannel implements HubFrameChannel {
         }
         await _handleClosed(
           reason: 'control_read_error: $err',
-          closeUnderlying: true,
+          closeUnderlying: closeConnectionOnClose,
         );
       }
     }
@@ -290,7 +340,7 @@ final class IrohHubFrameChannel implements HubFrameChannel {
     int code = 0,
     String? reason,
     bool degraded = false,
-    bool closeUnderlying = false,
+    required bool closeUnderlying,
   }) async {
     if (_closed) {
       await _closeCompleter.future;
@@ -301,14 +351,14 @@ final class IrohHubFrameChannel implements HubFrameChannel {
     _degradedTimer = null;
     unawaited(_pathsSub?.cancel());
     _pathsSub = null;
-    unawaited(_reader.cancel());
+    await _reader.cancel();
 
     try {
       await _controlStream.close(reason);
     } catch (_) {
       // Ignore already-closed QUIC stream teardown errors.
     }
-    if ((closeUnderlying || closeConnectionOnClose) && !_connection.isClosed) {
+    if (closeUnderlying && !_connection.isClosed) {
       try {
         await _connection.close(code: code, reason: reason);
       } catch (_) {
@@ -343,11 +393,26 @@ final class IrohHubFrameChannel implements HubFrameChannel {
 /// file reads and resumable upload chunks directly over [IrohConnectionHandle]
 /// with zero base64 inflation and zero HTTP encapsulation (`PLG-43`).
 final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
-  const IrohBinaryTransferChannel({
+  IrohBinaryTransferChannel({
     required this.connection,
     this.maxHeaderBytes = kDefaultIrohBinaryHeaderMaxBytes,
     this.defaultMaxPayloadBytes = kDefaultIrohBinaryPayloadMaxBytes,
-  });
+  }) {
+    if (maxHeaderBytes <= 0) {
+      throw ArgumentError.value(
+        maxHeaderBytes,
+        'maxHeaderBytes',
+        'Must be strictly positive (> 0).',
+      );
+    }
+    if (defaultMaxPayloadBytes <= 0) {
+      throw ArgumentError.value(
+        defaultMaxPayloadBytes,
+        'defaultMaxPayloadBytes',
+        'Must be strictly positive (> 0).',
+      );
+    }
+  }
 
   /// Active iroh QUIC connection used to open per-transfer data bi-streams.
   final IrohConnectionHandle connection;
@@ -368,10 +433,20 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
     required int offset,
     required List<int> chunkBytes,
     bool isLast = false,
+    Duration? timeout,
     HubRelayCancellationToken? cancelToken,
   }) async {
+    if (offset < 0) {
+      throw ArgumentError.value(offset, 'offset', 'Cannot be negative.');
+    }
     if (cancelToken?.isCancelled ?? false) {
       throw const HubRelayCancelledException();
+    }
+    if (timeout != null && timeout <= Duration.zero) {
+      throw const HubRelayException(
+        'Chunk upload timed out before opening iroh bi-stream.',
+        code: 'timeout',
+      );
     }
     if (connection.isClosed) {
       throw const HubRelayException(
@@ -379,7 +454,7 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
         code: 'connection_closed',
       );
     }
-    if (defaultMaxPayloadBytes > 0 && chunkBytes.length > defaultMaxPayloadBytes) {
+    if (chunkBytes.length > defaultMaxPayloadBytes) {
       throw HubRelayException(
         'Chunk payload (${chunkBytes.length} bytes) exceeds maximum limit ($defaultMaxPayloadBytes bytes).',
         statusCode: 413,
@@ -387,15 +462,54 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
       );
     }
 
-    final stream = await connection.openBiStream();
-    final reader = IrohStreamReader(stream.readChunks());
-    void onCancel() => unawaited(stream.close('cancelled'));
+    var timedOut = false;
+    IrohBiStream? activeStream;
+    IrohStreamReader? reader;
+    Timer? timer;
+    Completer<IrohBiStream>? openCompleter;
+
+    void abortActive(String reason) {
+      final stream = activeStream;
+      if (stream != null) {
+        unawaited(stream.close(reason));
+      }
+    }
+
+    void onCancel() {
+      abortActive('cancelled');
+      final pending = openCompleter;
+      if (pending != null && !pending.isCompleted) {
+        pending.completeError(const HubRelayCancelledException());
+      }
+    }
+
     cancelToken?.addListener(onCancel);
+    if (timeout != null) {
+      timer = Timer(timeout, () {
+        timedOut = true;
+        abortActive('timeout');
+        final pending = openCompleter;
+        if (pending != null && !pending.isCompleted) {
+          pending.completeError(
+            const HubRelayException(
+              'Timed out during iroh chunk upload.',
+              code: 'timeout',
+            ),
+          );
+        }
+      });
+    }
 
     try {
-      if (cancelToken?.isCancelled ?? false) {
-        throw const HubRelayCancelledException();
-      }
+      final stream = await _openBiStreamGuarded(
+        setCompleter: (c) => openCompleter = c,
+        isCancelled: () => cancelToken?.isCancelled ?? false,
+        isTimedOut: () => timedOut,
+        timeoutMessage: 'Timed out opening iroh bi-stream for chunk upload.',
+      );
+      activeStream = stream;
+      reader = IrohStreamReader(stream.readChunks());
+
       final requestHeader = IrohBinaryRequestHeader.transferChunkPut(
         nodeId: nodeId,
         transferId: transferId,
@@ -414,9 +528,11 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
       final responseBytes = await reader.readLengthPrefixedFrame(
         maxFrameBytes: maxHeaderBytes,
       );
-      if (cancelToken?.isCancelled ?? false) {
-        throw const HubRelayCancelledException();
-      }
+      _throwIfCancelledOrTimedOut(
+        cancelToken: cancelToken,
+        timedOut: timedOut,
+        timeoutMessage: 'Timed out waiting for iroh chunk upload response.',
+      );
       if (responseBytes == null) {
         throw const HubRelayException(
           'Peer closed binary transfer stream without sending a response header.',
@@ -443,7 +559,19 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
       );
     } on HubRelayCancelledException {
       rethrow;
+    } on HubRelayException {
+      _throwIfCancelledOrTimedOut(
+        cancelToken: cancelToken,
+        timedOut: timedOut,
+        timeoutMessage: 'Timed out during iroh chunk upload.',
+      );
+      rethrow;
     } on IrohFramingException catch (err) {
+      _throwIfCancelledOrTimedOut(
+        cancelToken: cancelToken,
+        timedOut: timedOut,
+        timeoutMessage: 'Timed out during iroh chunk upload.',
+      );
       throw HubRelayException(
         err.message,
         statusCode: err.code == 'frame_too_large' || err.code == 'payload_too_large'
@@ -451,10 +579,20 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
             : 400,
         code: err.code,
       );
+    } catch (_) {
+      _throwIfCancelledOrTimedOut(
+        cancelToken: cancelToken,
+        timedOut: timedOut,
+        timeoutMessage: 'Timed out during iroh chunk upload.',
+      );
+      rethrow;
     } finally {
+      timer?.cancel();
       cancelToken?.removeListener(onCancel);
-      unawaited(reader.cancel());
-      await stream.close();
+      await reader?.cancel();
+      if (activeStream != null) {
+        await activeStream.close();
+      }
     }
   }
 
@@ -487,8 +625,21 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
         code: 'invalid_payload',
       );
     }
+    if (maxBytes != null && maxBytes <= 0) {
+      throw ArgumentError.value(
+        maxBytes,
+        'maxBytes',
+        'Must be strictly positive (> 0).',
+      );
+    }
     if (cancelToken?.isCancelled ?? false) {
       throw const HubRelayCancelledException();
+    }
+    if (timeout != null && timeout <= Duration.zero) {
+      throw const HubRelayException(
+        'Raw file stream timed out before opening iroh bi-stream.',
+        code: 'timeout',
+      );
     }
     if (connection.isClosed) {
       throw const HubRelayException(
@@ -497,27 +648,56 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
       );
     }
 
-    final effectiveMaxBytes = (maxBytes != null && maxBytes > 0)
-        ? maxBytes
-        : defaultMaxPayloadBytes;
+    final effectiveMaxBytes = maxBytes ?? defaultMaxPayloadBytes;
 
-    final stream = await connection.openBiStream();
-    final reader = IrohStreamReader(stream.readChunks());
     var timedOut = false;
+    IrohBiStream? activeStream;
+    IrohStreamReader? reader;
     Timer? timer;
-    void onCancel() => unawaited(stream.close('cancelled'));
+    Completer<IrohBiStream>? openCompleter;
+
+    void abortActive(String reason) {
+      final stream = activeStream;
+      if (stream != null) {
+        unawaited(stream.close(reason));
+      }
+    }
+
+    void onCancel() {
+      abortActive('cancelled');
+      final pending = openCompleter;
+      if (pending != null && !pending.isCompleted) {
+        pending.completeError(const HubRelayCancelledException());
+      }
+    }
+
     cancelToken?.addListener(onCancel);
     if (timeout != null) {
       timer = Timer(timeout, () {
         timedOut = true;
-        unawaited(stream.close('timeout'));
+        abortActive('timeout');
+        final pending = openCompleter;
+        if (pending != null && !pending.isCompleted) {
+          pending.completeError(
+            const HubRelayException(
+              'Timed out waiting for iroh raw file stream.',
+              code: 'timeout',
+            ),
+          );
+        }
       });
     }
 
     try {
-      if (cancelToken?.isCancelled ?? false) {
-        throw const HubRelayCancelledException();
-      }
+      final stream = await _openBiStreamGuarded(
+        setCompleter: (c) => openCompleter = c,
+        isCancelled: () => cancelToken?.isCancelled ?? false,
+        isTimedOut: () => timedOut,
+        timeoutMessage: 'Timed out opening iroh bi-stream for raw file stream.',
+      );
+      activeStream = stream;
+      reader = IrohStreamReader(stream.readChunks());
+
       final requestHeader = IrohBinaryRequestHeader.fileRawGet(
         nodeId: nodeId,
         path: cleanPath.isNotEmpty ? cleanPath : null,
@@ -538,15 +718,11 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
       final headerBytes = await reader.readLengthPrefixedFrame(
         maxFrameBytes: maxHeaderBytes,
       );
-      if (timedOut) {
-        throw const HubRelayException(
-          'Timed out waiting for iroh raw file stream.',
-          code: 'timeout',
-        );
-      }
-      if (cancelToken?.isCancelled ?? false) {
-        throw const HubRelayCancelledException();
-      }
+      _throwIfCancelledOrTimedOut(
+        cancelToken: cancelToken,
+        timedOut: timedOut,
+        timeoutMessage: 'Timed out waiting for iroh raw file stream.',
+      );
       if (headerBytes == null) {
         throw const HubRelayException(
           'Peer closed raw file stream without sending a response header.',
@@ -576,7 +752,6 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
         );
       }
       if (header.contentLength != null &&
-          effectiveMaxBytes > 0 &&
           header.contentLength! > effectiveMaxBytes) {
         throw HubRelayException(
           'Declared raw file stream (${header.contentLength} bytes) exceeds maximum limit ($effectiveMaxBytes bytes).',
@@ -588,15 +763,21 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
       final payload = await reader.readRemainingBytes(
         maxBytes: effectiveMaxBytes,
       );
-      if (timedOut) {
-        throw const HubRelayException(
-          'Timed out reading iroh raw file stream.',
-          code: 'timeout',
+      _throwIfCancelledOrTimedOut(
+        cancelToken: cancelToken,
+        timedOut: timedOut,
+        timeoutMessage: 'Timed out reading iroh raw file stream.',
+      );
+
+      if (header.contentLength != null &&
+          payload.length != header.contentLength!) {
+        throw IrohFramingException(
+          'Raw file stream length (${payload.length} bytes) did not match declared contentLength (${header.contentLength} bytes).',
+          code: 'truncated_payload',
+          declaredBytes: header.contentLength,
         );
       }
-      if (cancelToken?.isCancelled ?? false) {
-        throw const HubRelayCancelledException();
-      }
+
       return HubRemoteFileBytesResult(
         bytes: payload,
         mimeType: header.contentType,
@@ -606,7 +787,22 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
       );
     } on HubRelayCancelledException {
       rethrow;
+    } on HubRelayException {
+      _throwIfCancelledOrTimedOut(
+        cancelToken: cancelToken,
+        timedOut: timedOut,
+        timeoutMessage: 'Timed out reading iroh raw file stream.',
+      );
+      rethrow;
     } on IrohFramingException catch (err) {
+      _throwIfCancelledOrTimedOut(
+        cancelToken: cancelToken,
+        timedOut: timedOut,
+        timeoutMessage: 'Timed out reading iroh raw file stream.',
+      );
+      if (err.code == 'truncated_payload') {
+        rethrow;
+      }
       throw HubRelayException(
         err.message,
         statusCode: err.code == 'frame_too_large' || err.code == 'payload_too_large'
@@ -614,11 +810,90 @@ final class IrohBinaryTransferChannel implements HubBinaryTransferChannel {
             : 400,
         code: err.code == 'frame_too_large' ? 'payload_too_large' : err.code,
       );
+    } catch (_) {
+      _throwIfCancelledOrTimedOut(
+        cancelToken: cancelToken,
+        timedOut: timedOut,
+        timeoutMessage: 'Timed out reading iroh raw file stream.',
+      );
+      rethrow;
     } finally {
       timer?.cancel();
       cancelToken?.removeListener(onCancel);
-      unawaited(reader.cancel());
-      await stream.close();
+      await reader?.cancel();
+      if (activeStream != null) {
+        await activeStream.close();
+      }
+    }
+  }
+
+  Future<IrohBiStream> _openBiStreamGuarded({
+    required void Function(Completer<IrohBiStream>?) setCompleter,
+    required bool Function() isCancelled,
+    required bool Function() isTimedOut,
+    required String timeoutMessage,
+  }) {
+    if (isCancelled()) {
+      return Future<IrohBiStream>.error(const HubRelayCancelledException());
+    }
+    if (isTimedOut()) {
+      return Future<IrohBiStream>.error(
+        HubRelayException(timeoutMessage, code: 'timeout'),
+      );
+    }
+
+    final completer = Completer<IrohBiStream>();
+    setCompleter(completer);
+
+    Future<IrohBiStream>.sync(() => connection.openBiStream()).then<void>(
+      (stream) {
+        setCompleter(null);
+        if (completer.isCompleted || isCancelled() || isTimedOut()) {
+          // Close late-opened stream immediately to prevent QUIC stream leaks.
+          unawaited(
+            stream.close(isCancelled() ? 'cancelled' : 'timeout'),
+          );
+          if (!completer.isCompleted) {
+            if (isCancelled()) {
+              completer.completeError(const HubRelayCancelledException());
+            } else {
+              completer.completeError(
+                HubRelayException(timeoutMessage, code: 'timeout'),
+              );
+            }
+          }
+          return;
+        }
+        completer.complete(stream);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        setCompleter(null);
+        if (completer.isCompleted) return;
+        if (isCancelled()) {
+          completer.completeError(const HubRelayCancelledException());
+        } else if (isTimedOut()) {
+          completer.completeError(
+            HubRelayException(timeoutMessage, code: 'timeout'),
+          );
+        } else {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
+
+    return completer.future;
+  }
+
+  static void _throwIfCancelledOrTimedOut({
+    required HubRelayCancellationToken? cancelToken,
+    required bool timedOut,
+    required String timeoutMessage,
+  }) {
+    if (cancelToken?.isCancelled ?? false) {
+      throw const HubRelayCancelledException();
+    }
+    if (timedOut) {
+      throw HubRelayException(timeoutMessage, code: 'timeout');
     }
   }
 }

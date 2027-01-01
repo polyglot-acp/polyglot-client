@@ -58,8 +58,12 @@ final class FakeIrohBiStream implements IrohBiStream {
 
   /// Creates a connected pair of in-memory bidirectional QUIC streams.
   static ({FakeIrohBiStream client, FakeIrohBiStream server}) createPair() {
-    final c2s = StreamController<Uint8List>();
-    final s2c = StreamController<Uint8List>();
+    final c2s = StreamController<Uint8List>(
+      onCancel: () => Future<void>.value(),
+    );
+    final s2c = StreamController<Uint8List>(
+      onCancel: () => Future<void>.value(),
+    );
     return (
       client: FakeIrohBiStream._(s2c, c2s),
       server: FakeIrohBiStream._(c2s, s2c),
@@ -184,15 +188,32 @@ final class FakeIrohConnection implements IrohConnectionHandle {
     _pendingAccepted.addLast(stream);
   }
 
+  /// Optional hook intercepting [openBiStream] to script delays, stalls, or
+  /// instant path degradation during stream creation.
+  Future<IrohBiStream> Function(Future<IrohBiStream> Function() defaultOpen)?
+  openBiStreamHook;
+
+  /// Count of currently non-closed bi-streams created or accepted on this
+  /// connection.
+  int get openStreamCount => _openedStreams.where((s) => !s.isClosed).length;
+
   @override
-  Future<IrohBiStream> openBiStream() async {
-    if (_closed || _peer._closed) {
-      throw StateError('Cannot open bi-stream on closed FakeIrohConnection.');
+  Future<IrohBiStream> openBiStream() {
+    Future<IrohBiStream> defaultOpen() async {
+      if (_closed || _peer._closed) {
+        throw StateError('Cannot open bi-stream on closed FakeIrohConnection.');
+      }
+      final pair = FakeIrohBiStream.createPair();
+      _openedStreams.add(pair.client);
+      _peer._enqueueIncomingStream(pair.server);
+      return pair.client;
     }
-    final pair = FakeIrohBiStream.createPair();
-    _openedStreams.add(pair.client);
-    _peer._enqueueIncomingStream(pair.server);
-    return pair.client;
+
+    final hook = openBiStreamHook;
+    if (hook != null) {
+      return hook(defaultOpen);
+    }
+    return defaultOpen();
   }
 
   @override
@@ -291,6 +312,13 @@ final class FakeIrohEndpoint implements IrohEndpointHandle {
     );
     _deliverIncoming(pair.server);
     return pair.server;
+  }
+
+  /// Injects an error event onto [incomingConnections] to verify error handling.
+  void injectIncomingError(Object error) {
+    if (!_incomingController.isClosed) {
+      _incomingController.addError(error);
+    }
   }
 
   @override

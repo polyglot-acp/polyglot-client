@@ -7,12 +7,47 @@ import 'package:polyglot_core/polyglot_core.dart';
 
 import 'iroh_backend.dart';
 
+void _requirePositiveLimit(int limit, String name) {
+  if (limit <= 0) {
+    throw ArgumentError.value(
+      limit,
+      name,
+      'Must be strictly positive (> 0) to enforce memory ceiling.',
+    );
+  }
+}
+
+int? _parseOptionalNonNegativeInt(
+  Map<String, Object?> json,
+  String key,
+) {
+  if (!json.containsKey(key) || json[key] == null) return null;
+  final raw = json[key];
+  if (raw is! num || raw is double && (raw.isNaN || raw.isInfinite || raw != raw.truncateToDouble())) {
+    throw IrohFramingException(
+      'Field "$key" must be a non-negative integer.',
+      code: 'invalid_header',
+    );
+  }
+  final value = raw.toInt();
+  if (value < 0) {
+    throw IrohFramingException(
+      'Field "$key" cannot be negative ($value).',
+      code: 'invalid_header',
+    );
+  }
+  return value;
+}
+
 /// Encodes [payload] with a 4-byte big-endian unsigned length prefix, enforcing
 /// `0 < payload.length <= maxFrameBytes` before allocating the output frame.
+///
+/// Fails closed if [maxFrameBytes] is `<= 0`.
 Uint8List encodeLengthPrefixedBytes(
   List<int> payload, {
   int maxFrameBytes = kMaxIrohControlFrameBytes,
 }) {
+  _requirePositiveLimit(maxFrameBytes, 'maxFrameBytes');
   if (payload.isEmpty) {
     throw const IrohFramingException(
       'Length-prefixed iroh frame payload cannot be empty.',
@@ -20,7 +55,7 @@ Uint8List encodeLengthPrefixedBytes(
       declaredBytes: 0,
     );
   }
-  if (maxFrameBytes > 0 && payload.length > maxFrameBytes) {
+  if (payload.length > maxFrameBytes) {
     throw IrohFramingException(
       'Outbound iroh frame (${payload.length} bytes) exceeds maximum limit ($maxFrameBytes bytes).',
       code: 'frame_too_large',
@@ -41,6 +76,7 @@ Uint8List encodeControlFrame(
   String encodedJson, {
   int maxFrameBytes = kMaxIrohControlFrameBytes,
 }) {
+  _requirePositiveLimit(maxFrameBytes, 'maxFrameBytes');
   final utf8Bytes = utf8.encode(encodedJson);
   return encodeLengthPrefixedBytes(utf8Bytes, maxFrameBytes: maxFrameBytes);
 }
@@ -87,6 +123,10 @@ Map<String, Object?> decodeJsonObjectBytes(Uint8List frameBytes) {
 /// supporting both length-prefixed JSON frames and subsequent raw binary
 /// payload draining without losing trailing bytes across chunk boundaries
 /// (`PLG-43`).
+///
+/// Allocates incrementally as bytes actually arrive so a hostile peer sending
+/// a large 4-byte length prefix followed by immediate EOF cannot trigger
+/// pre-allocation amplification.
 final class IrohStreamReader {
   IrohStreamReader(Stream<Uint8List> chunks)
     : _iterator = StreamIterator<Uint8List>(chunks);
@@ -94,17 +134,20 @@ final class IrohStreamReader {
   final StreamIterator<Uint8List> _iterator;
   Uint8List? _leftover;
   int _leftoverOffset = 0;
+  bool _started = false;
   bool _eof = false;
   bool _cancelled = false;
 
-  /// Reads one 4-byte big-endian length-prefixed frame, validating the declared
-  /// length against [maxFrameBytes] *before* allocating the payload buffer so
-  /// hostile peers cannot trigger OOM.
+  /// Reads one 4-byte big-endian length-prefixed frame, validating
+  /// `maxFrameBytes > 0` and checking the declared length against
+  /// [maxFrameBytes] *before* reading any payload bytes so hostile peers
+  /// cannot trigger OOM.
   ///
   /// Returns `null` on clean EOF before any header byte is read.
   Future<Uint8List?> readLengthPrefixedFrame({
     required int maxFrameBytes,
   }) async {
+    _requirePositiveLimit(maxFrameBytes, 'maxFrameBytes');
     final header = await _readExactBytes(4, allowCleanEofAtStart: true);
     if (header == null) return null;
 
@@ -116,7 +159,7 @@ final class IrohStreamReader {
         declaredBytes: 0,
       );
     }
-    if (maxFrameBytes > 0 && declaredLength > maxFrameBytes) {
+    if (declaredLength > maxFrameBytes) {
       await cancel();
       throw IrohFramingException(
         'Inbound iroh frame ($declaredLength bytes) exceeds maximum limit ($maxFrameBytes bytes).',
@@ -141,8 +184,10 @@ final class IrohStreamReader {
   }
 
   /// Drains all remaining raw binary bytes from the stream up to [maxBytes],
-  /// aborting immediately if the stream exceeds [maxBytes] to prevent OOM.
+  /// failing closed if `maxBytes <= 0` and aborting immediately if the stream
+  /// exceeds [maxBytes] to prevent OOM.
   Future<Uint8List> readRemainingBytes({required int maxBytes}) async {
+    _requirePositiveLimit(maxBytes, 'maxBytes');
     final builder = BytesBuilder(copy: false);
     var total = 0;
 
@@ -151,7 +196,7 @@ final class IrohStreamReader {
           ? _leftover!
           : Uint8List.sublistView(_leftover!, _leftoverOffset);
       total += slice.length;
-      if (maxBytes > 0 && total > maxBytes) {
+      if (total > maxBytes) {
         await cancel();
         throw IrohFramingException(
           'Binary stream payload exceeded maximum limit ($maxBytes bytes).',
@@ -166,6 +211,7 @@ final class IrohStreamReader {
     }
 
     while (!_eof && !_cancelled) {
+      _started = true;
       final hasNext = await _iterator.moveNext();
       if (!hasNext) {
         _eof = true;
@@ -174,7 +220,7 @@ final class IrohStreamReader {
       final chunk = _iterator.current;
       if (chunk.isEmpty) continue;
       total += chunk.length;
-      if (maxBytes > 0 && total > maxBytes) {
+      if (total > maxBytes) {
         await cancel();
         throw IrohFramingException(
           'Binary stream payload exceeded maximum limit ($maxBytes bytes).',
@@ -189,21 +235,28 @@ final class IrohStreamReader {
     return builder.takeBytes();
   }
 
-  /// Cancels the underlying stream subscription cleanly.
-  Future<void> cancel() {
-    if (_cancelled) return Future<void>.value();
+  /// Cancels the underlying stream subscription cleanly, awaiting and catching
+  /// any teardown error from an active stream iterator.
+  Future<void> cancel() async {
+    if (_cancelled) return;
     _cancelled = true;
     _leftover = null;
     _leftoverOffset = 0;
-    unawaited(_iterator.cancel());
-    return Future<void>.value();
+    if (!_started || _eof) return;
+    try {
+      await _iterator.cancel();
+    } catch (_) {
+      // Ignore stream teardown errors from already-aborted QUIC streams.
+    }
   }
 
+  /// Reads exactly [count] bytes incrementally using [BytesBuilder] so memory
+  /// grows strictly with received bytes rather than pre-allocating [count].
   Future<Uint8List?> _readExactBytes(
     int count, {
     required bool allowCleanEofAtStart,
   }) async {
-    final out = Uint8List(count);
+    final builder = BytesBuilder(copy: false);
     var written = 0;
 
     while (written < count) {
@@ -218,6 +271,7 @@ final class IrohStreamReader {
             declaredBytes: count,
           );
         }
+        _started = true;
         final hasNext = await _iterator.moveNext();
         if (!hasNext) {
           _eof = true;
@@ -239,7 +293,13 @@ final class IrohStreamReader {
       final available = _leftover!.length - _leftoverOffset;
       final needed = count - written;
       final take = available < needed ? available : needed;
-      out.setRange(written, written + take, _leftover!, _leftoverOffset);
+      if (_leftoverOffset == 0 && take == _leftover!.length) {
+        builder.add(_leftover!);
+      } else {
+        builder.add(
+          Uint8List.sublistView(_leftover!, _leftoverOffset, _leftoverOffset + take),
+        );
+      }
       written += take;
       _leftoverOffset += take;
       if (_leftoverOffset >= _leftover!.length) {
@@ -248,7 +308,7 @@ final class IrohStreamReader {
       }
     }
 
-    return out;
+    return builder.takeBytes();
   }
 }
 
@@ -286,7 +346,9 @@ final class IrohBinaryRequestHeader {
     this.offset,
     this.isLast = false,
     this.contentLength,
-  }) : nodeId = nodeId.trim(),
+  }) : assert(offset == null || offset >= 0),
+       assert(contentLength == null || contentLength >= 0),
+       nodeId = nodeId.trim(),
        query = Map<String, String>.unmodifiable(query);
 
   /// Builds a `file_raw_get` metadata header for workspace file or entry asset
@@ -334,16 +396,29 @@ final class IrohBinaryRequestHeader {
     required int offset,
     required bool isLast,
     int? contentLength,
-  }) => IrohBinaryRequestHeader(
-    kind: IrohBinaryStreamKind.transferChunkPut,
-    nodeId: nodeId,
-    transferId: transferId.trim(),
-    offset: offset,
-    isLast: isLast,
-    contentLength: contentLength,
-  );
+  }) {
+    if (offset < 0) {
+      throw ArgumentError.value(offset, 'offset', 'Cannot be negative.');
+    }
+    if (contentLength != null && contentLength < 0) {
+      throw ArgumentError.value(
+        contentLength,
+        'contentLength',
+        'Cannot be negative.',
+      );
+    }
+    return IrohBinaryRequestHeader(
+      kind: IrohBinaryStreamKind.transferChunkPut,
+      nodeId: nodeId,
+      transferId: transferId.trim(),
+      offset: offset,
+      isLast: isLast,
+      contentLength: contentLength,
+    );
+  }
 
-  /// Parses an [IrohBinaryRequestHeader] from a decoded JSON object map.
+  /// Parses an [IrohBinaryRequestHeader] from a decoded JSON object map,
+  /// strictly rejecting negative `offset` or `contentLength`.
   factory IrohBinaryRequestHeader.fromJson(Map<String, Object?> json) {
     final kind = IrohBinaryStreamKind.tryFromWire(
       json['kind'] is String ? json['kind']! as String : null,
@@ -377,12 +452,10 @@ final class IrohBinaryRequestHeader {
     final rawTransferId = json['transferId'] is String
         ? (json['transferId']! as String).trim()
         : null;
-    final offset = json['offset'] is num ? (json['offset']! as num).toInt() : null;
-    final contentLength = json['contentLength'] is num
-        ? (json['contentLength']! as num).toInt()
-        : null;
+    final offset = _parseOptionalNonNegativeInt(json, 'offset');
+    final contentLength = _parseOptionalNonNegativeInt(json, 'contentLength');
     if (kind == IrohBinaryStreamKind.transferChunkPut &&
-        (rawTransferId == null || rawTransferId.isEmpty || offset == null || offset < 0)) {
+        (rawTransferId == null || rawTransferId.isEmpty || offset == null)) {
       throw const IrohFramingException(
         'transfer_chunk_put header requires transferId and non-negative offset.',
         code: 'invalid_header',
@@ -452,8 +525,11 @@ final class IrohBinaryResponseHeader {
     this.error,
     this.transferId,
     this.receivedOffset,
-  });
+  }) : assert(contentLength == null || contentLength >= 0),
+       assert(receivedOffset == null || receivedOffset >= 0);
 
+  /// Parses an [IrohBinaryResponseHeader] from a decoded JSON object map,
+  /// strictly rejecting negative `contentLength` or `receivedOffset`.
   factory IrohBinaryResponseHeader.fromJson(Map<String, Object?> json) {
     final statusCode = json['statusCode'] is num
         ? (json['statusCode']! as num).toInt()
@@ -466,26 +542,24 @@ final class IrohBinaryResponseHeader {
     final rawTransferId = json['transferId'] is String
         ? (json['transferId']! as String).trim()
         : null;
+    final contentLength = _parseOptionalNonNegativeInt(json, 'contentLength');
+    final receivedOffset = _parseOptionalNonNegativeInt(json, 'receivedOffset');
     return IrohBinaryResponseHeader(
       statusCode: statusCode,
       contentType:
           rawContentType.isNotEmpty ? rawContentType : 'application/octet-stream',
       etag: (rawEtag != null && rawEtag.isNotEmpty) ? rawEtag : null,
-      contentLength: json['contentLength'] is num
-          ? (json['contentLength']! as num).toInt()
-          : null,
+      contentLength: contentLength,
       notModified: json['notModified'] == true || statusCode == 304,
       error: (rawError != null && rawError.isNotEmpty) ? rawError : null,
       transferId: (rawTransferId != null && rawTransferId.isNotEmpty)
           ? rawTransferId
           : null,
-      receivedOffset: json['receivedOffset'] is num
-          ? (json['receivedOffset']! as num).toInt()
-          : null,
+      receivedOffset: receivedOffset,
     );
   }
 
-  /// HTTP-aligned status code (`200`, `304`, `400`, `403`, `404`, `413`, `500`).
+  /// HTTP-aligned status code (`200`, `304`, `400`, `403`, `404`, `408`, `413`, `429`, `500`).
   final int statusCode;
 
   /// MIME type of the returned raw binary body.

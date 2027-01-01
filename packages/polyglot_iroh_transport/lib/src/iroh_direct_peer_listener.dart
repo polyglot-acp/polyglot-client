@@ -113,6 +113,7 @@ final class _TrackedInboundConnection {
   final String remoteEndpointId;
   final IrohConnectionHandle connection;
   IrohHubFrameChannel? frameChannel;
+  int activeBinaryStreams = 0;
 }
 
 /// Desktop/Mobile host-side inbound QUIC peer listener (`PLG-43`).
@@ -123,9 +124,11 @@ final class _TrackedInboundConnection {
 ///    small-order torsion points/off-curve keys) and checks
 ///    `trustCache.isPublicKeyTrusted(...)`. Untrusted or revoked peers are
 ///    immediately closed with `reason: 'untrusted_peer'`.
-/// 2. Wraps the first accepted bi-stream as [IrohHubFrameChannel] for
-///    `HostPeerRouter` and concurrently dispatches subsequent bi-streams to
-///    [onFileRawGet] and [onTransferChunkPut].
+/// 2. Enforces [controlStreamAcceptTimeout] on the initial control bi-stream,
+///    caps concurrent binary data streams per connection at
+///    [maxConcurrentBinaryStreamsPerConnection] (returning `429` on overflow),
+///    and enforces [binaryStreamReadTimeout] on inbound binary reads to block
+///    slowloris and stream-flood DoS attacks.
 /// 3. Supports live [revokePeer] to immediately disconnect all active inbound
 ///    connections belonging to a revoked public key.
 final class IrohDirectPeerListener {
@@ -138,9 +141,57 @@ final class IrohDirectPeerListener {
     this.maxControlFrameBytes = kMaxIrohControlFrameBytes,
     this.maxBinaryHeaderBytes = kDefaultIrohBinaryHeaderMaxBytes,
     this.maxBinaryPayloadBytes = kDefaultIrohBinaryPayloadMaxBytes,
+    this.maxConcurrentBinaryStreamsPerConnection =
+        kDefaultIrohMaxConcurrentBinaryStreams,
+    this.binaryStreamReadTimeout = kDefaultIrohBinaryStreamReadTimeout,
+    this.controlStreamAcceptTimeout = kDefaultIrohControlStreamAcceptTimeout,
     this.onPeerRejected,
+    this.onIncomingError,
     DateTime Function()? clock,
-  }) : _clock = clock ?? _utcNow;
+  }) : _clock = clock ?? _utcNow {
+    if (maxControlFrameBytes <= 0) {
+      throw ArgumentError.value(
+        maxControlFrameBytes,
+        'maxControlFrameBytes',
+        'Must be strictly positive (> 0).',
+      );
+    }
+    if (maxBinaryHeaderBytes <= 0) {
+      throw ArgumentError.value(
+        maxBinaryHeaderBytes,
+        'maxBinaryHeaderBytes',
+        'Must be strictly positive (> 0).',
+      );
+    }
+    if (maxBinaryPayloadBytes <= 0) {
+      throw ArgumentError.value(
+        maxBinaryPayloadBytes,
+        'maxBinaryPayloadBytes',
+        'Must be strictly positive (> 0).',
+      );
+    }
+    if (maxConcurrentBinaryStreamsPerConnection <= 0) {
+      throw ArgumentError.value(
+        maxConcurrentBinaryStreamsPerConnection,
+        'maxConcurrentBinaryStreamsPerConnection',
+        'Must be strictly positive (> 0).',
+      );
+    }
+    if (binaryStreamReadTimeout <= Duration.zero) {
+      throw ArgumentError.value(
+        binaryStreamReadTimeout,
+        'binaryStreamReadTimeout',
+        'Must be greater than zero.',
+      );
+    }
+    if (controlStreamAcceptTimeout <= Duration.zero) {
+      throw ArgumentError.value(
+        controlStreamAcceptTimeout,
+        'controlStreamAcceptTimeout',
+        'Must be greater than zero.',
+      );
+    }
+  }
 
   static DateTime _utcNow() => DateTime.now().toUtc();
 
@@ -168,8 +219,24 @@ final class IrohDirectPeerListener {
   /// Maximum byte length accepted for an inbound raw binary chunk upload.
   final int maxBinaryPayloadBytes;
 
+  /// Maximum concurrent in-flight binary data streams permitted per inbound
+  /// connection before returning `429 Too Many Requests`.
+  final int maxConcurrentBinaryStreamsPerConnection;
+
+  /// Maximum read duration permitted for an inbound binary data stream header
+  /// and upload body before timing out and closing the stream.
+  final Duration binaryStreamReadTimeout;
+
+  /// Maximum wait for an inbound connection to open its initial control
+  /// bi-stream after QUIC handshake before closing the connection.
+  final Duration controlStreamAcceptTimeout;
+
   /// Optional audit hook called whenever an inbound connection is rejected.
   final void Function(String remoteEndpointId, String reason)? onPeerRejected;
+
+  /// Optional error observer invoked if [IrohEndpointHandle.incomingConnections]
+  /// emits an error event.
+  final void Function(Object error, StackTrace stackTrace)? onIncomingError;
 
   final DateTime Function() _clock;
 
@@ -201,6 +268,9 @@ final class IrohDirectPeerListener {
     _running = true;
     _incomingSub = endpoint.incomingConnections.listen(
       (conn) => unawaited(_handleIncomingConnection(conn)),
+      onError: (Object error, StackTrace stackTrace) {
+        onIncomingError?.call(error, stackTrace);
+      },
       onDone: () {
         _running = false;
       },
@@ -303,8 +373,9 @@ final class IrohDirectPeerListener {
         .add(tracked);
 
     try {
-      // Accept the first bi-stream as the control-plane HubEnvelope channel.
-      final controlStream = await conn.acceptBiStream();
+      // Accept the first bi-stream as the control-plane HubEnvelope channel
+      // within controlStreamAcceptTimeout to prevent half-open connection DoS.
+      final controlStream = await _acceptControlStreamWithTimeout(conn);
       if (controlStream == null ||
           conn.isClosed ||
           _disposed ||
@@ -312,7 +383,9 @@ final class IrohDirectPeerListener {
         if (controlStream != null) {
           await _safeCloseStream(controlStream, reason: 'connection_closed');
         }
-        await _safeCloseConnection(conn, reason: 'connection_closed');
+        if (!conn.isClosed) {
+          await _safeCloseConnection(conn, reason: 'connection_closed');
+        }
         return;
       }
 
@@ -336,7 +409,8 @@ final class IrohDirectPeerListener {
         ),
       );
 
-      // Concurrently accept and dispatch subsequent binary data-plane streams.
+      // Concurrently accept and dispatch subsequent binary data-plane streams,
+      // enforcing maxConcurrentBinaryStreamsPerConnection per connection.
       while (!conn.isClosed && !_disposed) {
         final dataStream = await conn.acceptBiStream();
         if (dataStream == null) break;
@@ -345,8 +419,17 @@ final class IrohDirectPeerListener {
           await _closeTracked(tracked, reason: 'peer_revoked');
           break;
         }
+        if (tracked.activeBinaryStreams >=
+            maxConcurrentBinaryStreamsPerConnection) {
+          unawaited(
+            _rejectOverflowBinaryStream(dataStream),
+          );
+          continue;
+        }
+        tracked.activeBinaryStreams += 1;
         unawaited(
           _handleBinaryDataStream(
+            tracked: tracked,
             stream: dataStream,
             context: IrohInboundBinaryContext(
               remoteEndpointId: remoteEndpointId,
@@ -366,16 +449,94 @@ final class IrohDirectPeerListener {
     }
   }
 
+  Future<IrohBiStream?> _acceptControlStreamWithTimeout(
+    IrohConnectionHandle conn,
+  ) {
+    final completer = Completer<IrohBiStream?>();
+    var settled = false;
+
+    final timer = Timer(controlStreamAcceptTimeout, () {
+      if (settled) return;
+      settled = true;
+      unawaited(
+        _safeCloseConnection(conn, reason: 'control_stream_timeout').then<void>(
+          (_) {
+            if (!completer.isCompleted) {
+              completer.complete(null);
+            }
+          },
+        ),
+      );
+    });
+
+    Future<IrohBiStream?>.sync(() => conn.acceptBiStream()).then<void>(
+      (stream) {
+        if (settled) {
+          if (stream != null) {
+            unawaited(_safeCloseStream(stream, reason: 'control_stream_timeout'));
+          }
+          return;
+        }
+        settled = true;
+        timer.cancel();
+        completer.complete(stream);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (settled) return;
+        settled = true;
+        timer.cancel();
+        completer.completeError(error, stackTrace);
+      },
+    );
+
+    return completer.future;
+  }
+
+  Future<void> _rejectOverflowBinaryStream(IrohBiStream stream) async {
+    try {
+      await _writeErrorResponse(
+        stream,
+        statusCode: 429,
+        error:
+            'Too many concurrent binary streams (limit: $maxConcurrentBinaryStreamsPerConnection).',
+      );
+    } finally {
+      await _safeCloseStream(stream, reason: 'too_many_binary_streams');
+    }
+  }
+
   Future<void> _handleBinaryDataStream({
+    required _TrackedInboundConnection tracked,
     required IrohBiStream stream,
     required IrohInboundBinaryContext context,
   }) async {
     final reader = IrohStreamReader(stream.readChunks());
+    var readTimedOut = false;
+    Timer? readTimer;
+
+    void armReadTimer() {
+      readTimer?.cancel();
+      readTimer = Timer(binaryStreamReadTimeout, () {
+        readTimedOut = true;
+        unawaited(
+          _writeErrorResponse(
+            stream,
+            statusCode: 408,
+            error:
+                'Inbound binary stream read timed out after ${binaryStreamReadTimeout.inMilliseconds} ms.',
+          ).whenComplete(
+            () => _safeCloseStream(stream, reason: 'binary_stream_read_timeout'),
+          ),
+        );
+      });
+    }
+
     try {
+      armReadTimer();
       final headerBytes = await reader.readLengthPrefixedFrame(
         maxFrameBytes: maxBinaryHeaderBytes,
       );
-      if (headerBytes == null) {
+      if (readTimedOut || headerBytes == null) {
         return;
       }
       final request = IrohBinaryRequestHeader.fromJson(
@@ -384,30 +545,47 @@ final class IrohDirectPeerListener {
 
       switch (request.kind) {
         case IrohBinaryStreamKind.fileRawGet:
+          readTimer?.cancel();
+          readTimer = null;
           await _serveFileRawGet(stream, context, request);
         case IrohBinaryStreamKind.transferChunkPut:
-          await _serveTransferChunkPut(stream, reader, context, request);
+          await _serveTransferChunkPut(
+            stream,
+            reader,
+            context,
+            request,
+            cancelReadTimer: () {
+              readTimer?.cancel();
+              readTimer = null;
+            },
+            isReadTimedOut: () => readTimedOut,
+          );
       }
     } on IrohFramingException catch (err) {
+      if (readTimedOut) return;
       final statusCode =
           err.code == 'frame_too_large' || err.code == 'payload_too_large'
           ? 413
           : 400;
       await _writeErrorResponse(stream, statusCode: statusCode, error: err.message);
     } on HubRelayException catch (err) {
+      if (readTimedOut) return;
       await _writeErrorResponse(
         stream,
         statusCode: err.statusCode ?? 400,
         error: err.message,
       );
     } catch (err) {
+      if (readTimedOut) return;
       await _writeErrorResponse(
         stream,
         statusCode: 500,
         error: 'Unhandled binary stream error: $err',
       );
     } finally {
-      unawaited(reader.cancel());
+      readTimer?.cancel();
+      tracked.activeBinaryStreams -= 1;
+      await reader.cancel();
       await _safeCloseStream(stream);
     }
   }
@@ -439,7 +617,6 @@ final class IrohDirectPeerListener {
     if (!response.notModified &&
         response.statusCode >= 200 &&
         response.statusCode < 300 &&
-        effectiveCap > 0 &&
         response.bytes.length > effectiveCap) {
       await _writeErrorResponse(
         stream,
@@ -476,10 +653,13 @@ final class IrohDirectPeerListener {
     IrohBiStream stream,
     IrohStreamReader reader,
     IrohInboundBinaryContext context,
-    IrohBinaryRequestHeader request,
-  ) async {
+    IrohBinaryRequestHeader request, {
+    required void Function() cancelReadTimer,
+    required bool Function() isReadTimedOut,
+  }) async {
     final handler = onTransferChunkPut;
     if (handler == null) {
+      cancelReadTimer();
       await _writeErrorResponse(
         stream,
         statusCode: 501,
@@ -488,8 +668,8 @@ final class IrohDirectPeerListener {
       return;
     }
     if (request.contentLength != null &&
-        maxBinaryPayloadBytes > 0 &&
         request.contentLength! > maxBinaryPayloadBytes) {
+      cancelReadTimer();
       await _writeErrorResponse(
         stream,
         statusCode: 413,
@@ -502,6 +682,18 @@ final class IrohDirectPeerListener {
     final chunkBytes = await reader.readRemainingBytes(
       maxBytes: maxBinaryPayloadBytes,
     );
+    cancelReadTimer();
+    if (isReadTimedOut()) return;
+
+    if (request.contentLength != null &&
+        chunkBytes.length != request.contentLength!) {
+      throw IrohFramingException(
+        'Uploaded chunk length (${chunkBytes.length} bytes) did not match declared contentLength (${request.contentLength} bytes).',
+        code: 'truncated_payload',
+        declaredBytes: request.contentLength,
+      );
+    }
+
     final result = await handler(context, request, chunkBytes);
     final header = IrohBinaryResponseHeader(
       statusCode: 200,

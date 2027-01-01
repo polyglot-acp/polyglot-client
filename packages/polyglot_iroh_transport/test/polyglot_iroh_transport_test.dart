@@ -1125,4 +1125,758 @@ void main() {
       });
     });
   });
+
+  group('Spear x Shield P1/P2 adversarial hardening', () {
+    test('P1-1 & P1-2: rejects 0xFFFFFFFF prefix, maxFrameBytes<=0, negative contentLength/receivedOffset, and 12 MiB EOF amplification', () async {
+      // 0xFFFFFFFF (4 GiB) length prefix rejected immediately before allocation.
+      final maxUint32Header = Uint8List.fromList(<int>[0xff, 0xff, 0xff, 0xff]);
+      final readerMax = IrohStreamReader(Stream<Uint8List>.value(maxUint32Header));
+      await expectLater(
+        () => readerMax.readLengthPrefixedFrame(
+          maxFrameBytes: kMaxIrohControlFrameBytes,
+        ),
+        throwsA(
+          isA<IrohFramingException>().having(
+            (e) => e.code,
+            'code',
+            'frame_too_large',
+          ),
+        ),
+      );
+
+      // 12 MiB declared header + immediate EOF throws truncated_frame without
+      // pre-allocating 12 MiB upfront.
+      final twelveMibEofHeader = Uint8List.fromList(<int>[0x00, 0xc0, 0x00, 0x00]);
+      final readerAmp = IrohStreamReader(
+        Stream<Uint8List>.value(twelveMibEofHeader),
+      );
+      await expectLater(
+        () => readerAmp.readLengthPrefixedFrame(
+          maxFrameBytes: kMaxIrohControlFrameBytes,
+        ),
+        throwsA(
+          isA<IrohFramingException>().having(
+            (e) => e.code,
+            'code',
+            'truncated_frame',
+          ),
+        ),
+      );
+
+      // Fail-closed maxFrameBytes <= 0 and maxBytes <= 0.
+      expect(
+        () => encodeLengthPrefixedBytes(<int>[1], maxFrameBytes: 0),
+        throwsArgumentError,
+      );
+      expect(
+        () => encodeControlFrame('{}', maxFrameBytes: -1),
+        throwsArgumentError,
+      );
+      final readerZero = IrohStreamReader(
+        Stream<Uint8List>.value(Uint8List.fromList(<int>[0, 0, 0, 1, 0x7b])),
+      );
+      await expectLater(
+        () => readerZero.readLengthPrefixedFrame(maxFrameBytes: 0),
+        throwsArgumentError,
+      );
+      await expectLater(
+        () => readerZero.readRemainingBytes(maxBytes: -5),
+        throwsArgumentError,
+      );
+
+      // Negative contentLength / receivedOffset rejected with invalid_header.
+      expect(
+        () => IrohBinaryRequestHeader.fromJson(<String, Object?>{
+          'kind': 'transfer_chunk_put',
+          'nodeId': 'node-1',
+          'transferId': 'xfer_1',
+          'offset': 0,
+          'contentLength': -1,
+        }),
+        throwsA(
+          isA<IrohFramingException>().having(
+            (e) => e.code,
+            'code',
+            'invalid_header',
+          ),
+        ),
+      );
+      expect(
+        () => IrohBinaryResponseHeader.fromJson(<String, Object?>{
+          'statusCode': 200,
+          'contentLength': -10,
+        }),
+        throwsA(
+          isA<IrohFramingException>().having(
+            (e) => e.code,
+            'code',
+            'invalid_header',
+          ),
+        ),
+      );
+      expect(
+        () => IrohBinaryResponseHeader.fromJson(<String, Object?>{
+          'statusCode': 200,
+          'receivedOffset': -1,
+        }),
+        throwsA(
+          isA<IrohFramingException>().having(
+            (e) => e.code,
+            'code',
+            'invalid_header',
+          ),
+        ),
+      );
+    });
+
+    test('P1-1: truncated binary payload vs declared contentLength fails closed on both fetchRawStream and uploadChunk', () {
+      fakeAsync((async) {
+        final backend = FakeIrohTransportBackend();
+        const relayUrl = 'https://relay.example.com/';
+
+        late FakeIrohEndpoint hostEndpoint;
+        late FakeIrohEndpoint mobileEndpoint;
+        late IrohDirectPeerListener listener;
+        var uploadHandlerCalled = 0;
+
+        final hostTrust = PeerTrustCache()
+          ..upsert(
+            PeerTrustRecord(
+              nodeId: 'node-mobile-1',
+              deviceId: 'dev-mobile-1',
+              peerPublicKey: kTestPeerKeyBeta,
+              irohEndpointId: kTestPeerKeyBeta,
+              trustedAt: _t0,
+            ),
+          );
+        final mobileTrust = PeerTrustCache()
+          ..upsert(
+            PeerTrustRecord(
+              nodeId: 'node-desktop-1',
+              deviceId: 'dev-desktop-1',
+              peerPublicKey: kTestPeerKeyAlpha,
+              irohEndpointId: kTestPeerKeyAlpha,
+              trustedAt: _t0,
+            ),
+          );
+
+        unawaited(() async {
+          hostEndpoint = (await backend.bind(
+            const IrohEndpointConfig(
+              endpointId: kTestPeerKeyAlpha,
+              customRelayUrl: relayUrl,
+            ),
+          )) as FakeIrohEndpoint;
+          mobileEndpoint = (await backend.bind(
+            const IrohEndpointConfig(
+              endpointId: kTestPeerKeyBeta,
+              customRelayUrl: relayUrl,
+            ),
+          )) as FakeIrohEndpoint;
+          listener = IrohDirectPeerListener(
+            endpoint: hostEndpoint,
+            trustCache: hostTrust,
+            onPeerConnected: (_) {},
+            onFileRawGet: (ctx, req) async => IrohBinaryFileGetResponse(
+              statusCode: 200,
+              contentType: 'application/octet-stream',
+              // Declares 100 bytes but only sends 12 bytes (truncated stream!).
+              contentLength: 100,
+              bytes: Uint8List(12),
+            ),
+            onTransferChunkPut: (ctx, req, bytes) async {
+              uploadHandlerCalled += 1;
+              return HubFileTransferChunkResult(
+                transferId: req.transferId!,
+                receivedOffset: req.offset! + bytes.length,
+              );
+            },
+          )..start();
+        }());
+        async.flushMicrotasks();
+
+        final connector = IrohHubTransportConnector(
+          endpoint: mobileEndpoint,
+          trustCache: mobileTrust,
+          customRelayUrl: relayUrl,
+          clock: () => _t0.add(async.elapsed),
+        );
+
+        HubBoundLink? link;
+        unawaited(
+          connector
+              .connect(
+                PeerRouteCandidate.fromTrustRecord(
+                  mobileTrust.byNodeId('node-desktop-1')!,
+                ),
+                trigger: ProbeTrigger.startup,
+              )
+              .then((v) => link = v),
+        );
+        async.flushMicrotasks();
+        expect(link, isNotNull);
+
+        // 1. fetchRawStream rejects truncated response (declared 100, got 12).
+        Object? fetchErr;
+        unawaited(
+          link!.binaryChannel!
+              .fetchRawStream(nodeId: 'node-desktop-1', path: 'truncated.bin')
+              .then<void>((_) {}, onError: (Object e) => fetchErr = e),
+        );
+        async.flushMicrotasks();
+        expect(
+          fetchErr,
+          isA<IrohFramingException>().having(
+            (e) => e.code,
+            'code',
+            'truncated_payload',
+          ),
+        );
+
+        // 2. Raw truncated transfer_chunk_put (declared 50, sends 5) returns 400
+        //    and NEVER invokes onTransferChunkPut.
+        final clientConn = (link!.frameChannel as IrohHubFrameChannel).connection;
+        IrohBinaryResponseHeader? uploadResp;
+        unawaited(() async {
+          final stream = await clientConn.openBiStream();
+          final reqHeader = IrohBinaryRequestHeader.transferChunkPut(
+            nodeId: 'node-desktop-1',
+            transferId: 'xfer_trunc',
+            offset: 0,
+            isLast: true,
+            contentLength: 50,
+          );
+          await stream.writeBytes(reqHeader.encodeFrame());
+          await stream.writeBytes(Uint8List(5));
+          await stream.finish();
+          final reader = IrohStreamReader(stream.readChunks());
+          final respBytes = await reader.readLengthPrefixedFrame(
+            maxFrameBytes: kDefaultIrohBinaryHeaderMaxBytes,
+          );
+          uploadResp = IrohBinaryResponseHeader.fromJson(
+            decodeJsonObjectBytes(respBytes!),
+          );
+          await reader.cancel();
+          await stream.close();
+        }());
+        async.flushMicrotasks();
+        expect(uploadResp, isNotNull);
+        expect(uploadResp!.statusCode, equals(400));
+        expect(uploadHandlerCalled, equals(0));
+
+        unawaited(link!.close());
+        unawaited(listener.dispose());
+        unawaited(hostEndpoint.close());
+        unawaited(mobileEndpoint.close());
+        async.flushMicrotasks();
+      });
+    });
+
+    test('P1-4: IrohBinaryTransferChannel openBiStream and mid-stream cancel/timeout map cleanly with zero leaked streams', () {
+      fakeAsync((async) {
+        final pair = FakeIrohConnection.createPair(
+          clientEndpointId: kTestPeerKeyBeta,
+          serverEndpointId: kTestPeerKeyAlpha,
+        );
+        final binary = IrohBinaryTransferChannel(connection: pair.client);
+
+        // 1. Timeout while openBiStream() itself is stalled + late resolution closes stream.
+        Completer<IrohBiStream>? stalledOpen;
+        pair.client.openBiStreamHook = (defaultOpen) {
+          stalledOpen = Completer<IrohBiStream>();
+          Timer(const Duration(seconds: 5), () async {
+            final lateStream = await defaultOpen();
+            stalledOpen!.complete(lateStream);
+          });
+          return stalledOpen!.future;
+        };
+
+        Object? openTimeoutErr;
+        unawaited(
+          binary
+              .fetchRawStream(
+                nodeId: 'node-desktop-1',
+                path: 'slow.bin',
+                timeout: const Duration(seconds: 1),
+              )
+              .then<void>((_) {}, onError: (Object e) => openTimeoutErr = e),
+        );
+        async.elapse(const Duration(seconds: 1));
+        expect(
+          openTimeoutErr,
+          isA<HubRelayException>().having((e) => e.code, 'code', 'timeout'),
+        );
+        // Advance past 5s when late openBiStream resolves -> late stream is immediately closed!
+        async.elapse(const Duration(seconds: 5));
+        expect(pair.client.openStreamCount, equals(0));
+
+        // 2. Cancel via cancelToken while openBiStream() is pending.
+        final cancelDuringOpen = HubRelayCancellationToken();
+        pair.client.openBiStreamHook = (defaultOpen) => Completer<IrohBiStream>().future;
+        Object? openCancelErr;
+        unawaited(
+          binary
+              .uploadChunk(
+                nodeId: 'node-desktop-1',
+                transferId: 'xfer_cancel_open',
+                offset: 0,
+                chunkBytes: <int>[1, 2, 3],
+                cancelToken: cancelDuringOpen,
+              )
+              .then<void>((_) {}, onError: (Object e) => openCancelErr = e),
+        );
+        async.flushMicrotasks();
+        cancelDuringOpen.cancel();
+        async.flushMicrotasks();
+        expect(openCancelErr, isA<HubRelayCancelledException>());
+
+        // 3. Mid-body timeout & mid-body cancel map cleanly (never 400 truncated_frame!).
+        final midPair = FakeIrohConnection.createPair(
+          clientEndpointId: kTestPeerKeyBeta,
+          serverEndpointId: kTestPeerKeyAlpha,
+        );
+        final midBinary = IrohBinaryTransferChannel(connection: midPair.client);
+        final cancelMidBody = HubRelayCancellationToken();
+        Object? midCancelErr;
+        unawaited(() async {
+          final serverStream = await midPair.server.acceptBiStream();
+          final serverReader = IrohStreamReader(serverStream!.readChunks());
+          await serverReader.readLengthPrefixedFrame(
+            maxFrameBytes: kDefaultIrohBinaryHeaderMaxBytes,
+          );
+          // Send 200 header declaring 100 bytes + only 10 bytes, then stall.
+          const respHeader = IrohBinaryResponseHeader(
+            statusCode: 200,
+            contentLength: 100,
+          );
+          await serverStream.writeBytes(respHeader.encodeFrame());
+          await serverStream.writeBytes(Uint8List(10));
+        }());
+        unawaited(
+          midBinary
+              .fetchRawStream(
+                nodeId: 'node-desktop-1',
+                path: 'mid_cancel.bin',
+                cancelToken: cancelMidBody,
+              )
+              .then<void>((_) {}, onError: (Object e) => midCancelErr = e),
+        );
+        async.flushMicrotasks();
+        cancelMidBody.cancel();
+        async.flushMicrotasks();
+        expect(midCancelErr, isA<HubRelayCancelledException>());
+
+        Object? midTimeoutErr;
+        unawaited(() async {
+          final serverStream = await midPair.server.acceptBiStream();
+          final serverReader = IrohStreamReader(serverStream!.readChunks());
+          await serverReader.readLengthPrefixedFrame(
+            maxFrameBytes: kDefaultIrohBinaryHeaderMaxBytes,
+          );
+          const respHeader = IrohBinaryResponseHeader(
+            statusCode: 200,
+            contentLength: 100,
+          );
+          await serverStream.writeBytes(respHeader.encodeFrame());
+          await serverStream.writeBytes(Uint8List(10));
+        }());
+        unawaited(
+          midBinary
+              .fetchRawStream(
+                nodeId: 'node-desktop-1',
+                path: 'mid_timeout.bin',
+                timeout: const Duration(milliseconds: 500),
+              )
+              .then<void>((_) {}, onError: (Object e) => midTimeoutErr = e),
+        );
+        async.elapse(const Duration(milliseconds: 500));
+        expect(
+          midTimeoutErr,
+          isA<HubRelayException>().having((e) => e.code, 'code', 'timeout'),
+        );
+        expect(midPair.client.openStreamCount, equals(0));
+
+        unawaited(midPair.client.close());
+        unawaited(pair.client.close());
+        async.flushMicrotasks();
+      });
+    });
+
+    test('P1-5 & P2-6: stalled openBiStream budget timeout, instant post-upgrade degradation, revocation TOCTOU & connector validation', () {
+      fakeAsync((async) {
+        final backend = FakeIrohTransportBackend();
+        const relayUrl = 'https://relay.example.com/';
+
+        late FakeIrohEndpoint hostEndpoint;
+        late FakeIrohEndpoint mobileEndpoint;
+        unawaited(() async {
+          hostEndpoint = (await backend.bind(
+            const IrohEndpointConfig(
+              endpointId: kTestPeerKeyAlpha,
+              customRelayUrl: relayUrl,
+            ),
+          )) as FakeIrohEndpoint;
+          mobileEndpoint = (await backend.bind(
+            const IrohEndpointConfig(
+              endpointId: kTestPeerKeyBeta,
+              customRelayUrl: relayUrl,
+            ),
+          )) as FakeIrohEndpoint;
+        }());
+        async.flushMicrotasks();
+
+        // Constructor validation rejects empty ALPN and invalid customRelayUrl.
+        expect(
+          () => IrohHubTransportConnector(endpoint: mobileEndpoint, alpn: '  '),
+          throwsArgumentError,
+        );
+        expect(
+          () => IrohHubTransportConnector(
+            endpoint: mobileEndpoint,
+            customRelayUrl: 'ftp://relay.example.com/',
+          ),
+          throwsArgumentError,
+        );
+
+        final trust = PeerTrustCache()
+          ..upsert(
+            PeerTrustRecord(
+              nodeId: 'node-desktop-1',
+              deviceId: 'dev-desktop-1',
+              peerPublicKey: kTestPeerKeyAlpha,
+              irohEndpointId: kTestPeerKeyAlpha,
+              trustedAt: _t0,
+            ),
+          );
+        final connector = IrohHubTransportConnector(
+          endpoint: mobileEndpoint,
+          trustCache: trust,
+          customRelayUrl: relayUrl,
+          degradedGracePeriod: const Duration(seconds: 2),
+          clock: () => _t0.add(async.elapsed),
+        );
+        final candidate = PeerRouteCandidate.fromTrustRecord(
+          trust.byNodeId('node-desktop-1')!,
+        );
+
+        // Non-positive timeout refused before dialing.
+        Object? zeroBudgetErr;
+        unawaited(
+          connector
+              .connect(
+                candidate,
+                trigger: ProbeTrigger.manual,
+                timeout: Duration.zero,
+              )
+              .then<void>((_) {}, onError: (Object e) => zeroBudgetErr = e),
+        );
+        async.flushMicrotasks();
+        expect(zeroBudgetErr, isA<IrohDirectUpgradeTimeoutException>());
+        expect(mobileEndpoint.dialCalls, isEmpty);
+
+        // Scenario A: Direct upgrade succeeds, but openBiStream() stalls > remaining budget -> closes conn + late stream!
+        backend.dialPlan = (dialer, call) async => (
+          initialPaths: <IrohPathSnapshot>[
+            IrohPathSnapshot(
+              isDirect: true,
+              rttMs: 10,
+              remoteAddr: '198.51.100.42:4433',
+              observedAt: _t0.add(async.elapsed),
+            ),
+          ],
+          onConnected: (FakeIrohConnection c) {
+            c.openBiStreamHook = (defaultOpen) {
+              final late = Completer<IrohBiStream>();
+              Timer(const Duration(seconds: 4), () {
+                // Simulate late stream creation even after timeout.
+                final pair = FakeIrohBiStream.createPair();
+                late.complete(pair.client);
+              });
+              return late.future;
+            };
+          },
+          overrideRemoteEndpointId: null,
+        );
+
+        Object? openStallErr;
+        unawaited(
+          connector
+              .connect(candidate, trigger: ProbeTrigger.startup)
+              .then<void>((_) {}, onError: (Object e) => openStallErr = e),
+        );
+        async.elapse(const Duration(seconds: 3));
+        expect(openStallErr, isA<IrohDirectUpgradeTimeoutException>());
+        expect(mobileEndpoint.openConnectionCount, equals(0));
+        async.elapse(const Duration(seconds: 2));
+
+        // Scenario B: Direct path degrades to Relay DURING openBiStream() before
+        // IrohHubFrameChannel attaches pathsStream.listen -> must detect immediately and fail over!
+        backend.dialPlan = (dialer, call) async => (
+          initialPaths: <IrohPathSnapshot>[
+            IrohPathSnapshot(
+              isDirect: true,
+              rttMs: 12,
+              remoteAddr: '198.51.100.42:4433',
+              observedAt: _t0.add(async.elapsed),
+            ),
+          ],
+          onConnected: (FakeIrohConnection c) {
+            c.openBiStreamHook = (defaultOpen) async {
+              // Path drops back to Relay-only right during openBiStream()!
+              c.emitPaths(<IrohPathSnapshot>[
+                IrohPathSnapshot(
+                  isDirect: false,
+                  rttMs: 130,
+                  relayUrl: relayUrl,
+                  observedAt: _t0.add(async.elapsed),
+                ),
+              ]);
+              return defaultOpen();
+            };
+          },
+          overrideRemoteEndpointId: null,
+        );
+
+        HubBoundLink? degradedLink;
+        unawaited(
+          connector
+              .connect(candidate, trigger: ProbeTrigger.manual)
+              .then((v) => degradedLink = v),
+        );
+        async.flushMicrotasks();
+        expect(degradedLink, isNotNull);
+        final channel = degradedLink!.frameChannel as IrohHubFrameChannel;
+        expect(channel.currentHealth.degraded, isTrue);
+        // After degradedGracePeriod (2s), automatically closes and signals failover!
+        async.elapse(const Duration(seconds: 2));
+        expect(degradedLink!.isOpen, isFalse);
+        expect(
+          channel.currentHealth.failureReason,
+          equals('direct_path_degraded_timeout'),
+        );
+
+        // Scenario C: Revocation TOCTOU during Direct upgrade closes connection immediately.
+        backend.dialPlan = (dialer, call) async => (
+          initialPaths: <IrohPathSnapshot>[
+            IrohPathSnapshot(
+              isDirect: false,
+              rttMs: 90,
+              relayUrl: relayUrl,
+              observedAt: _t0.add(async.elapsed),
+            ),
+          ],
+          onConnected: (FakeIrohConnection c) {
+            Timer(const Duration(milliseconds: 500), () {
+              // Peer gets revoked right before Direct path arrives!
+              trust.revokeByNodeId('node-desktop-1', revocationEpoch: 10);
+              c.emitPaths(<IrohPathSnapshot>[
+                IrohPathSnapshot(
+                  isDirect: true,
+                  rttMs: 15,
+                  remoteAddr: '198.51.100.42:4433',
+                  observedAt: _t0.add(async.elapsed),
+                ),
+              ]);
+            });
+          },
+          overrideRemoteEndpointId: null,
+        );
+
+        Object? revokedErr;
+        unawaited(
+          connector
+              .connect(candidate, trigger: ProbeTrigger.manual)
+              .then<void>((_) {}, onError: (Object e) => revokedErr = e),
+        );
+        async.elapse(const Duration(milliseconds: 600));
+        expect(
+          revokedErr,
+          isA<IrohTransportException>().having((e) => e.code, 'code', 'peer_revoked'),
+        );
+        expect(mobileEndpoint.openConnectionCount, equals(0));
+
+        unawaited(hostEndpoint.close());
+        unawaited(mobileEndpoint.close());
+        async.flushMicrotasks();
+      });
+    });
+
+    test('P1-3, P2-8, P2-9: listener concurrency cap (429), slowloris read timeout, control stream timeout, incoming error guard & closeConnectionOnClose=false', () {
+      fakeAsync((async) {
+        final backend = FakeIrohTransportBackend();
+        const relayUrl = 'https://relay.example.com/';
+
+        late FakeIrohEndpoint hostEndpoint;
+        late FakeIrohEndpoint mobileEndpoint;
+        final incomingErrors = <Object>[];
+        final pendingGetCompleters = <Completer<IrohBinaryFileGetResponse>>[];
+
+        final hostTrust = PeerTrustCache()
+          ..upsert(
+            PeerTrustRecord(
+              nodeId: 'node-mobile-1',
+              deviceId: 'dev-mobile-1',
+              peerPublicKey: kTestPeerKeyBeta,
+              irohEndpointId: kTestPeerKeyBeta,
+              trustedAt: _t0,
+            ),
+          );
+        final mobileTrust = PeerTrustCache()
+          ..upsert(
+            PeerTrustRecord(
+              nodeId: 'node-desktop-1',
+              deviceId: 'dev-desktop-1',
+              peerPublicKey: kTestPeerKeyAlpha,
+              irohEndpointId: kTestPeerKeyAlpha,
+              trustedAt: _t0,
+            ),
+          );
+
+        late IrohDirectPeerListener listener;
+        unawaited(() async {
+          hostEndpoint = (await backend.bind(
+            const IrohEndpointConfig(
+              endpointId: kTestPeerKeyAlpha,
+              customRelayUrl: relayUrl,
+            ),
+          )) as FakeIrohEndpoint;
+          mobileEndpoint = (await backend.bind(
+            const IrohEndpointConfig(
+              endpointId: kTestPeerKeyBeta,
+              customRelayUrl: relayUrl,
+            ),
+          )) as FakeIrohEndpoint;
+          listener = IrohDirectPeerListener(
+            endpoint: hostEndpoint,
+            trustCache: hostTrust,
+            maxConcurrentBinaryStreamsPerConnection: 2,
+            binaryStreamReadTimeout: const Duration(seconds: 2),
+            controlStreamAcceptTimeout: const Duration(seconds: 3),
+            onPeerConnected: (_) {},
+            onIncomingError: (err, _) => incomingErrors.add(err),
+            onFileRawGet: (ctx, req) {
+              final c = Completer<IrohBinaryFileGetResponse>();
+              pendingGetCompleters.add(c);
+              return c.future;
+            },
+          )..start();
+        }());
+        async.flushMicrotasks();
+
+        // 1. P2-8: incomingConnections error is safely routed to onIncomingError.
+        hostEndpoint.injectIncomingError(StateError('transient quic accept err'));
+        async.flushMicrotasks();
+        expect(incomingErrors, hasLength(1));
+
+        // 2. P1-3: controlStreamAcceptTimeout closes silent peer that never opens control stream.
+        final silentConn = hostEndpoint.injectInboundFrom(
+          remoteEndpointId: kTestPeerKeyBeta,
+        );
+        async.elapse(const Duration(seconds: 3));
+        expect(silentConn.isClosed, isTrue);
+        expect(silentConn.closeReason, equals('control_stream_timeout'));
+        expect(listener.activeConnectionCount, equals(0));
+
+        // 3. P1-3: maxConcurrentBinaryStreamsPerConnection == 2 rejects 3rd stream with 429.
+        final connector = IrohHubTransportConnector(
+          endpoint: mobileEndpoint,
+          trustCache: mobileTrust,
+          customRelayUrl: relayUrl,
+          clock: () => _t0.add(async.elapsed),
+        );
+        HubBoundLink? link;
+        unawaited(
+          connector
+              .connect(
+                PeerRouteCandidate.fromTrustRecord(
+                  mobileTrust.byNodeId('node-desktop-1')!,
+                ),
+                trigger: ProbeTrigger.startup,
+              )
+              .then((v) => link = v),
+        );
+        async.flushMicrotasks();
+        expect(link, isNotNull);
+
+        // Launch 2 in-flight binary fetches (occupying both slots).
+        unawaited(
+          link!.binaryChannel!.fetchRawStream(nodeId: 'node-desktop-1', path: 'a.bin'),
+        );
+        unawaited(
+          link!.binaryChannel!.fetchRawStream(nodeId: 'node-desktop-1', path: 'b.bin'),
+        );
+        async.flushMicrotasks();
+        expect(pendingGetCompleters, hasLength(2));
+
+        // 3rd concurrent binary fetch must immediately fail with 429!
+        Object? overflowErr;
+        unawaited(
+          link!.binaryChannel!
+              .fetchRawStream(nodeId: 'node-desktop-1', path: 'c.bin')
+              .then<void>((_) {}, onError: (Object e) => overflowErr = e),
+        );
+        async.flushMicrotasks();
+        expect(
+          overflowErr,
+          isA<HubRelayException>().having((e) => e.statusCode, 'statusCode', 429),
+        );
+        expect(pendingGetCompleters, hasLength(2));
+
+        // Release both in-flight fetches.
+        for (final c in pendingGetCompleters) {
+          c.complete(IrohBinaryFileGetResponse(statusCode: 200, bytes: Uint8List(4)));
+        }
+        async.flushMicrotasks();
+
+        // 4. P1-3: Slowloris inbound binary stream that sends nothing times out after 2s with 408.
+        final clientConn = (link!.frameChannel as IrohHubFrameChannel).connection;
+        IrohBinaryResponseHeader? slowlorisResp;
+        unawaited(() async {
+          final slowStream = await clientConn.openBiStream();
+          final reader = IrohStreamReader(slowStream.readChunks());
+          final respBytes = await reader.readLengthPrefixedFrame(
+            maxFrameBytes: kDefaultIrohBinaryHeaderMaxBytes,
+          );
+          if (respBytes != null) {
+            slowlorisResp = IrohBinaryResponseHeader.fromJson(
+              decodeJsonObjectBytes(respBytes),
+            );
+          }
+          await reader.cancel();
+          await slowStream.close();
+        }());
+        async.elapse(const Duration(seconds: 2));
+        expect(slowlorisResp, isNotNull);
+        expect(slowlorisResp!.statusCode, equals(408));
+
+        // 5. P2-9: IrohHubFrameChannel(closeConnectionOnClose: false).close() keeps connection open!
+        final standalonePair = FakeIrohConnection.createPair(
+          clientEndpointId: kTestPeerKeyBeta,
+          serverEndpointId: kTestPeerKeyAlpha,
+        );
+        IrohHubFrameChannel? nonOwningChannel;
+        unawaited(() async {
+          final ctrl = await standalonePair.client.openBiStream();
+          nonOwningChannel = IrohHubFrameChannel(
+            connection: standalonePair.client,
+            controlStream: ctrl,
+            pinnedNodeId: 'node-desktop-1',
+            monitorDirectPath: false,
+            closeConnectionOnClose: false,
+          );
+          await nonOwningChannel!.close(0, 'channel_only_close');
+        }());
+        async.flushMicrotasks();
+        expect(nonOwningChannel!.isOpen, isFalse);
+        expect(standalonePair.client.isClosed, isFalse);
+
+        unawaited(standalonePair.client.close());
+        unawaited(link!.close());
+        unawaited(listener.dispose());
+        unawaited(hostEndpoint.close());
+        unawaited(mobileEndpoint.close());
+        async.flushMicrotasks();
+      });
+    });
+  });
 }

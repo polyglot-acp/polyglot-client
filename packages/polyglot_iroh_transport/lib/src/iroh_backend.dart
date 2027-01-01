@@ -33,6 +33,18 @@ const int kDefaultIrohBinaryPayloadMaxBytes = 50 * 1024 * 1024;
 /// path degrades to Relay-only before closing and signaling fallback to Relay WS.
 const Duration kDefaultIrohDegradedGracePeriod = Duration(seconds: 3);
 
+/// Default ceiling on concurrent in-flight binary data streams per inbound
+/// peer connection to prevent stream-flood DoS (`PLG-43`).
+const int kDefaultIrohMaxConcurrentBinaryStreams = 8;
+
+/// Default per-stream read timeout enforced by `IrohDirectPeerListener` on
+/// inbound binary data streams to mitigate slowloris stalls (`PLG-43`).
+const Duration kDefaultIrohBinaryStreamReadTimeout = Duration(seconds: 30);
+
+/// Default timeout an inbound QUIC connection is given after handshake to open
+/// its initial control-plane bi-stream before being closed (`PLG-43`).
+const Duration kDefaultIrohControlStreamAcceptTimeout = Duration(seconds: 5);
+
 /// Base exception thrown by the `polyglot_iroh_transport` plugin (`PLG-43`).
 base class IrohTransportException implements Exception {
   const IrohTransportException(this.message, {this.code});
