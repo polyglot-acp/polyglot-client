@@ -4130,6 +4130,25 @@ class AppLocalizationsZh extends AppLocalizations {
   String get relayShareNodeSubtitle => '向同一 Hub 上其他已配对设备广播本机项目、会话与待审批请求。';
 
   @override
+  String get relayIrohRelayUrlTitle => '直连 P2P 中继（iroh，可选）';
+
+  @override
+  String get relayIrohRelayUrlSubtitle =>
+      '用于 QUIC UDP 打洞的自托管 https:// iroh-relay 地址；留空则关闭。';
+
+  @override
+  String get relayIrohRelayUrlHint => 'https://relay.example.com';
+
+  @override
+  String get relayIrohRelayUrlSaveButton => '保存';
+
+  @override
+  String get relayIrohRelayUrlSavedNotice => '直连 P2P iroh 中继地址已更新。';
+
+  @override
+  String get relayIrohRelayUrlInvalidError => '请输入包含有效主机的 https:// 地址，或留空以关闭。';
+
+  @override
   String relayPairedAs(String deviceName, String deviceId) {
     return '已配对：$deviceName（$deviceId）';
   }

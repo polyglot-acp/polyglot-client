@@ -289,6 +289,18 @@ final class DesktopPeerIdentity {
   /// Defensive copy of the 32-byte raw Ed25519 public key.
   Uint8List get publicKeyBytes => Uint8List.fromList(_publicKey);
 
+  /// Exports the 32-byte private Ed25519 seed as 64 lowercase hex characters
+  /// strictly for binding co-located in-process peer transports (such as the
+  /// local `iroh` QUIC endpoint in `PLG-43`) so `irohEndpointId == peerPublicKey`.
+  ///
+  /// Throws [StateError] if [zeroize] has already wiped this identity.
+  String exportSeedHexForTransport() {
+    if (_zeroized) {
+      throw StateError('DesktopPeerIdentity has been zeroized.');
+    }
+    return _bytesToLowerHex(_seed);
+  }
+
   /// Overwrites the in-memory 32-byte private Ed25519 seed buffer with zeros
   /// and prevents any further signing calls on this instance (`PLG-41`).
   void zeroize() {
@@ -437,6 +449,26 @@ final class DesktopPeerIdentityStore {
   DesktopPeerIdentity? _cached;
   Future<DesktopPeerIdentity>? _inflightLoad;
   int _generation = 0;
+  final Set<void Function()> _listeners = <void Function()>{};
+
+  /// Registers a listener invoked whenever the cached identity is loaded for
+  /// the first time, rotated, or cleared (`PLG-43`).
+  void addListener(void Function() listener) {
+    _listeners.add(listener);
+  }
+
+  /// Unregisters a previously registered identity change listener.
+  void removeListener(void Function() listener) {
+    _listeners.remove(listener);
+  }
+
+  void _notifyListeners() {
+    if (_listeners.isEmpty) return;
+    final snapshot = _listeners.toList(growable: false);
+    for (final listener in snapshot) {
+      listener();
+    }
+  }
 
   /// Synchronously returns the cached [DesktopPeerIdentity] once loaded, or
   /// `null` if [loadOrCreate] has not completed yet.
@@ -490,6 +522,7 @@ final class DesktopPeerIdentityStore {
           );
         }
         _cached = identity;
+        _notifyListeners();
         return identity;
       }
     }
@@ -536,6 +569,7 @@ final class DesktopPeerIdentityStore {
     final previous = _cached;
     _cached = identity;
     previous?.zeroize();
+    _notifyListeners();
     return identity;
   }
 
@@ -548,6 +582,7 @@ final class DesktopPeerIdentityStore {
     _cached = null;
     previous?.zeroize();
     await _protector.deleteSecret(secretKey);
+    _notifyListeners();
   }
 }
 

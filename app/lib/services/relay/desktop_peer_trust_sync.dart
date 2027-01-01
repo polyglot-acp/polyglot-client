@@ -529,6 +529,7 @@ final class DesktopPeerTrustSync {
                 ? existing.lanAddrsBySubnet
                 : const <String, List<String>>{},
             irohEndpointId: keyUnchanged ? existing.irohEndpointId : null,
+            irohRelayUrl: keyUnchanged ? existing.irohRelayUrl : null,
             revocationEpoch: serverEpoch,
             trustedAt: now,
           ),
@@ -624,6 +625,10 @@ final class DesktopPeerTrustSync {
       if (hints.irohEndpointId != null &&
           hints.irohEndpointId != updated.irohEndpointId) {
         updated = updated.copyWith(irohEndpointId: hints.irohEndpointId);
+      }
+      if (hints.irohRelayUrl != null &&
+          hints.irohRelayUrl != updated.irohRelayUrl) {
+        updated = updated.copyWith(irohRelayUrl: hints.irohRelayUrl);
       }
       if (hints.certFingerprint != null &&
           updated.certFingerprint == null) {

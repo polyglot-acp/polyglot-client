@@ -312,6 +312,8 @@ final class PeerRouteCandidate {
 
   String? get irohEndpointId => directHints?.irohEndpointId;
 
+  String? get irohRelayUrl => directHints?.irohRelayUrl;
+
   String? get certFingerprint => directHints?.certFingerprint;
 }
 

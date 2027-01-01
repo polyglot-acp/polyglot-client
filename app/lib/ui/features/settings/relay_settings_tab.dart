@@ -41,6 +41,7 @@ final class RelaySettingsTab extends StatefulWidget {
 
 final class _RelaySettingsTabState extends State<RelaySettingsTab> {
   late final TextEditingController _serverUrlController;
+  late final TextEditingController _irohRelayUrlController;
   late final TextEditingController _pairingCodeController;
   late final TextEditingController _deviceNameController;
   late final TextEditingController _nodeSearchController;
@@ -64,6 +65,9 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
       text: settings.hubRelayUrl.isNotEmpty
           ? settings.hubRelayUrl
           : 'http://127.0.0.1:8787',
+    );
+    _irohRelayUrlController = TextEditingController(
+      text: settings.irohRelayUrl,
     );
     _pairingCodeController = TextEditingController();
     _deviceNameController = TextEditingController(
@@ -92,6 +96,7 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
   @override
   void dispose() {
     _serverUrlController.dispose();
+    _irohRelayUrlController.dispose();
     _pairingCodeController.dispose();
     _deviceNameController.dispose();
     _nodeSearchController.dispose();
@@ -217,6 +222,39 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
       final minted = await widget.hubRelayService.mintPairingCode();
       if (!mounted) return;
       setState(() => _mintedCode = minted);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _noticeTone = SettingsTone.danger;
+        _notice = err.toString();
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _saveIrohRelayUrl() async {
+    if (_busy) return;
+    final raw = _irohRelayUrlController.text.trim();
+    if (AppSettings.tryNormalizeIrohRelayUrl(raw) == null) {
+      setState(() {
+        _noticeTone = SettingsTone.danger;
+        _notice = context.l10n.relayIrohRelayUrlInvalidError;
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    try {
+      await widget.hubRelayService.setIrohRelayUrl(raw);
+      if (!mounted) return;
+      _irohRelayUrlController.text = widget.settingsService.settings.irohRelayUrl;
+      setState(() {
+        _noticeTone = SettingsTone.success;
+        _notice = context.l10n.relayIrohRelayUrlSavedNotice;
+      });
     } catch (err) {
       if (!mounted) return;
       setState(() {
@@ -407,6 +445,46 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
                       value: settings.hubRelayShareLocalNode,
                       onChanged: (v) =>
                           unawaited(relay.setShareLocalNode(v)),
+                    ),
+                    const SettingsCardDivider(),
+                    Text(
+                      l10n.relayIrohRelayUrlTitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      l10n.relayIrohRelayUrlSubtitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SettingsTextField(
+                            controller: _irohRelayUrlController,
+                            hintText: l10n.relayIrohRelayUrlHint,
+                            leadingIcon: Icons.hub_outlined,
+                            mono: true,
+                            showClear: true,
+                            onSubmitted: (_) => unawaited(_saveIrohRelayUrl()),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SettingsButton(
+                          label: l10n.relayIrohRelayUrlSaveButton,
+                          icon: Icons.check_rounded,
+                          onTap: _busy
+                              ? null
+                              : () => unawaited(_saveIrohRelayUrl()),
+                        ),
+                      ],
                     ),
                     const SettingsCardDivider(),
                     Row(
