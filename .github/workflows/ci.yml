@@ -136,7 +136,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: subosito/flutter-action@v2
+      - id: flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
@@ -198,6 +199,14 @@ jobs:
       - name: Analyze app (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: flutter analyze --fatal-infos
+      - name: Cache Flutter test compilation artifacts
+        id: flutter-test-cache
+        uses: actions/cache@v4
+        with:
+          path: app/build/test_cache
+          key: flutter-test-cache-v1-${{ steps.flutter.outputs.CACHE-KEY }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/lib/**', 'app/test/**', 'packages/**/lib/**') }}
+          restore-keys: |
+            flutter-test-cache-v1-${{ steps.flutter.outputs.CACHE-KEY }}-${{ hashFiles('app/pubspec.lock') }}-
       - name: Test (only if tests exist)
         run: if [ -d test ]; then flutter test; else echo "No tests (see ADR 0004)"; fi
       - name: Checkout polyglot_guard tooling
