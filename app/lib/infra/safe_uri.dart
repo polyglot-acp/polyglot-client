@@ -1,5 +1,4 @@
 /// Defensive URI component helpers for streaming & untrusted URLs.
-/// Benchmark iteration: 9 (PLG-65 warm-cache timing probe).
 ///
 /// Origin: PLG-21 — Dart's [Uri.tryParse] accepts syntactically valid URIs that
 /// contain incomplete or malformed UTF-8 percent-encoding (e.g. mid-stream
