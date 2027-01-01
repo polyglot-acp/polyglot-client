@@ -4,8 +4,6 @@ import '../../agents/composer_attachment.dart';
 import '../../infra/hub_protocol.dart';
 import '../../session/hub_catalog_mapper.dart';
 import '../../session/remote_catalog_state.dart';
-import '../../session/runtime/session_mainline_reset.dart'
-    show MainlineResetOutcome;
 import '../../session/transcript_models.dart';
 
 /// Standalone Turn Graph & Side-Branch Remote RPC collaborator (`ADR 0007`,

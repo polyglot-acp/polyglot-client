@@ -2,7 +2,7 @@ import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart' show immutable;
 
 import '../infra/hub_protocol.dart';
-import 'transcript_models.dart';
+import 'session_diff_models.dart';
 
 /// Immutable image asset metadata discovered from a fetched `DetailKind.image`
 /// detail part (`ADR 0007 §4.6`), used for on-demand HTTP binary viewing via
@@ -187,7 +187,7 @@ final class RemoteApprovalDetailState {
   );
 }
 
-/// Immutable per-session catalog overlay attached to [SessionSnapshot] for
+/// Immutable per-session catalog overlay attached to `SessionSnapshot` for
 /// remote mirrored sessions (`ADR 0007`), keeping local FFI models clean while
 /// exposing catalog summaries, on-demand detail states, paginated approval
 /// states, and on-demand `session.diffs.read` results to UI widgets.

@@ -1,35 +1,7 @@
 import '../transcript_models.dart';
 import 'session_runtime_host.dart';
 
-/// Summary returned by `SessionController.resetMainline` describing the
-/// cascading tombstones applied and the newly advanced `mainlineEpoch`.
-///
-/// Origin: ADR 0007 (Multi-Branch & Mainline Reset).
-final class MainlineResetOutcome {
-  const MainlineResetOutcome({
-    required this.anchorEntryId,
-    required this.previousEpoch,
-    required this.mainlineEpoch,
-    required this.detachedEntryIds,
-    required this.detachedBranchIds,
-    this.unlandedBranchIds = const <String>[],
-    this.noOp = false,
-  });
-
-  final String anchorEntryId;
-  final int previousEpoch;
-  final int mainlineEpoch;
-  final List<String> detachedEntryIds;
-  final List<String> detachedBranchIds;
-
-  /// Surviving branches reverted from `landed` -> `active` because their
-  /// mainline `summaryEntryId` was detached by this reset (`#14`).
-  final List<String> unlandedBranchIds;
-
-  /// `true` when no entries or branches were affected and epoch/undo state
-  /// remained untouched (`#15`).
-  final bool noOp;
-}
+export '../transcript_models.dart' show MainlineResetOutcome;
 
 typedef _BranchResetBackup = ({
   SideBranchStatus status,
