@@ -26,8 +26,11 @@ final class LocalApiMcpProtocol {
     required this.resolveLocalNodeIdentity,
     required this.getRemoteMcpForwarder,
     required this.getRemoteNodesProvider,
+    this.getExternalMcpBridge = _noExternalMcpBridge,
     this.loadMcpProtocolSpec = AcpdFfiService.tryLoadSharedMcpProtocolSpec,
   });
+
+  static ExternalMcpBridgeBinding? _noExternalMcpBridge() => null;
 
   final String serverName;
   final PolyglotLocalApiDelegate delegate;
@@ -35,6 +38,7 @@ final class LocalApiMcpProtocol {
   final LocalNodeIdentity Function() resolveLocalNodeIdentity;
   final RemoteMcpToolForwarder? Function() getRemoteMcpForwarder;
   final RemoteNodesSummaryProvider? Function() getRemoteNodesProvider;
+  final ExternalMcpBridgeBinding? Function() getExternalMcpBridge;
   final AcpdMcpProtocolSpec? Function() loadMcpProtocolSpec;
 
   /// Extracts verified caller `(sessionId, branchId)` from an authenticated
@@ -151,7 +155,12 @@ final class LocalApiMcpProtocol {
             (spec != null && spec.defaultProtocolVersion.trim().isNotEmpty)
             ? spec.defaultProtocolVersion
             : kFallbackLocalApiMcpProtocolVersion;
-        final instructions = spec?.instructions.trim();
+        final baseInstructions = spec?.instructions.trim() ?? '';
+        final hasExternalMcp = getExternalMcpBridge() != null;
+        final combinedInstructions = _composeInstructions(
+          baseInstructions,
+          includeExternalMcp: hasExternalMcp,
+        );
         return <String, Object?>{
           'jsonrpc': '2.0',
           'id': id,
@@ -166,8 +175,8 @@ final class LocalApiMcpProtocol {
               'name': serverName,
               'version': delegate.appVersion,
             },
-            if (instructions != null && instructions.isNotEmpty)
-              'instructions': spec!.instructions,
+            if (combinedInstructions != null && combinedInstructions.isNotEmpty)
+              'instructions': combinedInstructions,
           },
         };
 
@@ -186,6 +195,7 @@ final class LocalApiMcpProtocol {
             'tools': buildLocalApiMcpToolDefinitions(
               loadMcpProtocolSpec(),
               extensions: extensions,
+              includeExternalMcpTools: getExternalMcpBridge() != null,
             ),
           },
         };
@@ -268,11 +278,19 @@ final class LocalApiMcpProtocol {
     String? callerSessionId,
     String? callerBranchId,
   }) async {
+    final localIdentity = resolveLocalNodeIdentity();
+    final isExternalMcpTool =
+        toolName == kToolExternalMcpSearch || toolName == kToolExternalMcpCall;
     final rawTargetNodeId = args['nodeId'] is String
         ? (args['nodeId']! as String).trim()
         : '';
-    final localIdentity = resolveLocalNodeIdentity();
-    final isRemote = localIdentity.isRemote(rawTargetNodeId);
+    // External MCP tools are strictly local-keyring Data Plane tools; never
+    // forward remotely (passing `nodeId` is rejected by schema validation).
+    final isRemote =
+        !isExternalMcpTool && localIdentity.isRemote(rawTargetNodeId);
+    final localNodeId = localIdentity.pairedDeviceId.isNotEmpty
+        ? localIdentity.pairedDeviceId
+        : localIdentity.localEngineNodeId;
 
     var resp = isRemote
         ? await _forwardRemoteTool(
@@ -284,6 +302,7 @@ final class LocalApiMcpProtocol {
         : await _executeLocalOrExtensionTool(
             toolName: toolName,
             args: args,
+            callerNodeId: localNodeId,
             callerSessionId: callerSessionId,
             callerBranchId: callerBranchId,
           );
@@ -333,6 +352,7 @@ final class LocalApiMcpProtocol {
   Future<LocalApiResponse?> _executeLocalOrExtensionTool({
     required String toolName,
     required Map<String, Object?> args,
+    String? callerNodeId,
     String? callerSessionId,
     String? callerBranchId,
   }) async {
@@ -340,8 +360,10 @@ final class LocalApiMcpProtocol {
       delegate: delegate,
       toolName: toolName,
       args: args,
+      callerNodeId: callerNodeId,
       callerSessionId: callerSessionId,
       callerBranchId: callerBranchId,
+      externalMcpBridge: getExternalMcpBridge(),
     );
     for (final ext in extensions) {
       if (resp != null) break;
@@ -353,6 +375,22 @@ final class LocalApiMcpProtocol {
       );
     }
     return resp;
+  }
+
+  static String? _composeInstructions(
+    String baseInstructions, {
+    required bool includeExternalMcp,
+  }) {
+    if (!includeExternalMcp) {
+      return baseInstructions.isEmpty ? null : baseInstructions;
+    }
+    if (baseInstructions.contains(kToolExternalMcpSearch)) {
+      return baseInstructions;
+    }
+    if (baseInstructions.isEmpty) {
+      return kExternalMcpAdditionalInstructions;
+    }
+    return '$baseInstructions\n\n$kExternalMcpAdditionalInstructions';
   }
 
   static Map<String, Object?> _unknownToolError(Object id, String? toolName) =>

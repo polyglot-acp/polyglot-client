@@ -11,6 +11,7 @@ import '../../knowledge/knowledge_service.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';
+import '../../services/external_mcp_service.dart';
 import '../../services/local_api_service.dart';
 import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
@@ -440,6 +441,168 @@ final class ShellCrossSessionApprovalOverlay extends StatelessWidget {
                 onJumpToSession: onJumpToSession,
                 onDecide: (decision) =>
                     localApiService.resolveDispatch(current.id, decision),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Floating bottom approval card for pending external MCP tool challenges
+/// emitted by `polyglot-keyring` (`PLG-9`).
+final class ShellExternalMcpApprovalOverlay extends StatelessWidget {
+  const ShellExternalMcpApprovalOverlay({
+    super.key,
+    required this.externalMcpService,
+  });
+
+  final ExternalMcpService externalMcpService;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<List<PendingExternalMcpApproval>>(
+      valueListenable: externalMcpService.pendingApprovals,
+      builder: (context, approvals, _) {
+        if (approvals.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        final current = approvals.first;
+        final challenge = current.challenge;
+        final colors = context.colors;
+        final accent = challenge.destructive
+            ? colors.statusDanger
+            : colors.accentPrimary;
+
+        return Positioned(
+          left: 24,
+          right: 24,
+          bottom: 20,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 660),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(16, 13, 16, 13),
+                decoration: BoxDecoration(
+                  color: colors.bgElevated,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: accent.withValues(alpha: 0.55)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.28),
+                      blurRadius: 24,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          challenge.destructive
+                              ? Icons.warning_amber_rounded
+                              : Icons.extension_outlined,
+                          size: 16,
+                          color: accent,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'External MCP Approval · ${challenge.connectorId}/${challenge.toolName}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textPrimary,
+                              size: 13,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (challenge.destructive) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.statusDanger.withValues(
+                                alpha: 0.14,
+                              ),
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              'DESTRUCTIVE',
+                              style: PolyglotTypography.monoBadge(
+                                colors.statusDanger,
+                                size: 9.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (approvals.length > 1) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            '+${approvals.length - 1} more',
+                            style: PolyglotTypography.mono(
+                              colors.textMuted,
+                              size: 10.5,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      challenge.summary,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 12,
+                        weight: FontWeight.w400,
+                      ).copyWith(height: 1.4),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: () => externalMcpService.resolveApproval(
+                            current.id,
+                            false,
+                          ),
+                          child: Text(
+                            'Deny',
+                            style: PolyglotTypography.uiLabel(
+                              colors.textSecondary,
+                              size: 12,
+                              weight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: () => externalMcpService.resolveApproval(
+                            current.id,
+                            true,
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: accent,
+                            foregroundColor: colors.accentOnPrimary,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                          ),
+                          child: const Text('Approve Once'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

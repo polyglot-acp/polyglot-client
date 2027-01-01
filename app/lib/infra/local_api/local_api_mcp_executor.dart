@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:polyglot_core/polyglot_core.dart';
+
 import 'local_api_contracts.dart';
 
 /// Stateless local MCP tool executor shared between the loopback Streamable
@@ -9,7 +11,8 @@ final class LocalApiMcpExecutor {
   const LocalApiMcpExecutor._();
 
   /// Dispatches a local built-in `polyglot_*` MCP tool invocation against
-  /// [delegate]. Returns `null` when [toolName] is not a built-in local tool.
+  /// [delegate] (and optional [externalMcpBridge] for `polyglot_external_mcp_*`).
+  /// Returns `null` when [toolName] is not a built-in local tool.
   static Future<LocalApiResponse?> execute({
     required PolyglotLocalApiDelegate delegate,
     required String toolName,
@@ -17,7 +20,18 @@ final class LocalApiMcpExecutor {
     String? callerNodeId,
     String? callerSessionId,
     String? callerBranchId,
+    ExternalMcpBridgeBinding? externalMcpBridge,
   }) async {
+    final externalResp = await _executeExternalMcpTool(
+      bridge: externalMcpBridge,
+      toolName: toolName,
+      args: args,
+      callerNodeId: callerNodeId,
+      callerSessionId: callerSessionId,
+      callerBranchId: callerBranchId,
+    );
+    if (externalResp != null) return externalResp;
+
     final projectResp = await _executeProjectTool(delegate, toolName, args);
     if (projectResp != null) return projectResp;
 
@@ -44,6 +58,81 @@ final class LocalApiMcpExecutor {
     }
 
     return null;
+  }
+
+  static Future<LocalApiResponse?> _executeExternalMcpTool({
+    required ExternalMcpBridgeBinding? bridge,
+    required String toolName,
+    required Map<String, Object?> args,
+    String? callerNodeId,
+    String? callerSessionId,
+    String? callerBranchId,
+  }) async {
+    if (toolName != kToolExternalMcpSearch &&
+        toolName != kToolExternalMcpCall) {
+      return null;
+    }
+    if (bridge == null) return null;
+
+    final dispatcher = bridge.getDispatcher();
+    if (dispatcher == null) {
+      final detail =
+          bridge.getUnavailableMessage?.call()?.trim() ??
+          'Local polyglot-keyring gateway is unavailable.';
+      return LocalApiResponse(
+        statusCode: HttpStatus.serviceUnavailable,
+        body: <String, Object?>{
+          'ok': false,
+          'code': 'vault_unavailable',
+          'error': detail,
+        },
+      );
+    }
+
+    final effectiveNodeId =
+        (callerNodeId != null && callerNodeId.trim().isNotEmpty)
+        ? callerNodeId.trim()
+        : 'local';
+    final caller =
+        bridge.resolveCallerContext?.call(
+          callerNodeId: effectiveNodeId,
+          callerSessionId: callerSessionId,
+          callerBranchId: callerBranchId,
+        ) ??
+        ExternalMcpCallerContext(
+          nodeId: effectiveNodeId,
+          sessionId: callerSessionId,
+          bypassPermissions: false,
+          readOnly: callerBranchId != null && callerBranchId.trim().isNotEmpty,
+        );
+
+    final ExternalMcpDispatchResult result;
+    if (toolName == kToolExternalMcpSearch) {
+      result = await dispatcher.handleSearch(
+        callerNodeId: caller.nodeId,
+        callerSessionId: caller.sessionId,
+        callerProviderId: caller.providerId,
+        callerBypassPermissions: caller.bypassPermissions,
+        callerReadOnly: caller.readOnly,
+        args: args,
+      );
+    } else {
+      result = await dispatcher.handleCall(
+        callerNodeId: caller.nodeId,
+        callerSessionId: caller.sessionId,
+        callerProviderId: caller.providerId,
+        callerBypassPermissions: caller.bypassPermissions,
+        callerReadOnly: caller.readOnly,
+        args: args,
+        requestApproval: bridge.onApprovalRequired != null
+            ? (challenge) => bridge.onApprovalRequired!(
+                challenge: challenge,
+                callerSessionId: caller.sessionId,
+              )
+            : null,
+      );
+    }
+    return LocalApiResponse(statusCode: result.statusCode, body: result.body);
   }
 
   static Future<LocalApiResponse?> _executeProjectTool(

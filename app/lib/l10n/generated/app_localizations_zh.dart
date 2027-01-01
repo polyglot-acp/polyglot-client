@@ -5287,4 +5287,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String promptQueueChildWakeupLabel(String title) {
     return '子会话回传 · $title';
   }
+
+  @override
+  String get settingsTabExternalMcp => '外部 MCP';
+
+  @override
+  String get settingsSubtitleExternalMcp =>
+      '由本地密钥环隔离的外部 MCP 连接器、OAuth 2.1 / API 密钥与工具策略';
 }

@@ -6,10 +6,11 @@ Lowest layer inside `app/lib/` owning local persistence, transport codecs, loopb
 - Local infrastructure utilities (`storage_models.dart`, `host_memory_governance.dart`, `desktop_peer_identity_store.dart`, `safe_uri.dart`, JSON store, app paths, rolling logs, diagnostics bundles) and `acpd-ffi` native runtime bootstrap (`acpd_ffi_service.dart`).
 - Wire protocol and sync compatibility shims (`hub_protocol.dart`, `hub_sync.dart`, `http_client_factory.dart`) re-exporting `packages/polyglot_core`.
 - Loopback MCP and local HTTP control servers (`127.0.0.1:0`, entry shell `polyglot_local_api_server.dart`, extension interface `local_mcp_extension.dart`, and acyclic collaborators in [`local_api/`](local_api/README.md)).
+- Local external MCP credential gateway sidecar (`keyring/` — [`keyring_sidecar_service.dart`](keyring/keyring_sidecar_service.dart)) managing Desktop `polyglot-keyring serve` with strictly separated Control/Data loopback clients (`PLG-9`).
 - Desktop system adapters (process execution, Git worktree inspection, file preview loaders, CEF/CDP browser engines, Computer Use engines, Quick Prompt IPC, window/clipboard/notification bridges).
 
 ## Target Subdomains (Incremental Move-on-Touch)
-`storage/` · `browser/` · `computer_use/` · `local_api/` · `mcp/` · `hub/` · `quick_prompt/` · `desktop/`
+`storage/` · `browser/` · `computer_use/` · `keyring/` *(existing)* · `local_api/` · `mcp/` · `hub/` · `quick_prompt/` · `desktop/`
 
 ## Exclusion Boundaries (Must NOT Enter)
 - **No upward imports:** Must not import `session/`, `services/`, or `ui/` (enforced at 0 violations by `app/test/architecture_boundary_test.dart`).

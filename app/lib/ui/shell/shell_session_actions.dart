@@ -22,6 +22,7 @@ import '../../services/app_settings.dart';
 import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
 import '../../services/computer_use_service.dart';
+import '../../services/external_mcp_service.dart';
 import '../../services/hooks_config_service.dart';
 import '../../services/hub_relay_service.dart';
 import '../../services/pet_runtime_service.dart';
@@ -1017,6 +1018,7 @@ Future<void> openShellSettingsDialog({
   required BuiltInBrowserService? browserService,
   required ComputerUseService? computerUseService,
   required PetRuntimeService? petRuntimeService,
+  ExternalMcpManagerPort? externalMcpService,
   required HubRelayService? hubRelayService,
   required Stream<List<String>> droppedFilesStream,
   required WebChipYamlPluginManager? webChipYamlPluginManager,
@@ -1044,6 +1046,7 @@ Future<void> openShellSettingsDialog({
   browserService: browserService,
   computerUseService: computerUseService,
   petRuntimeService: petRuntimeService,
+  externalMcpService: externalMcpService,
   hubRelayService: hubRelayService,
   droppedFilesStream: droppedFilesStream,
   webChipYamlPluginManager: webChipYamlPluginManager,

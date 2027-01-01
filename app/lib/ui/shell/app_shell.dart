@@ -20,6 +20,7 @@ import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
 import '../../services/composer_history_service.dart';
 import '../../services/computer_use_service.dart';
+import '../../services/external_mcp_service.dart';
 import '../../services/hooks_config_service.dart';
 import '../../services/hub_relay_service.dart';
 import '../../services/local_api_service.dart';
@@ -81,6 +82,7 @@ final class AppShell extends StatefulWidget {
     this.webChipYamlPluginManager,
     this.computerUseService,
     this.petRuntimeService,
+    this.externalMcpService,
     this.hubRelayService,
     this.localApiService,
     this.knowledgeService,
@@ -103,6 +105,7 @@ final class AppShell extends StatefulWidget {
   final WebChipYamlPluginManager? webChipYamlPluginManager;
   final ComputerUseService? computerUseService;
   final PetRuntimeService? petRuntimeService;
+  final ExternalMcpService? externalMcpService;
   final HubRelayService? hubRelayService;
   final PolyglotLocalApiService? localApiService;
   final KnowledgeService? knowledgeService;
@@ -1114,6 +1117,7 @@ final class _AppShellState extends State<AppShell> {
         browserService: widget.browserService,
         computerUseService: widget.computerUseService,
         petRuntimeService: widget.petRuntimeService,
+        externalMcpService: widget.externalMcpService,
         hubRelayService: widget.hubRelayService,
         droppedFilesStream: _dropBridge.droppedPaths,
         webChipYamlPluginManager: widget.webChipYamlPluginManager,
@@ -1445,6 +1449,10 @@ final class _AppShellState extends State<AppShell> {
                           localApiService: widget.localApiService!,
                           onJumpToSession: (id) =>
                               widget.sessionManager.selectSession(id),
+                        ),
+                      if (widget.externalMcpService != null)
+                        ShellExternalMcpApprovalOverlay(
+                          externalMcpService: widget.externalMcpService!,
                         ),
                       CommandPaletteOverlay(
                         isOpen: _layout.paletteOpen,

@@ -5533,4 +5533,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String promptQueueChildWakeupLabel(String title) {
     return 'Child update · $title';
   }
+
+  @override
+  String get settingsTabExternalMcp => 'External MCP';
+
+  @override
+  String get settingsSubtitleExternalMcp =>
+      'Local keyring-isolated external MCP connectors, OAuth 2.1 / API keys, and tool policies';
 }

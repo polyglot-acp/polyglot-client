@@ -19,6 +19,7 @@ Pure-Dart, desktop-free package hosting Polyglot Hub Protocol v1, host-free `Hub
   - `hub_client_transport.dart` + `hub_client_rpc.dart` — Host-free Relay Hub client transport managing WebSocket lifecycle, exponential backoff reconnect, heartbeat watchdog, correlated RPC waiters, node presence/inventory state, and canonical client RPCs.
   - `streaming_delta_coalescer.dart` — Fixed-cadence streaming delta coalescer (`StreamingDeltaCoalescer`, `HubMirrorChangeEvent`, `kDefaultStreamingCoalesceWindow`) and canonical plan-step parser (`parsePlanSteps`) (ADR 0012).
 - **Security primitives (`src/security/`):** `WorkspacePathGuard` canonical symlink-safe workspace path confinement helper (ADR 0012).
+- **External MCP Keyring Protocol (`src/keyring/`):** Pure-Dart `keyring-protocol-v1` wire models (`keyring_protocol_types.dart`), strict two-plane Control/Data RPC clients (`LoopbackHttpKeyringClient`, `UdsKeyringClient` in `keyring_client.dart`), and stateless `ExternalMcpGatewayDispatcher` (`keyring_external_mcp_handler.dart`) shared by Desktop and Mobile (`PLG-9`).
 - **Shared domain models (`src/models/`):** `GoalPromptFormat` / `GoalOutcome`, `PendingQuestionPrompt` / `UserQuestion*`, and `AgentStateEvent` / `AgentStateEventBus`.
 - **Lifecycle hook schemas & crypto (`src/hooks/`):** `ProtocolHookEvent`, `HookSubscription`, `HostHookInvokePayload`, `HostHookResultPayload`, `LifecycleHookRunner`, `HookConfigDocument`, `HookRuleConfig`, `HookRuleMatcher`, `HookExecutionRecord`, `WorkspaceHookTrustEntry`, and pure-Dart `HookCrypto` (SHA-256 / HMAC-SHA256).
 

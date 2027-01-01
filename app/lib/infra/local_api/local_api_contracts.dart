@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:polyglot_core/polyglot_core.dart';
+
 /// Structured response returned by [PolyglotLocalApiDelegate] methods and
 /// translated into either HTTP+JSON REST responses or MCP tool results.
 final class LocalApiResponse {
@@ -212,3 +214,65 @@ typedef RemoteMcpToolForwarder =
 /// Callback returning online remote peer nodes and local node identity for the
 /// `polyglot_list_nodes` MCP tool.
 typedef RemoteNodesSummaryProvider = Map<String, Object?> Function();
+
+/// Trusted host-verified permission context for an external MCP tool call
+/// (`PLG-8` / `PLG-9`). Authored exclusively from server-side session state,
+/// never from untrusted agent tool arguments.
+final class ExternalMcpCallerContext {
+  const ExternalMcpCallerContext({
+    required this.nodeId,
+    this.sessionId,
+    this.providerId,
+    this.bypassPermissions = false,
+    this.readOnly = false,
+  });
+
+  final String nodeId;
+  final String? sessionId;
+  final String? providerId;
+  final bool bypassPermissions;
+  final bool readOnly;
+}
+
+/// Callback resolving host-verified session permission context for an external
+/// MCP invocation (`PLG-9`).
+typedef ExternalMcpCallerContextResolver =
+    ExternalMcpCallerContext Function({
+      required String callerNodeId,
+      String? callerSessionId,
+      String? callerBranchId,
+    });
+
+/// Callback requesting interactive host user approval for a challenged external
+/// MCP tool call (`PLG-9`).
+typedef ExternalMcpApprovalCallback =
+    Future<bool> Function({
+      required KeyringApprovalChallenge challenge,
+      String? callerSessionId,
+    });
+
+/// Binding mounted onto [PolyglotLocalApiServer] to serve
+/// `polyglot_external_mcp_search` and `polyglot_external_mcp_call` through the
+/// local `polyglot-keyring` gateway (`PLG-9`).
+final class ExternalMcpBridgeBinding {
+  const ExternalMcpBridgeBinding({
+    required this.getDispatcher,
+    this.resolveCallerContext,
+    this.onApprovalRequired,
+    this.getUnavailableMessage,
+  });
+
+  /// Returns the active [ExternalMcpGatewayDispatcher], or `null` when the
+  /// local `polyglot-keyring` sidecar is unavailable.
+  final ExternalMcpGatewayDispatcher? Function() getDispatcher;
+
+  /// Optional host resolver populating verified `bypassPermissions`,
+  /// `providerId`, and `readOnly` state from the calling session.
+  final ExternalMcpCallerContextResolver? resolveCallerContext;
+
+  /// Optional interactive approval callback triggered on `approval_required`.
+  final ExternalMcpApprovalCallback? onApprovalRequired;
+
+  /// Optional secret-free diagnostic message when [getDispatcher] returns `null`.
+  final String? Function()? getUnavailableMessage;
+}

@@ -12,6 +12,7 @@ import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';
 import '../../../services/command_registry.dart';
 import '../../../services/computer_use_service.dart';
+import '../../../services/external_mcp_service.dart';
 import '../../../services/hooks_config_service.dart';
 import '../../../services/hub_relay_service.dart';
 import '../../../services/pet_runtime_service.dart';
@@ -32,6 +33,7 @@ import 'browser_settings_tab.dart';
 import 'computer_use_settings_tab.dart';
 import 'custom_agent_dialog.dart';
 import 'desktop_pet_settings_tab.dart';
+import 'external_mcp_settings_tab.dart';
 import 'hooks_settings_tab.dart';
 import 'network_settings_tab.dart';
 import 'relay_settings_tab.dart';
@@ -51,6 +53,7 @@ enum SettingsTab {
   browser,
   computerUse,
   desktopPet,
+  externalMcp,
   relay,
   usage,
   workspace,
@@ -74,6 +77,7 @@ final class SettingsDialog extends StatefulWidget {
     this.browserService,
     this.computerUseService,
     this.petRuntimeService,
+    this.externalMcpService,
     this.hubRelayService,
     this.droppedFilesStream,
     this.webChipYamlPluginManager,
@@ -101,6 +105,7 @@ final class SettingsDialog extends StatefulWidget {
   final BuiltInBrowserService? browserService;
   final ComputerUseService? computerUseService;
   final PetRuntimeService? petRuntimeService;
+  final ExternalMcpManagerPort? externalMcpService;
   final HubRelayService? hubRelayService;
   final Stream<List<String>>? droppedFilesStream;
   final WebChipYamlPluginManager? webChipYamlPluginManager;
@@ -134,6 +139,7 @@ final class SettingsDialog extends StatefulWidget {
     BuiltInBrowserService? browserService,
     ComputerUseService? computerUseService,
     PetRuntimeService? petRuntimeService,
+    ExternalMcpManagerPort? externalMcpService,
     HubRelayService? hubRelayService,
     Stream<List<String>>? droppedFilesStream,
     WebChipYamlPluginManager? webChipYamlPluginManager,
@@ -174,6 +180,7 @@ final class SettingsDialog extends StatefulWidget {
         browserService: browserService,
         computerUseService: computerUseService,
         petRuntimeService: petRuntimeService,
+        externalMcpService: externalMcpService,
         hubRelayService: hubRelayService,
         droppedFilesStream: droppedFilesStream,
         webChipYamlPluginManager: webChipYamlPluginManager,
@@ -267,6 +274,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         oldWidget.browserService != widget.browserService ||
         oldWidget.computerUseService != widget.computerUseService ||
         oldWidget.petRuntimeService != widget.petRuntimeService ||
+        oldWidget.externalMcpService != widget.externalMcpService ||
         oldWidget.webChipYamlPluginManager != widget.webChipYamlPluginManager) {
       _rebuildMergedListenable();
     }
@@ -282,6 +290,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       ?widget.browserService,
       ?widget.computerUseService,
       ?widget.petRuntimeService,
+      ?widget.externalMcpService,
       ?widget.hubRelayService,
       ?widget.webChipYamlPluginManager,
     ]);
@@ -621,6 +630,27 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                       () => _activeTab = SettingsTab.desktopPet,
                                     ),
                                   ),
+                                if (widget.externalMcpService != null)
+                                  _NavRailItem(
+                                    icon: Icons.extension_outlined,
+                                    label: l10n.settingsTabExternalMcp,
+                                    badgeCount:
+                                        widget
+                                            .externalMcpService!
+                                            .connectors
+                                            .isNotEmpty
+                                        ? widget
+                                              .externalMcpService!
+                                              .connectors
+                                              .length
+                                        : null,
+                                    selected:
+                                        _activeTab == SettingsTab.externalMcp,
+                                    onTap: () => setState(
+                                      () =>
+                                          _activeTab = SettingsTab.externalMcp,
+                                    ),
+                                  ),
                                 if (widget.hubRelayService != null)
                                   _NavRailItem(
                                     icon: Icons.hub_outlined,
@@ -826,6 +856,13 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                               widget.droppedFilesStream,
                                         )
                                       : const SizedBox.shrink(),
+                                SettingsTab.externalMcp =>
+                                  widget.externalMcpService != null
+                                      ? ExternalMcpSettingsTab(
+                                          externalMcpService:
+                                              widget.externalMcpService!,
+                                        )
+                                      : const SizedBox.shrink(),
                                 SettingsTab.relay =>
                                   widget.hubRelayService != null
                                       ? RelaySettingsTab(
@@ -917,6 +954,10 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     SettingsTab.desktopPet => (
       l10n.settingsTabDesktopPet,
       l10n.settingsSubtitleDesktopPet,
+    ),
+    SettingsTab.externalMcp => (
+      l10n.settingsTabExternalMcp,
+      l10n.settingsSubtitleExternalMcp,
     ),
     SettingsTab.relay => (l10n.settingsTabRelay, l10n.settingsSubtitleRelay),
     SettingsTab.usage => (l10n.settingsTabUsage, l10n.settingsSubtitleUsage),

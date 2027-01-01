@@ -1546,5 +1546,7 @@
   "childCompletionShowError": "错误",
   "childCompletionHideError": "收起错误",
   "childCompletionOpenSessionTooltip": "打开子会话",
-  "promptQueueChildWakeupLabel": "子会话回传 · {title}"
+  "promptQueueChildWakeupLabel": "子会话回传 · {title}",
+  "settingsTabExternalMcp": "外部 MCP",
+  "settingsSubtitleExternalMcp": "由本地密钥环隔离的外部 MCP 连接器、OAuth 2.1 / API 密钥与工具策略"
 }
