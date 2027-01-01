@@ -95,14 +95,13 @@ final class HubRelayService extends ChangeNotifier
         );
     _routeCoordinator = peerRouteCoordinator ?? PeerRouteCoordinator();
     _ownsRouteCoordinator = peerRouteCoordinator == null;
+    _hubClient = client ?? const HubRelayClient();
     _routeCoordinator.registerConnector(
-      RelayWsHubConnector(
-        client: client,
-        configProvider: () {
-          final cfg = _buildConnectionConfig();
-          if (!cfg.hasPairing) return null;
-          return (serverUrl: cfg.serverUrl, token: cfg.token);
-        },
+      _ManagedRelayFallbackConnector(
+        canConnectCheck: () =>
+            !_disposed &&
+            (isConnected || _buildConnectionConfig().hasPairing),
+        ensureFallbackLink: _ensureManagedRelayFallbackLink,
       ),
     );
     _transport = HubClientTransport(
@@ -148,12 +147,14 @@ final class HubRelayService extends ChangeNotifier
         }
       },
       onTeardown: ({required preserveMirrors}) {
+        _detachManagedRelayFallbackLink();
         _hostHandler.handleLinkDisconnected(HostPeerRouter.relayHubLinkId);
         if (!preserveMirrors) {
           _mirrorStore.clearMirrors();
         }
       },
       onUnexpectedDisconnect: () {
+        _detachManagedRelayFallbackLink();
         _hostHandler.handleLinkDisconnected(HostPeerRouter.relayHubLinkId);
         _mirrorStore.beginReconnectResyncAll();
       },
@@ -286,6 +287,7 @@ final class HubRelayService extends ChangeNotifier
   final Duration maxReconnectDelay;
   final bool autoReconnect;
 
+  late final HubRelayClient _hubClient;
   late final HubClientTransport _transport;
   late final RelayTurnGraphRpcClient _turnGraphRpc;
   late final RelayMirrorStore _mirrorStore;
@@ -297,6 +299,8 @@ final class HubRelayService extends ChangeNotifier
   late final PeerRouteCoordinator _routeCoordinator;
   late final bool _ownsRouteCoordinator;
   PeerDirectHints? Function()? _directHintsProvider;
+  CallbackHubFrameChannel? _managedRelayChannel;
+  HubBoundLink? _managedRelayFallbackLink;
 
   final Map<String, RemoteShellAssistantProvider> _remoteShellAssistants =
       <String, RemoteShellAssistantProvider>{};
@@ -545,9 +549,18 @@ final class HubRelayService extends ChangeNotifier
   Future<void> disconnect({bool clearError = false}) =>
       _transport.disconnect(clearError: clearError);
 
-  /// Disconnects and wipes the persisted device token/node pairing.
+  /// Disconnects, severs all attached direct peer links, clears coordinator
+  /// routes, resets cached peer trust & revocation epoch, and wipes the
+  /// persisted device token/node pairing.
   Future<void> unpair() async {
     await _transport.disconnect(clearError: true, clearConfig: true);
+    _detachManagedRelayFallbackLink();
+    await _hostPeerRouter.closeAllLinks(
+      includeRelayHub: true,
+      reason: 'unpaired',
+    );
+    await _routeCoordinator.clearAllLinks(closeFallbackLink: true);
+    await _peerTrustSync.resetAll();
     await settingsService.clearHubRelayPairing();
     _transport.clearLastHealth();
   }
@@ -1863,16 +1876,82 @@ final class HubRelayService extends ChangeNotifier
   // ---------------------------------------------------------------------------
 
   void _attachRelayHubRouterLink() {
+    final prev = _managedRelayChannel;
+    if (prev != null) {
+      unawaited(prev.markClosed(reason: 'relay_reconnected'));
+    }
+    final channel = CallbackHubFrameChannel(
+      channelId: HostPeerRouter.relayHubLinkId,
+      kind: HubTransportKind.relayWs,
+      sendEnvelope: _transport.sendIfOpen,
+      isOpen: () => !_disposed && isConnected,
+    );
+    _managedRelayChannel = channel;
     _hostPeerRouter.attachLink(
-      CallbackHubFrameChannel(
-        channelId: HostPeerRouter.relayHubLinkId,
-        kind: HubTransportKind.relayWs,
-        sendEnvelope: _transport.sendIfOpen,
-        isOpen: () => !_disposed && isConnected,
-      ),
+      channel,
       linkId: HostPeerRouter.relayHubLinkId,
       listenIncoming: false,
     );
+    final cfg = _buildConnectionConfig();
+    HubBinaryTransferChannel? binaryChannel;
+    String? endpointLabel;
+    if (cfg.hasPairing) {
+      try {
+        final baseUri = parseHubBaseUri(cfg.serverUrl);
+        endpointLabel = baseUri.authority;
+        binaryChannel = RelayWsBinaryTransferChannel(
+          client: _hubClient,
+          baseUri: baseUri,
+          token: cfg.token,
+        );
+      } on HubRelayException {
+        binaryChannel = null;
+      }
+    }
+    final bound = HubBoundLink(
+      frameChannel: channel,
+      binaryChannel: binaryChannel,
+      endpointLabel: endpointLabel,
+    );
+    _managedRelayFallbackLink = bound;
+    _routeCoordinator.setFallbackLink(bound);
+  }
+
+  void _detachManagedRelayFallbackLink() {
+    final prevChannel = _managedRelayChannel;
+    _managedRelayChannel = null;
+    _managedRelayFallbackLink = null;
+    _routeCoordinator.setFallbackLink(null);
+    if (prevChannel != null) {
+      unawaited(prevChannel.markClosed(reason: 'relay_disconnected'));
+    }
+  }
+
+  /// Returns the managed primary [HubClientTransport] Relay link without ever
+  /// dialing a duplicate unmanaged WebSocket (`PLG-41`).
+  Future<HubBoundLink> _ensureManagedRelayFallbackLink({
+    Duration? timeout,
+  }) async {
+    if (_disposed) {
+      throw const HubRelayException('HubRelayService has been disposed.');
+    }
+    final existing = _managedRelayFallbackLink;
+    if (isConnected && existing != null && existing.isOpen) {
+      return existing;
+    }
+    final connectFuture = connect();
+    if (timeout != null) {
+      await connectFuture.timeout(timeout);
+    } else {
+      await connectFuture;
+    }
+    final ready = _managedRelayFallbackLink;
+    if (!isConnected || ready == null || !ready.isOpen) {
+      throw HubRelayException(
+        lastError ?? 'Failed to establish managed Relay Hub fallback link.',
+      );
+    }
+    return ready;
   }
 
   Future<void> _syncPeerIdentityAndTrustOnConnect({
@@ -2108,13 +2187,14 @@ final class HubRelayService extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _detachManagedRelayFallbackLink();
     _transport.dispose();
     _hostHandler.dispose();
     if (_ownsHostPeerRouter) {
       _hostPeerRouter.dispose();
     }
     if (_ownsRouteCoordinator) {
-      unawaited(_routeCoordinator.dispose());
+      unawaited(_routeCoordinator.dispose(closeFallbackLink: true));
     }
     _mirrorStore.dispose();
     for (final a in _remoteShellAssistants.values) {
@@ -2125,4 +2205,30 @@ final class HubRelayService extends ChangeNotifier
     _remoteSkillsInFlight.clear();
     super.dispose();
   }
+}
+
+/// Guarded [HubTransportConnector] for [HubTransportKind.relayWs] that reuses
+/// [HubRelayService]'s managed [HubClientTransport] WebSocket rather than
+/// dialing a duplicate unmanaged socket (`PLG-41`).
+final class _ManagedRelayFallbackConnector implements HubTransportConnector {
+  const _ManagedRelayFallbackConnector({
+    required this._canConnectCheck,
+    required this._ensureFallbackLink,
+  });
+
+  final bool Function() _canConnectCheck;
+  final Future<HubBoundLink> Function({Duration? timeout}) _ensureFallbackLink;
+
+  @override
+  HubTransportKind get kind => HubTransportKind.relayWs;
+
+  @override
+  bool canConnect(PeerRouteCandidate candidate) => _canConnectCheck();
+
+  @override
+  Future<HubBoundLink> connect(
+    PeerRouteCandidate candidate, {
+    required ProbeTrigger trigger,
+    Duration? timeout,
+  }) => _ensureFallbackLink(timeout: timeout);
 }

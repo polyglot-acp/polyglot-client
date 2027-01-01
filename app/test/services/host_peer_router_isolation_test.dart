@@ -783,5 +783,282 @@ void main() {
         );
       },
     );
+
+    test(
+      'P1-1: orphaned correlated unicast replies drop fail-closed and NEVER leak onto relay-hub',
+      () async {
+        final lanPeer = _InMemoryDirectChannel(
+          channelId: 'lan-peer-orphan',
+          pinnedNodeId: 'peer-phone-orphan',
+        );
+        router.attachLink(lanPeer, linkId: 'lan-peer-orphan');
+
+        router.recordInboundRequest(
+          'lan-peer-orphan',
+          HubEnvelope(
+            id: 'corr-direct-secret',
+            type: HubMessageType.nodeFileRead,
+            payload: const <String, Object?>{'path': 'secret.txt'},
+          ),
+        );
+        // Direct peer drops mid-RPC; late reply must return 0 and NEVER leak to Relay.
+        await lanPeer.close();
+        await _flushMicrotasks();
+
+        relayOutbound.clear();
+        for (final reply in <HubEnvelope>[
+          HubEnvelope(
+            type: HubMessageType.ack,
+            correlationId: 'corr-direct-secret',
+            payload: const <String, Object?>{'ok': true, 'secret': 'nope'},
+          ),
+          HubEnvelope(
+            type: HubMessageType.error,
+            correlationId: 'corr-direct-secret',
+            payload: const <String, Object?>{'code': 'err', 'message': 'x'},
+          ),
+          HubEnvelope(
+            type: HubMessageType.sessionEntriesPageResult,
+            correlationId: 'corr-direct-secret',
+            payload: const <String, Object?>{'sessionId': 's1'},
+          ),
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            correlationId: 'corr-direct-secret',
+            payload: const <String, Object?>{'header': <String, Object?>{'id': 's1'}},
+          ),
+        ]) {
+          expect(router.routeOutbound(reply), 0);
+        }
+        expect(relayOutbound, isEmpty);
+
+        // Uncorrelated ack (no correlationId) still routes to relay-hub.
+        final delivered = router.routeOutbound(
+          HubEnvelope(
+            type: HubMessageType.ack,
+            payload: const <String, Object?>{'ok': true},
+          ),
+        );
+        expect(delivered, 1);
+        expect(relayOutbound, hasLength(1));
+
+        // Defense-in-depth: even if correlation map evicts under burst pressure,
+        // Dart-side RPC replies with explicit targetLinkId still return strictly
+        // to the requesting direct peer without touching relay-hub.
+        final tinyRouter = HostPeerRouter(maxPendingCorrelations: 1);
+        addTearDown(tinyRouter.dispose);
+        final relayOut2 = <HubEnvelope>[];
+        tinyRouter.attachLink(
+          CallbackHubFrameChannel(
+            channelId: HostPeerRouter.relayHubLinkId,
+            kind: HubTransportKind.relayWs,
+            sendEnvelope: relayOut2.add,
+            isOpen: () => true,
+          ),
+          linkId: HostPeerRouter.relayHubLinkId,
+          listenIncoming: false,
+        );
+        final direct2 = _InMemoryDirectChannel(channelId: 'lan-tiny');
+        tinyRouter.attachLink(direct2, linkId: 'lan-tiny');
+        final tinyHandler = RelayHostHandler(
+          settingsService: settingsService,
+          workspaceService: workspaceService,
+          agentRegistry: agentRegistry,
+          getSessionManager: () => sessionManager,
+          appVersion: '1.0.0-test',
+          isConnected: () => true,
+          isRegisteredAsNode: () => true,
+          getLocalNodeId: () => 'node-desktop-1',
+          getLocalDeviceName: () => 'Desktop Host',
+          peerRouter: tinyRouter,
+          acpdEngineBridge: fakeEngine.bridge,
+        );
+        addTearDown(tinyHandler.dispose);
+        // Evict correlation table concurrently via another link's request.
+        tinyRouter.recordInboundRequest(
+          HostPeerRouter.relayHubLinkId,
+          HubEnvelope(
+            id: 'burst-other',
+            type: HubMessageType.nodeSkillsList,
+            payload: const <String, Object?>{},
+          ),
+        );
+        await tinyHandler.handleSessionEntriesPage(
+          HubEnvelope(
+            id: 'lan-page-req',
+            type: HubMessageType.sessionEntriesPage,
+            payload: <String, Object?>{
+              'nodeId': 'node-desktop-1',
+              'sessionId': session.state.id,
+            },
+          ),
+          linkId: 'lan-tiny',
+        );
+        expect(direct2.outbound.where((e) => e.correlationId == 'lan-page-req'), hasLength(1));
+        expect(relayOut2, isEmpty);
+      },
+    );
+
+    test(
+      'P1-4 & P2-7: HostPeerRouter.dispose closes direct channels and HubRelayService.unpair severs direct peers and resets trust epoch',
+      () async {
+        final trustFile = p.join(tmpDir.path, 'peer_trust_cache.json');
+        final idStore = DesktopPeerIdentityStore(
+          protector: MemoryDesktopSecretProtector(),
+        );
+        final trustSync = DesktopPeerTrustSync(
+          identityStore: idStore,
+          cacheStore: FilePeerTrustCacheStore(filePath: trustFile),
+        );
+        trustSync.cache.upsert(
+          PeerTrustRecord(
+            nodeId: 'old-peer',
+            deviceId: 'old-peer',
+            peerPublicKey: 'c' * 64,
+            revocationEpoch: 9,
+            trustedAt: DateTime.utc(2027, 1, 1),
+          ),
+        );
+        await FilePeerTrustCacheStore(filePath: trustFile).save(trustSync.cache);
+        expect(File(trustFile).existsSync(), isTrue);
+
+        final relayService = HubRelayService(
+          settingsService: settingsService,
+          workspaceService: workspaceService,
+          agentRegistry: agentRegistry,
+          getSessionManager: () => sessionManager,
+          acpdEngineBridge: fakeEngine.bridge,
+          peerIdentityStore: idStore,
+          peerTrustSync: trustSync,
+        );
+        addTearDown(relayService.dispose);
+
+        final directIncoming = _InMemoryDirectChannel(
+          channelId: 'lan-incoming-old-tenant',
+          pinnedNodeId: 'old-peer',
+        );
+        relayService.attachDirectPeerChannel(
+          directIncoming,
+          linkId: 'lan-incoming-old-tenant',
+          peerNodeId: 'old-peer',
+        );
+        relayService.registerTransportConnector(_FakeLanConnector());
+        final outboundDirect = await relayService.routeCoordinator.probeRoute(
+          PeerRouteCandidate(
+            nodeId: 'old-peer',
+            directHints: PeerDirectHints(
+              lanAddrs: const <String>['192.0.2.77:8443'],
+            ),
+          ),
+          trigger: ProbeTrigger.manual,
+        );
+        expect(outboundDirect, isNotNull);
+        expect(outboundDirect!.isOpen, isTrue);
+
+        await relayService.unpair();
+
+        // Direct incoming and outbound channels MUST be closed & detached.
+        expect(directIncoming.isOpen, isFalse);
+        expect(outboundDirect.isOpen, isFalse);
+        expect(relayService.hostPeerRouter.hasActiveLinks, isFalse);
+        expect(relayService.routeCoordinator.activeLinkFor('old-peer'), isNull);
+        // Trust cache + disk file wiped and revocationEpoch reset to 0.
+        expect(relayService.peerTrustCache.isEmpty, isTrue);
+        expect(relayService.peerTrustCache.revocationEpoch, 0);
+        expect(File(trustFile).existsSync(), isFalse);
+
+        // HostPeerRouter.dispose() closes any still-attached direct channels.
+        final disposeRouter = HostPeerRouter();
+        final directOnDispose = _InMemoryDirectChannel(
+          channelId: 'lan-dispose-check',
+        );
+        disposeRouter.attachLink(directOnDispose, linkId: 'lan-dispose-check');
+        disposeRouter.dispose();
+        await _flushMicrotasks();
+        expect(directOnDispose.isOpen, isFalse);
+      },
+    );
+
+    test(
+      'P2-6: disconnected throttled running-entry update marks wire gap so fromSeq falls back to snapshot instead of false up_to_date',
+      () async {
+        final sid = session.state.id;
+        await handler.handleSessionSubscribe(
+          HubEnvelope(
+            id: 'sub-gap-1',
+            type: HubMessageType.sessionSubscribe,
+            payload: <String, Object?>{'sessionId': sid},
+          ),
+          linkId: HostPeerRouter.relayHubLinkId,
+        );
+        await _flushMicrotasks();
+
+        // Disconnect all links.
+        relayConnected = false;
+        handler.handleLinkDisconnected(HostPeerRouter.relayHubLinkId);
+        expect(router.hasActiveLinks, isFalse);
+
+        // Emit a running thought while offline (populates `_runningThrottle`),
+        // then immediately emit a `text_append` within the 200 ms throttle
+        // window so `_checkPreProjectionDefer` defers it into `_pendingDirty`.
+        fakeEngine.emitDelta(sid, <Map<String, Object?>>[
+          <String, Object?>{
+            'op': 'entry_append',
+            'entry': <String, Object?>{
+              'id': 'th-run-1',
+              'type': 'thought',
+              'text': 'step 1',
+              'timestamp': '2027-01-01T00:05:00Z',
+            },
+          },
+        ]);
+        await _flushMicrotasks();
+        final seqAfterAppend = handler.catalogBridge.currentWireSeq(sid)!;
+
+        fakeEngine.emitDelta(sid, <Map<String, Object?>>[
+          <String, Object?>{
+            'op': 'text_append',
+            'entryId': 'th-run-1',
+            'field': 'text',
+            'delta': ' -> step 2 (throttled while offline)',
+          },
+        ]);
+        await _flushMicrotasks();
+
+        // New direct peer subscribing with `fromSeq: seqAfterAppend` MUST NOT
+        // get a false `up_to_date` ack — the P2-6 gap marker forces a fresh
+        // baseline snapshot.
+        final lanPeer = _InMemoryDirectChannel(channelId: 'lan-gap-peer');
+        router.attachLink(lanPeer, linkId: 'lan-gap-peer');
+        lanPeer.receiveFromPeer(
+          HubEnvelope(
+            id: 'sub-gap-2',
+            type: HubMessageType.sessionSubscribe,
+            payload: <String, Object?>{
+              'sessionId': sid,
+              'fromSeq': seqAfterAppend,
+            },
+          ),
+        );
+        await _flushMicrotasks();
+
+        expect(
+          lanPeer.outbound.where(
+            (e) =>
+                e.type == HubMessageType.ack &&
+                e.payload['detail'] == 'up_to_date',
+          ),
+          isEmpty,
+        );
+        expect(
+          lanPeer.outbound.where(
+            (e) =>
+                e.type == HubMessageType.sessionSnapshot &&
+                e.correlationId == 'sub-gap-2',
+          ),
+          hasLength(1),
+        );
+      },
+    );
   });
 }

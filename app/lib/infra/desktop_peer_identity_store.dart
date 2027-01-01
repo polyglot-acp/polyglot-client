@@ -71,6 +71,9 @@ final class FileDesktopSecretProtector implements DesktopSecretProtector {
     required this.directoryPath,
     this.defaultFileName = 'peer_identity.key',
     this.enableWindowsDpapi = true,
+    this._dpapiProtectOverride,
+    this._dpapiUnprotectOverride,
+    this._posixChmodRunner,
   });
 
   /// Creates a protector rooted at the parent directory of [filePath], storing
@@ -78,10 +81,16 @@ final class FileDesktopSecretProtector implements DesktopSecretProtector {
   factory FileDesktopSecretProtector.forFile(
     String filePath, {
     bool enableWindowsDpapi = true,
+    Uint8List? Function(Uint8List plain)? dpapiProtectOverride,
+    Uint8List Function(Uint8List cipher)? dpapiUnprotectOverride,
+    Future<int> Function(String mode, String path)? posixChmodRunner,
   }) => FileDesktopSecretProtector(
     directoryPath: p.dirname(filePath),
     defaultFileName: p.basename(filePath),
     enableWindowsDpapi: enableWindowsDpapi,
+    dpapiProtectOverride: dpapiProtectOverride,
+    dpapiUnprotectOverride: dpapiUnprotectOverride,
+    posixChmodRunner: posixChmodRunner,
   );
 
   static const List<int> _dpapiHeader = <int>[0x50, 0x47, 0x44, 0x50]; // "PGDP"
@@ -89,6 +98,12 @@ final class FileDesktopSecretProtector implements DesktopSecretProtector {
   final String directoryPath;
   final String defaultFileName;
   final bool enableWindowsDpapi;
+  final Uint8List? Function(Uint8List plain)? _dpapiProtectOverride;
+  final Uint8List Function(Uint8List cipher)? _dpapiUnprotectOverride;
+  final Future<int> Function(String mode, String path)? _posixChmodRunner;
+
+  Future<void> _writeChain = Future<void>.value();
+  int _tmpSeq = 0;
 
   File _resolveFile(String key) {
     final trimmed = key.trim();
@@ -107,71 +122,118 @@ final class FileDesktopSecretProtector implements DesktopSecretProtector {
     final raw = await file.readAsBytes();
     if (raw.isEmpty) return null;
     if (_hasDpapiHeader(raw)) {
-      if (!Platform.isWindows) {
+      if (!Platform.isWindows && _dpapiUnprotectOverride == null) {
         throw const FormatException(
           'DPAPI-protected desktop secret cannot be decrypted on non-Windows OS.',
         );
       }
       final cipher = Uint8List.sublistView(raw, _dpapiHeader.length);
-      return _WindowsDpapi.unprotect(cipher);
+      final unprotect = _dpapiUnprotectOverride ?? _WindowsDpapi.unprotect;
+      return unprotect(cipher);
     }
     return Uint8List.fromList(raw);
   }
 
   @override
-  Future<void> writeSecret(String key, Uint8List bytes) async {
+  Future<void> writeSecret(String key, Uint8List bytes) => _enqueueWrite(() async {
     final dir = Directory(directoryPath);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
       if (!Platform.isWindows) {
-        try {
-          await Process.run('/bin/chmod', <String>['700', dir.path]);
-        } catch (_) {
-          // Best-effort POSIX directory hardening.
+        final dirCode = await _runChmod('700', dir.path);
+        if (dirCode != 0) {
+          throw FileSystemException(
+            'chmod 700 failed with exit code $dirCode for secret directory.',
+            dir.path,
+          );
         }
       }
     }
 
     Uint8List payload = bytes;
-    if (Platform.isWindows && enableWindowsDpapi) {
-      final protected = _WindowsDpapi.tryProtect(bytes);
-      if (protected != null) {
-        final wrapped = Uint8List(_dpapiHeader.length + protected.length)
-          ..setRange(0, _dpapiHeader.length, _dpapiHeader)
-          ..setRange(_dpapiHeader.length, _dpapiHeader.length + protected.length, protected);
-        payload = wrapped;
+    if (enableWindowsDpapi &&
+        (Platform.isWindows || _dpapiProtectOverride != null)) {
+      final protect = _dpapiProtectOverride ?? _WindowsDpapi.tryProtect;
+      final protected = protect(bytes);
+      if (protected == null) {
+        throw StateError(
+          'Windows DPAPI CryptProtectData failed; refusing to write unprotected Ed25519 private seed.',
+        );
       }
+      final wrapped = Uint8List(_dpapiHeader.length + protected.length)
+        ..setRange(0, _dpapiHeader.length, _dpapiHeader)
+        ..setRange(
+          _dpapiHeader.length,
+          _dpapiHeader.length + protected.length,
+          protected,
+        );
+      payload = wrapped;
     }
 
     final file = _resolveFile(key);
-    final tmpFile = File('${file.path}.tmp.$pid');
-    await tmpFile.writeAsBytes(payload, flush: true);
-    if (!Platform.isWindows) {
+    final tmpFile = File(
+      '${file.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}.${++_tmpSeq}',
+    );
+    try {
+      // On POSIX (macOS/Linux), lock permissions to 0600 on an empty temp file
+      // and verify exitCode == 0 BEFORE writing secret seed bytes to disk.
+      if (!Platform.isWindows || _posixChmodRunner != null) {
+        await tmpFile.create(exclusive: true);
+        final chmodExit = await _runChmod('600', tmpFile.path);
+        if (chmodExit != 0) {
+          throw FileSystemException(
+            'chmod 600 failed with exit code $chmodExit; refusing to persist Ed25519 private seed.',
+            tmpFile.path,
+          );
+        }
+      }
+      await tmpFile.writeAsBytes(payload, flush: true);
+      if (await file.exists() && Platform.isWindows) {
+        try {
+          await tmpFile.rename(file.path);
+        } on FileSystemException {
+          await file.delete();
+          await tmpFile.rename(file.path);
+        }
+      } else {
+        await tmpFile.rename(file.path);
+      }
+    } catch (_) {
       try {
-        await Process.run('/bin/chmod', <String>['600', tmpFile.path]);
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
       } catch (_) {
-        // Best-effort POSIX file permission hardening.
+        // Best-effort temp file cleanup.
       }
+      rethrow;
     }
-    if (await file.exists() && Platform.isWindows) {
-      // Atomic replace fallback on Windows when target exists.
-      try {
-        await tmpFile.rename(file.path);
-      } on FileSystemException {
-        await file.delete();
-        await tmpFile.rename(file.path);
-      }
-    } else {
-      await tmpFile.rename(file.path);
-    }
-  }
+  });
 
   @override
-  Future<void> deleteSecret(String key) async {
+  Future<void> deleteSecret(String key) => _enqueueWrite(() async {
     final file = _resolveFile(key);
     if (await file.exists()) {
       await file.delete();
     }
+  });
+
+  Future<int> _runChmod(String mode, String path) async {
+    final custom = _posixChmodRunner;
+    if (custom != null) {
+      return custom(mode, path);
+    }
+    final res = await Process.run('/bin/chmod', <String>[mode, path]);
+    return res.exitCode;
+  }
+
+  Future<void> _enqueueWrite(Future<void> Function() action) {
+    final next = _writeChain.then<void>(
+      (_) => action(),
+      onError: (Object _, StackTrace _) => action(),
+    );
+    _writeChain = next.catchError((Object _, StackTrace _) {});
+    return next;
   }
 
   static bool _hasDpapiHeader(Uint8List bytes) {
@@ -215,18 +277,34 @@ final class DesktopPeerIdentity {
 
   final Uint8List _seed;
   final Uint8List _publicKey;
+  bool _zeroized = false;
 
   /// Canonical 64-character lowercase hex Ed25519 public key matching
   /// `polyglot-server/internal/auth/peer_key.go`.
   final String publicKeyHex;
 
+  /// Whether [zeroize] has wiped the private seed buffer.
+  bool get isZeroized => _zeroized;
+
   /// Defensive copy of the 32-byte raw Ed25519 public key.
   Uint8List get publicKeyBytes => Uint8List.fromList(_publicKey);
 
+  /// Overwrites the in-memory 32-byte private Ed25519 seed buffer with zeros
+  /// and prevents any further signing calls on this instance (`PLG-41`).
+  void zeroize() {
+    if (_zeroized) return;
+    _zeroized = true;
+    _seed.fillRange(0, _seed.length, 0);
+  }
+
   /// Signs [message] using deterministic RFC 8032 Ed25519 and returns the
   /// 64-byte raw signature.
-  Uint8List sign(List<int> message) =>
-      _Ed25519.sign(_seed, _publicKey, message);
+  Uint8List sign(List<int> message) {
+    if (_zeroized) {
+      throw StateError('DesktopPeerIdentity has been zeroized.');
+    }
+    return _Ed25519.sign(_seed, _publicKey, message);
+  }
 
   /// Signs [message] and returns the 128-character lowercase hex signature.
   String signHex(List<int> message) => _bytesToLowerHex(sign(message));
@@ -358,6 +436,7 @@ final class DesktopPeerIdentityStore {
 
   DesktopPeerIdentity? _cached;
   Future<DesktopPeerIdentity>? _inflightLoad;
+  int _generation = 0;
 
   /// Synchronously returns the cached [DesktopPeerIdentity] once loaded, or
   /// `null` if [loadOrCreate] has not completed yet.
@@ -367,17 +446,19 @@ final class DesktopPeerIdentityStore {
   /// generates, persists, and caches a fresh identity on first run.
   ///
   /// Concurrent calls share a single in-flight operation so two racing callers
-  /// never generate divergent keypairs.
+  /// never generate divergent keypairs. A generation counter prevents an
+  /// in-flight [loadOrCreate] from overwriting a concurrent [clear] or [rotate].
   Future<DesktopPeerIdentity> loadOrCreate() {
     final existing = _cached;
-    if (existing != null) {
+    if (existing != null && !existing.isZeroized) {
       return Future<DesktopPeerIdentity>.value(existing);
     }
     final inflight = _inflightLoad;
     if (inflight != null) {
       return inflight;
     }
-    final future = _loadOrCreateInternal();
+    final startGen = _generation;
+    final future = _loadOrCreateInternal(startGen);
     _inflightLoad = future;
     return future.whenComplete(() {
       if (identical(_inflightLoad, future)) {
@@ -386,32 +467,86 @@ final class DesktopPeerIdentityStore {
     });
   }
 
-  Future<DesktopPeerIdentity> _loadOrCreateInternal() async {
+  Future<DesktopPeerIdentity> _loadOrCreateInternal(int startGen) async {
     final stored = await _protector.readSecret(secretKey);
-    if (stored != null && stored.length == kEd25519SeedBytes) {
-      final identity = DesktopPeerIdentity.fromSeed(stored);
-      _cached = identity;
-      return identity;
+    if (stored != null) {
+      DesktopPeerIdentity? identity;
+      try {
+        if (stored.length == kEd25519SeedBytes) {
+          identity = DesktopPeerIdentity.fromSeed(stored);
+        }
+      } finally {
+        stored.fillRange(0, stored.length, 0);
+      }
+      if (identity != null) {
+        if (_generation != startGen) {
+          identity.zeroize();
+          final current = _cached;
+          if (current != null && !current.isZeroized) {
+            return current;
+          }
+          throw StateError(
+            'DesktopPeerIdentityStore was cleared while loadOrCreate() was in flight.',
+          );
+        }
+        _cached = identity;
+        return identity;
+      }
     }
-    return rotate();
+    if (_generation != startGen) {
+      final current = _cached;
+      if (current != null && !current.isZeroized) {
+        return current;
+      }
+      throw StateError(
+        'DesktopPeerIdentityStore was cleared while loadOrCreate() was in flight.',
+      );
+    }
+    return _rotateInternal(expectedStartGen: startGen);
   }
 
   /// Generates a brand-new 32-byte Ed25519 seed, persists it via
-  /// [DesktopSecretProtector], and replaces the cached identity.
-  Future<DesktopPeerIdentity> rotate() async {
+  /// [DesktopSecretProtector], zeroizes the prior cached seed, and replaces
+  /// the cached identity.
+  Future<DesktopPeerIdentity> rotate() => _rotateInternal();
+
+  Future<DesktopPeerIdentity> _rotateInternal({int? expectedStartGen}) async {
+    final gen = expectedStartGen ?? (++_generation);
     final seed = Uint8List(kEd25519SeedBytes);
     for (var i = 0; i < seed.length; i++) {
       seed[i] = _random.nextInt(256);
     }
-    await _protector.writeSecret(secretKey, seed);
-    final identity = DesktopPeerIdentity.fromSeed(seed);
+    DesktopPeerIdentity? identity;
+    try {
+      await _protector.writeSecret(secretKey, seed);
+      identity = DesktopPeerIdentity.fromSeed(seed);
+    } finally {
+      seed.fillRange(0, seed.length, 0);
+    }
+    if (_generation != gen) {
+      identity.zeroize();
+      final current = _cached;
+      if (current != null && !current.isZeroized) {
+        return current;
+      }
+      throw StateError(
+        'DesktopPeerIdentityStore was cleared while key rotation was in flight.',
+      );
+    }
+    final previous = _cached;
     _cached = identity;
+    previous?.zeroize();
     return identity;
   }
 
-  /// Deletes the persisted seed and clears the in-memory cached identity.
+  /// Deletes the persisted seed, increments the generation guard, zeroizes the
+  /// in-memory seed buffer, and clears the cached identity.
   Future<void> clear() async {
+    _generation += 1;
+    _inflightLoad = null;
+    final previous = _cached;
     _cached = null;
+    previous?.zeroize();
     await _protector.deleteSecret(secretKey);
   }
 }
@@ -725,31 +860,44 @@ abstract final class _Ed25519 {
 
   static Uint8List publicKeyFromSeed(Uint8List seed) {
     final digest = _Sha512.digest(seed);
-    final scalar = _clampedScalarFromDigest(digest);
-    return _encodePoint(_scalarMult(scalar, _basePoint));
+    try {
+      final scalar = _clampedScalarFromDigest(digest);
+      return _encodePoint(_scalarMult(scalar, _basePoint));
+    } finally {
+      digest.fillRange(0, digest.length, 0);
+    }
   }
 
   static Uint8List sign(Uint8List seed, Uint8List pubKey, List<int> message) {
     final digest = _Sha512.digest(seed);
-    final s = _clampedScalarFromDigest(digest);
+    Uint8List? rInput;
+    Uint8List? rDigest;
+    try {
+      final s = _clampedScalarFromDigest(digest);
 
-    final rInput = Uint8List(32 + message.length)
-      ..setRange(0, 32, digest, 32)
-      ..setRange(32, 32 + message.length, message);
-    final r = _decodeLittleEndian(_Sha512.digest(rInput)) % _l;
-    final rBytes = _encodePoint(_scalarMult(r, _basePoint));
+      rInput = Uint8List(32 + message.length)
+        ..setRange(0, 32, digest, 32)
+        ..setRange(32, 32 + message.length, message);
+      rDigest = _Sha512.digest(rInput);
+      final r = _decodeLittleEndian(rDigest) % _l;
+      final rBytes = _encodePoint(_scalarMult(r, _basePoint));
 
-    final kInput = Uint8List(64 + message.length)
-      ..setRange(0, 32, rBytes)
-      ..setRange(32, 64, pubKey)
-      ..setRange(64, 64 + message.length, message);
-    final k = _decodeLittleEndian(_Sha512.digest(kInput)) % _l;
-    final sScalar = (r + k * s) % _l;
+      final kInput = Uint8List(64 + message.length)
+        ..setRange(0, 32, rBytes)
+        ..setRange(32, 64, pubKey)
+        ..setRange(64, 64 + message.length, message);
+      final k = _decodeLittleEndian(_Sha512.digest(kInput)) % _l;
+      final sScalar = (r + k * s) % _l;
 
-    final sig = Uint8List(kEd25519SignatureBytes)
-      ..setRange(0, 32, rBytes)
-      ..setRange(32, 64, _encodeLittleEndian32(sScalar));
-    return sig;
+      final sig = Uint8List(kEd25519SignatureBytes)
+        ..setRange(0, 32, rBytes)
+        ..setRange(32, 64, _encodeLittleEndian32(sScalar));
+      return sig;
+    } finally {
+      digest.fillRange(0, digest.length, 0);
+      if (rInput != null) rInput.fillRange(0, rInput.length, 0);
+      if (rDigest != null) rDigest.fillRange(0, rDigest.length, 0);
+    }
   }
 
   static bool verify(
@@ -783,10 +931,14 @@ abstract final class _Ed25519 {
 
   static BigInt _clampedScalarFromDigest(Uint8List digest) {
     final clamped = Uint8List.fromList(digest.sublist(0, 32));
-    clamped[0] &= 248;
-    clamped[31] &= 127;
-    clamped[31] |= 64;
-    return _decodeLittleEndian(clamped);
+    try {
+      clamped[0] &= 248;
+      clamped[31] &= 127;
+      clamped[31] |= 64;
+      return _decodeLittleEndian(clamped);
+    } finally {
+      clamped.fillRange(0, clamped.length, 0);
+    }
   }
 
   static _EdPoint _pointAdd(_EdPoint p1, _EdPoint p2) {

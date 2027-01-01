@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:acp/acp.dart' show ToolCallDiffContent;
@@ -65,6 +66,10 @@ final class RelayHostCatalogBridge {
 
   Timer? _throttleTimer;
   bool _disposed = false;
+  bool _isFlushing = false;
+  final Queue<({HubRoutedFrames routed, String? targetLinkId})>
+  _pendingFlushBatches =
+      Queue<({HubRoutedFrames routed, String? targetLinkId})>();
 
   HubWireSessionBridge get wireBridge => _bridge;
   HubOutboundFrameScheduler get outboundScheduler => _scheduler;
@@ -318,6 +323,12 @@ final class RelayHostCatalogBridge {
     if (_canSend) {
       _enqueueAndFlush(routed);
       _armThrottleTimerIfNeeded();
+    } else if (_bridge.nextThrottleDeadline != null) {
+      // A running-entry update was deferred into `_pendingDirty` while zero
+      // links are open (so no throttle flush timer will run). Mark the affected
+      // session with a wire gap via `resetConnection(preserveSessionSeq: true)`
+      // so a subsequent `fromSeq` subscribe never gets a false `up_to_date`.
+      _bridge.resetConnection(preserveSessionSeq: true);
     }
   }
 
@@ -363,7 +374,7 @@ final class RelayHostCatalogBridge {
 
   /// Handles `session.entries.page` strictly per `ADR 0007 §4.3`, fetching
   /// only the bounded requested window without cloning the full session.
-  void handleSessionEntriesPage(HubEnvelope env) {
+  void handleSessionEntriesPage(HubEnvelope env, {String? targetLinkId}) {
     if (!_canSend) return;
     final corr = _requestCorrelationId(env);
     final nodeId = _effectiveNodeId;
@@ -376,6 +387,7 @@ final class RelayHostCatalogBridge {
         correlationId: corr,
         code: CatalogErrorCode.invalidPayload,
         message: 'Invalid session.entries.page payload: ${err.message}',
+        targetLinkId: targetLinkId,
       );
       return;
     }
@@ -386,6 +398,7 @@ final class RelayHostCatalogBridge {
         correlationId: corr,
         code: CatalogErrorCode.sessionNotFound,
         message: 'Session "${req.sessionId}" not found.',
+        targetLinkId: targetLinkId,
       );
       return;
     }
@@ -461,12 +474,12 @@ final class RelayHostCatalogBridge {
       windowBaseSeq: windowBaseSeq,
       windowEntries: windowEntries,
     );
-    _enqueueAndFlush(routed);
+    _enqueueAndFlush(routed, targetLinkId: targetLinkId);
   }
 
   /// Handles `session.entry.detail.get` strictly per `ADR 0007 §4.5`, serving
   /// paginated `entry` (including `landedTrace`) and `approval` details.
-  void handleSessionEntryDetailGet(HubEnvelope env) {
+  void handleSessionEntryDetailGet(HubEnvelope env, {String? targetLinkId}) {
     if (!_canSend) return;
     final routed = _bridge.handleEntryDetailGet(
       requestEnvelope: env,
@@ -500,13 +513,13 @@ final class RelayHostCatalogBridge {
         }
       },
     );
-    _enqueueAndFlush(routed);
+    _enqueueAndFlush(routed, targetLinkId: targetLinkId);
   }
 
   /// Handles `session.diffs.read` on demand (`ADR 0007 §3.2`) by aggregating
   /// consolidated file diffs from the session's tool calls without embedding
   /// them inside `session.snapshot`.
-  void handleSessionDiffsRead(HubEnvelope env) {
+  void handleSessionDiffsRead(HubEnvelope env, {String? targetLinkId}) {
     if (!_canSend) return;
     final corr = _requestCorrelationId(env);
     final nodeId = _effectiveNodeId;
@@ -519,6 +532,7 @@ final class RelayHostCatalogBridge {
         correlationId: corr,
         code: CatalogErrorCode.invalidPayload,
         message: 'Invalid session.diffs.read payload: ${err.message}',
+        targetLinkId: targetLinkId,
       );
       return;
     }
@@ -529,6 +543,7 @@ final class RelayHostCatalogBridge {
         correlationId: corr,
         code: CatalogErrorCode.sessionNotFound,
         message: 'Session "${req.sessionId}" not found.',
+        targetLinkId: targetLinkId,
       );
       return;
     }
@@ -677,6 +692,7 @@ final class RelayHostCatalogBridge {
 
     _enqueueAndFlush(
       HubRoutedFrames(pageFrames: <HubEnvelope>[shell.wrap(result.toJson())]),
+      targetLinkId: targetLinkId,
     );
   }
 
@@ -725,6 +741,7 @@ final class RelayHostCatalogBridge {
   void resetConnection({bool preserveSessionSeq = true}) {
     _throttleTimer?.cancel();
     _throttleTimer = null;
+    _pendingFlushBatches.clear();
     _bridge.resetConnection(preserveSessionSeq: preserveSessionSeq);
     _scheduler.clear();
   }
@@ -776,15 +793,26 @@ final class RelayHostCatalogBridge {
 
   void _enqueueAndFlush(HubRoutedFrames routed, {String? targetLinkId}) {
     if (routed.isEmpty || !_canSend) return;
-    _scheduler.enqueueRouted(routed);
-    for (final frame in _scheduler.drainAll()) {
-      if (!_canSend) break;
-      final routedSink = sendRoutedEnvelope;
-      if (routedSink != null) {
-        routedSink(frame, targetLinkId: targetLinkId);
-      } else {
-        sendEnvelope(frame);
+    _pendingFlushBatches.addLast((routed: routed, targetLinkId: targetLinkId));
+    if (_isFlushing) return;
+    _isFlushing = true;
+    try {
+      while (_pendingFlushBatches.isNotEmpty && _canSend) {
+        final batch = _pendingFlushBatches.removeFirst();
+        _scheduler.enqueueRouted(batch.routed);
+        final drained = _scheduler.drainAll();
+        for (final frame in drained) {
+          if (!_canSend) break;
+          final routedSink = sendRoutedEnvelope;
+          if (routedSink != null) {
+            routedSink(frame, targetLinkId: batch.targetLinkId);
+          } else {
+            sendEnvelope(frame);
+          }
+        }
       }
+    } finally {
+      _isFlushing = false;
     }
   }
 
@@ -792,6 +820,7 @@ final class RelayHostCatalogBridge {
     required String correlationId,
     required CatalogErrorCode code,
     required String message,
+    String? targetLinkId,
   }) {
     final nodeId = _effectiveNodeId;
     _enqueueAndFlush(
@@ -809,6 +838,7 @@ final class RelayHostCatalogBridge {
           ),
         ],
       ),
+      targetLinkId: targetLinkId,
     );
   }
 

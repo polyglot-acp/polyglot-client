@@ -555,9 +555,12 @@ final class HostPeerRouter implements HostMemoryParticipant {
         if (origin != null) {
           return _sendToLink(origin, envelope) ? 1 : 0;
         }
+        // Fail-closed on orphaned correlated replies: if the originating link
+        // disconnected or its route was evicted, NEVER fall back to
+        // `relayHubLinkId` (prevents cross-link reply leakage).
+        return 0;
       }
-      // Fallback for uncorrelated or legacy direct-callback frames: deliver
-      // strictly to the Relay Hub uplink when present, never broadcast to peers.
+      // Uncorrelated ack/error frames only may fall back to the Relay uplink.
       return _sendToLink(relayHubLinkId, envelope) ? 1 : 0;
     }
 
@@ -609,15 +612,44 @@ final class HostPeerRouter implements HostMemoryParticipant {
     return _sendToLink(relayHubLinkId, envelope) ? 1 : 0;
   }
 
-  /// Disposes all attached links' subscriptions and clears correlation state.
+  /// Detaches and closes attached peer links (used by `unpair()` to ensure
+  /// old-tenant direct peers are severed immediately).
+  Future<void> closeAllLinks({
+    bool includeRelayHub = false,
+    String? reason,
+  }) async {
+    final entries = _links.values.toList(growable: false);
+    for (final entry in entries) {
+      if (!includeRelayHub && entry.linkId == relayHubLinkId) continue;
+      detachLink(entry.linkId);
+      await _safeCloseChannel(entry.channel, reason: reason);
+    }
+  }
+
+  /// Disposes all attached links' subscriptions, closes still-attached direct
+  /// channels, and clears correlation state.
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    final ids = _links.keys.toList(growable: false);
-    for (final id in ids) {
-      detachLink(id, notifyCallback: false);
+    final entries = _links.values.toList(growable: false);
+    for (final entry in entries) {
+      detachLink(entry.linkId, notifyCallback: false);
+      if (entry.channel.kind.isDirect) {
+        unawaited(_safeCloseChannel(entry.channel, reason: 'host_disposed'));
+      }
     }
     _correlationOrigin.clear();
+  }
+
+  static Future<void> _safeCloseChannel(
+    HubFrameChannel channel, {
+    String? reason,
+  }) async {
+    try {
+      await channel.close(null, reason);
+    } catch (_) {
+      // Ignore close races during teardown.
+    }
   }
 
   int _broadcastToAllActiveLinks(HubEnvelope envelope) {

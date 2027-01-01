@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -436,5 +437,236 @@ void main() {
         expect(identity.signPeerKeyProof(deviceId: deviceId), rawSig);
       },
     );
+
+    test(
+      'P1-2: ensureCacheLoaded deduplicates concurrent loads, retries after transient failure, and FilePeerTrustCacheStore serializes concurrent saves',
+      () async {
+        var loadAttempts = 0;
+        final gate = Completer<PeerTrustCache?>();
+        final flakyStore = _FlakyTrustCacheStore(
+          onLoad: () {
+            loadAttempts += 1;
+            if (loadAttempts == 1) {
+              return gate.future;
+            }
+            return Future<PeerTrustCache?>.value(
+              PeerTrustCache(revocationEpoch: 4),
+            );
+          },
+        );
+        final sync = DesktopPeerTrustSync(
+          identityStore: DesktopPeerIdentityStore(
+            protector: MemoryDesktopSecretProtector(),
+          ),
+          cacheStore: flakyStore,
+        );
+
+        final f1 = sync.ensureCacheLoaded();
+        final f2 = sync.ensureCacheLoaded();
+        expect(loadAttempts, 1);
+        gate.completeError(const FileSystemException('transient IO failure'));
+        await expectLater(f1, throwsA(isA<FileSystemException>()));
+        await expectLater(f2, throwsA(isA<FileSystemException>()));
+
+        // Failed load MUST NOT permanently wedge `_cacheLoaded = true`.
+        await sync.ensureCacheLoaded();
+        expect(loadAttempts, 2);
+        expect(sync.cache.revocationEpoch, 4);
+
+        // Concurrent FilePeerTrustCacheStore saves never collide on `.tmp` path.
+        final tmpDir = Directory.systemTemp.createTempSync('plg41_cache_race_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+        final fileStore = FilePeerTrustCacheStore(
+          filePath: p.join(tmpDir.path, 'peer_trust_cache.json'),
+        );
+        await Future.wait<void>(<Future<void>>[
+          for (var epoch = 1; epoch <= 8; epoch++)
+            fileStore.save(PeerTrustCache(revocationEpoch: epoch)),
+        ]);
+        final reloaded = await fileStore.load();
+        expect(reloaded, isNotNull);
+        expect(reloaded!.revocationEpoch, 8);
+      },
+    );
+
+    test(
+      'P1-3: captive portal HTML 200 and schema-invalid JSON 200 fail closed without wiping offline PeerTrustCache',
+      () async {
+        final peer1 = DesktopPeerIdentity.fromSeed(
+          Uint8List.fromList(List<int>.generate(32, (i) => i + 7)),
+        );
+        final cacheStore = MemoryPeerTrustCacheStore();
+        final seeded = PeerTrustCache(revocationEpoch: 3)
+          ..upsert(
+            PeerTrustRecord(
+              nodeId: 'dev_peer_keep',
+              deviceId: 'dev_peer_keep',
+              peerPublicKey: peer1.publicKeyHex,
+              revocationEpoch: 3,
+              trustedAt: DateTime.utc(2027, 1, 1),
+            ),
+          );
+        await cacheStore.save(seeded);
+
+        // 1. Real loopback HTTP server returning Captive Portal HTML 200 OK.
+        final portal = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => portal.close(force: true));
+        unawaited(() async {
+          await for (final req in portal) {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.html
+              ..write('<html><body>Hotel WiFi Captive Portal</body></html>');
+            await req.response.close();
+          }
+        }());
+
+        final portalSync = DesktopPeerTrustSync(
+          identityStore: DesktopPeerIdentityStore(
+            protector: MemoryDesktopSecretProtector(),
+          ),
+          cacheStore: cacheStore,
+        );
+        final portalSummary = await portalSync.syncOnConnect(
+          baseUri: Uri.parse('http://127.0.0.1:${portal.port}'),
+          token: 'tok_portal',
+          deviceId: 'dev_me',
+        );
+        expect(portalSummary.publishResult.status, PeerKeyPublishStatus.failed);
+        expect(
+          portalSummary.trustedPeersResult.status,
+          TrustedPeersSyncStatus.failed,
+        );
+        expect(portalSync.cache.revocationEpoch, 3);
+        expect(portalSync.cache.byNodeId('dev_peer_keep'), isNotNull);
+
+        // 2. Malformed 200 JSON missing `peers` or `revocationEpoch` also fails closed.
+        final malformedSync = DesktopPeerTrustSync(
+          identityStore: DesktopPeerIdentityStore(
+            protector: MemoryDesktopSecretProtector(),
+          ),
+          cacheStore: cacheStore,
+          httpExecutor: ({
+            required method,
+            required uri,
+            required bearerToken,
+            body,
+          }) async => const PeerTrustHttpResponse(
+            statusCode: HttpStatus.ok,
+            body: <String, Object?>{'ok': true},
+          ),
+        );
+        final badRes = await malformedSync.syncTrustedPeers(
+          baseUri: Uri.parse('https://gateway.example'),
+          token: 'tok_malformed',
+        );
+        expect(badRes.status, TrustedPeersSyncStatus.failed);
+        expect(malformedSync.cache.revocationEpoch, 3);
+        expect(malformedSync.cache.byNodeId('dev_peer_keep'), isNotNull);
+      },
+    );
+
+    test(
+      'P1-5: DPAPI/chmod fail-closed refuses plaintext writes, zeroize wipes seeds, and generation guard stops stale loadOrCreate',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync('plg41_sec_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+
+        // 1. Windows DPAPI failure MUST throw and write zero plaintext file.
+        final dpapiFailPath = p.join(tmpDir.path, 'dpapi_fail.key');
+        final dpapiFailProtector = FileDesktopSecretProtector.forFile(
+          dpapiFailPath,
+          enableWindowsDpapi: true,
+          dpapiProtectOverride: (_) => null,
+        );
+        await expectLater(
+          dpapiFailProtector.writeSecret(
+            DesktopPeerIdentityStore.defaultSecretKey,
+            Uint8List.fromList(List<int>.filled(32, 0x11)),
+          ),
+          throwsStateError,
+        );
+        expect(File(dpapiFailPath).existsSync(), isFalse);
+
+        // 2. POSIX chmod 600 non-zero exit MUST throw before writing seed bytes.
+        final chmodFailPath = p.join(tmpDir.path, 'chmod_fail.key');
+        final chmodFailProtector = FileDesktopSecretProtector.forFile(
+          chmodFailPath,
+          enableWindowsDpapi: false,
+          posixChmodRunner: (mode, filePath) async {
+            // Confirm temp file is still empty (0 bytes) when chmod runs!
+            expect(File(filePath).lengthSync(), 0);
+            return 1;
+          },
+        );
+        await expectLater(
+          chmodFailProtector.writeSecret(
+            DesktopPeerIdentityStore.defaultSecretKey,
+            Uint8List.fromList(List<int>.filled(32, 0x22)),
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(File(chmodFailPath).existsSync(), isFalse);
+        expect(tmpDir.listSync(), isEmpty);
+
+        // 3. zeroize() blocks subsequent sign() and rotate()/clear() zeroize prior keys.
+        final store = DesktopPeerIdentityStore(
+          protector: MemoryDesktopSecretProtector(),
+        );
+        final first = await store.loadOrCreate();
+        final rotated = await store.rotate();
+        expect(first.isZeroized, isTrue);
+        expect(() => first.sign(const <int>[1, 2, 3]), throwsStateError);
+        expect(rotated.isZeroized, isFalse);
+        await store.clear();
+        expect(rotated.isZeroized, isTrue);
+
+        // 4. Generation guard: in-flight loadOrCreate interrupted by clear()
+        //    never resurrects the cleared seed into `_cached`.
+        final readGate = Completer<Uint8List?>();
+        final gatedStore = DesktopPeerIdentityStore(
+          protector: _GatedSecretProtector(readGate: readGate),
+        );
+        final inflight = gatedStore.loadOrCreate();
+        await gatedStore.clear();
+        readGate.complete(Uint8List.fromList(List<int>.filled(32, 0x33)));
+        await expectLater(inflight, throwsStateError);
+        expect(gatedStore.cachedIdentity, isNull);
+      },
+    );
   });
+}
+
+final class _FlakyTrustCacheStore implements PeerTrustCacheStore {
+  _FlakyTrustCacheStore({required this.onLoad});
+
+  final Future<PeerTrustCache?> Function() onLoad;
+
+  @override
+  Future<PeerTrustCache?> load() => onLoad();
+
+  @override
+  Future<void> save(PeerTrustCache cache) async {}
+
+  @override
+  Future<void> clear() async {}
+}
+
+final class _GatedSecretProtector implements DesktopSecretProtector {
+  _GatedSecretProtector({required this.readGate});
+
+  final Completer<Uint8List?> readGate;
+
+  @override
+  Future<Uint8List?> readSecret(String key) => readGate.future;
+
+  @override
+  Future<void> writeSecret(String key, Uint8List bytes) async {}
+
+  @override
+  Future<void> deleteSecret(String key) async {}
 }
