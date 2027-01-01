@@ -14,6 +14,7 @@ import 'package:polyglot_core/polyglot_core.dart'
 import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
 import '../infra/acpd_ffi_service.dart';
+import '../infra/desktop_peer_identity_store.dart';
 import '../infra/diagnostics_bundle.dart';
 import '../infra/file_preview_loader.dart';
 import '../infra/host_memory_governance.dart';
@@ -28,6 +29,8 @@ import '../session/transcript_models.dart';
 import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
 import 'local_api_service.dart';
+import 'relay/desktop_peer_trust_sync.dart';
+import 'relay/host_peer_router.dart';
 import 'relay/relay_host_handler.dart';
 import 'relay/relay_mirror_store.dart';
 import 'relay/relay_models.dart';
@@ -61,6 +64,11 @@ final class HubRelayService extends ChangeNotifier
     this.knowledgeService,
     this.knowledgeMcpHandler,
     HubRelayClient? client,
+    HostPeerRouter? hostPeerRouter,
+    DesktopPeerIdentityStore? peerIdentityStore,
+    DesktopPeerTrustSync? peerTrustSync,
+    PeerRouteCoordinator? peerRouteCoordinator,
+    this._directHintsProvider,
     String? localEngineNodeId,
     String? appVersionOverride,
     this.heartbeatInterval = const Duration(seconds: 25),
@@ -74,6 +82,28 @@ final class HubRelayService extends ChangeNotifier
                    acpdEngineBridge?.localEngineNodeId ??
                    kDesktopLocalEngineNodeId)
                .trim() {
+    _hostPeerRouter = hostPeerRouter ?? HostPeerRouter(onLog: _log);
+    _ownsHostPeerRouter = hostPeerRouter == null;
+    _peerIdentityStore =
+        peerIdentityStore ??
+        DesktopPeerIdentityStore(protector: MemoryDesktopSecretProtector());
+    _peerTrustSync =
+        peerTrustSync ??
+        DesktopPeerTrustSync(
+          identityStore: _peerIdentityStore,
+          onLog: _log,
+        );
+    _routeCoordinator = peerRouteCoordinator ?? PeerRouteCoordinator();
+    _ownsRouteCoordinator = peerRouteCoordinator == null;
+    _hubClient = client ?? const HubRelayClient();
+    _routeCoordinator.registerConnector(
+      _ManagedRelayFallbackConnector(
+        canConnectCheck: () =>
+            !_disposed &&
+            (isConnected || _buildConnectionConfig().hasPairing),
+        ensureFallbackLink: _ensureManagedRelayFallbackLink,
+      ),
+    );
     _transport = HubClientTransport(
       client: client,
       configProvider: _buildConnectionConfig,
@@ -94,27 +124,38 @@ final class HubRelayService extends ChangeNotifier
         required isAutoReconnect,
         required preserveMirrors,
       }) {
+        _attachRelayHubRouterLink();
+        final hadCachedPubKey = _peerIdentityStore.cachedIdentity != null;
         if (config.registerAsNode) {
           _hostHandler.sendNodeRegister();
           _transport.markRegisteredAsNode();
         }
+        unawaited(
+          _syncPeerIdentityAndTrustOnConnect(
+            config: config,
+            hadCachedPubKeyAtRegister: hadCachedPubKey,
+          ),
+        );
       },
       onAfterConnectedRefresh: ({
         required isAutoReconnect,
         required preserveMirrors,
       }) {
+        unawaited(_peerTrustSync.mergeNodeDirectoryHints(allNodes));
         if (preserveMirrors && isConnected) {
           _resubscribeActiveMirrors();
         }
       },
       onTeardown: ({required preserveMirrors}) {
-        _hostHandler.clearTrackers();
+        _detachManagedRelayFallbackLink();
+        _hostHandler.handleLinkDisconnected(HostPeerRouter.relayHubLinkId);
         if (!preserveMirrors) {
           _mirrorStore.clearMirrors();
         }
       },
       onUnexpectedDisconnect: () {
-        _hostHandler.clearTrackers();
+        _detachManagedRelayFallbackLink();
+        _hostHandler.handleLinkDisconnected(HostPeerRouter.relayHubLinkId);
         _mirrorStore.beginReconnectResyncAll();
       },
       onSubscribeUpToDate: (nodeId, sessionId) {
@@ -128,7 +169,10 @@ final class HubRelayService extends ChangeNotifier
       },
       onUnhandledEnvelope: _handleUnhandledEnvelope,
       onBlockedSessionDelta: (sessionId, _, _) =>
-          _hostHandler.triggerSessionResync(sessionId),
+          _hostHandler.triggerSessionResync(
+            sessionId,
+            targetLinkId: HostPeerRouter.relayHubLinkId,
+          ),
       buildHeartbeatPayload: _buildHeartbeatPayload,
       onLog: _log,
     );
@@ -171,6 +215,7 @@ final class HubRelayService extends ChangeNotifier
       onUpdateBranch: updateRemoteBranch,
       onRestoreBranch: restoreRemoteBranch,
     );
+    _hostPeerRouter.onInboundEnvelope = _handleDirectPeerInboundEnvelope;
     _hostHandler = RelayHostHandler(
       settingsService: settingsService,
       workspaceService: workspaceService,
@@ -187,7 +232,10 @@ final class HubRelayService extends ChangeNotifier
       getLocalDeviceName: () => localDeviceName,
       localEngineNodeId: _localEngineNodeId,
       onLog: _log,
-      sendEnvelope: _transport.sendIfOpen,
+      peerRouter: _hostPeerRouter,
+      getLocalPeerPublicKey: () =>
+          _peerIdentityStore.cachedIdentity?.publicKeyHex,
+      getLocalDirectHints: () => _directHintsProvider?.call(),
       uploadNodeFileStream:
           ({
             required nodeId,
@@ -239,10 +287,20 @@ final class HubRelayService extends ChangeNotifier
   final Duration maxReconnectDelay;
   final bool autoReconnect;
 
+  late final HubRelayClient _hubClient;
   late final HubClientTransport _transport;
   late final RelayTurnGraphRpcClient _turnGraphRpc;
   late final RelayMirrorStore _mirrorStore;
   late final RelayHostHandler _hostHandler;
+  late final HostPeerRouter _hostPeerRouter;
+  late final bool _ownsHostPeerRouter;
+  late final DesktopPeerIdentityStore _peerIdentityStore;
+  late final DesktopPeerTrustSync _peerTrustSync;
+  late final PeerRouteCoordinator _routeCoordinator;
+  late final bool _ownsRouteCoordinator;
+  PeerDirectHints? Function()? _directHintsProvider;
+  CallbackHubFrameChannel? _managedRelayChannel;
+  HubBoundLink? _managedRelayFallbackLink;
 
   final Map<String, RemoteShellAssistantProvider> _remoteShellAssistants =
       <String, RemoteShellAssistantProvider>{};
@@ -308,6 +366,66 @@ final class HubRelayService extends ChangeNotifier
   /// Underlying host-free [HubClientTransport] for inspection or advanced use.
   HubClientTransport get transport => _transport;
 
+  /// Multi-connection Desktop Host frame router isolating the central Relay
+  /// Hub uplink from concurrent direct peer links (`PLG-41`).
+  HostPeerRouter get hostPeerRouter => _hostPeerRouter;
+
+  /// Pluggable multi-transport client route coordinator pre-wired with the
+  /// default [RelayWsHubConnector] and extensible by Wave 2 `PLG-42`/`PLG-43`
+  /// direct transport plugins.
+  PeerRouteCoordinator get routeCoordinator => _routeCoordinator;
+
+  /// Local Desktop persistent Ed25519 identity store (`PLG-41`).
+  DesktopPeerIdentityStore get peerIdentityStore => _peerIdentityStore;
+
+  /// Local Desktop [PeerTrustCache] & Hub peer-key sync coordinator (`PLG-41`).
+  DesktopPeerTrustSync get peerTrustSync => _peerTrustSync;
+
+  /// Offline-verifiable peer trust cache anchored by `polyglot-server`.
+  PeerTrustCache get peerTrustCache => _peerTrustSync.cache;
+
+  /// Registers a pluggable outbound [HubTransportConnector] (`PLG-42` LAN
+  /// Direct, `PLG-43` iroh P2P, or custom Relay connector) onto
+  /// [routeCoordinator].
+  void registerTransportConnector(HubTransportConnector connector) {
+    _routeCoordinator.registerConnector(connector);
+  }
+
+  /// Registers or clears the callback supplying local [PeerDirectHints]
+  /// (`lanAddrs`, `irohEndpointId`, `certFingerprint`) advertised in
+  /// `node.register` and `node.inventory` (`PLG-41` / `PLG-42` / `PLG-43`).
+  void setDirectHintsProvider(PeerDirectHints? Function()? provider) {
+    _directHintsProvider = provider;
+    if (isConnected && isRegisteredAsNode) {
+      _hostHandler.sendNodeInventory();
+    }
+  }
+
+  /// Attaches an authenticated incoming direct peer [HubFrameChannel]
+  /// (`PLG-42` LAN / `PLG-43` iroh) into [hostPeerRouter] so it receives full
+  /// host RPC, live `session.delta`, and `approval.*` parity alongside the
+  /// central Relay Hub uplink.
+  void attachDirectPeerChannel(
+    HubFrameChannel channel, {
+    String? linkId,
+    String? peerNodeId,
+    String? peerDeviceId,
+  }) {
+    _hostPeerRouter.attachLink(
+      channel,
+      linkId: linkId,
+      peerNodeId: peerNodeId,
+      peerDeviceId: peerDeviceId,
+      listenIncoming: true,
+    );
+  }
+
+  /// Cleanly detaches a previously attached direct peer channel without
+  /// disturbing any other active link or host process-level `wireSeq`.
+  void detachDirectPeerChannel(String linkId) {
+    _hostHandler.handleLinkDisconnected(linkId);
+  }
+
   HubRelayConnectionState get connectionState => _transport.connectionState;
   bool get isConnected => _transport.isConnected;
   bool get isRegisteredAsNode => _transport.isRegisteredAsNode;
@@ -371,6 +489,12 @@ final class HubRelayService extends ChangeNotifier
   /// Connects automatically on startup if Relay Hub is enabled and paired.
   Future<void> startIfEnabled() async {
     attachSessionManager();
+    await _peerTrustSync.ensureCacheLoaded();
+    try {
+      await _peerIdentityStore.loadOrCreate();
+    } catch (err) {
+      _log('Failed to preload local peer Ed25519 identity: $err');
+    }
     final s = settingsService.settings;
     if (s.hubRelayEnabled && s.hasHubRelayPairing) {
       await connect();
@@ -425,9 +549,18 @@ final class HubRelayService extends ChangeNotifier
   Future<void> disconnect({bool clearError = false}) =>
       _transport.disconnect(clearError: clearError);
 
-  /// Disconnects and wipes the persisted device token/node pairing.
+  /// Disconnects, severs all attached direct peer links, clears coordinator
+  /// routes, resets cached peer trust & revocation epoch, and wipes the
+  /// persisted device token/node pairing.
   Future<void> unpair() async {
     await _transport.disconnect(clearError: true, clearConfig: true);
+    _detachManagedRelayFallbackLink();
+    await _hostPeerRouter.closeAllLinks(
+      includeRelayHub: true,
+      reason: 'unpaired',
+    );
+    await _routeCoordinator.clearAllLinks(closeFallbackLink: true);
+    await _peerTrustSync.resetAll();
     await settingsService.clearHubRelayPairing();
     _transport.clearLastHealth();
   }
@@ -1742,91 +1875,158 @@ final class HubRelayService extends ChangeNotifier
   // Desktop Host-Role & Mirror-Store Frame Routing
   // ---------------------------------------------------------------------------
 
+  void _attachRelayHubRouterLink() {
+    final prev = _managedRelayChannel;
+    if (prev != null) {
+      unawaited(prev.markClosed(reason: 'relay_reconnected'));
+    }
+    final channel = CallbackHubFrameChannel(
+      channelId: HostPeerRouter.relayHubLinkId,
+      kind: HubTransportKind.relayWs,
+      sendEnvelope: _transport.sendIfOpen,
+      isOpen: () => !_disposed && isConnected,
+    );
+    _managedRelayChannel = channel;
+    _hostPeerRouter.attachLink(
+      channel,
+      linkId: HostPeerRouter.relayHubLinkId,
+      listenIncoming: false,
+    );
+    final cfg = _buildConnectionConfig();
+    HubBinaryTransferChannel? binaryChannel;
+    String? endpointLabel;
+    if (cfg.hasPairing) {
+      try {
+        final baseUri = parseHubBaseUri(cfg.serverUrl);
+        endpointLabel = baseUri.authority;
+        binaryChannel = RelayWsBinaryTransferChannel(
+          client: _hubClient,
+          baseUri: baseUri,
+          token: cfg.token,
+        );
+      } on HubRelayException {
+        binaryChannel = null;
+      }
+    }
+    final bound = HubBoundLink(
+      frameChannel: channel,
+      binaryChannel: binaryChannel,
+      endpointLabel: endpointLabel,
+    );
+    _managedRelayFallbackLink = bound;
+    _routeCoordinator.setFallbackLink(bound);
+  }
+
+  void _detachManagedRelayFallbackLink() {
+    final prevChannel = _managedRelayChannel;
+    _managedRelayChannel = null;
+    _managedRelayFallbackLink = null;
+    _routeCoordinator.setFallbackLink(null);
+    if (prevChannel != null) {
+      unawaited(prevChannel.markClosed(reason: 'relay_disconnected'));
+    }
+  }
+
+  /// Returns the managed primary [HubClientTransport] Relay link without ever
+  /// dialing a duplicate unmanaged WebSocket (`PLG-41`).
+  Future<HubBoundLink> _ensureManagedRelayFallbackLink({
+    Duration? timeout,
+  }) async {
+    if (_disposed) {
+      throw const HubRelayException('HubRelayService has been disposed.');
+    }
+    final existing = _managedRelayFallbackLink;
+    if (isConnected && existing != null && existing.isOpen) {
+      return existing;
+    }
+    final connectFuture = connect();
+    if (timeout != null) {
+      await connectFuture.timeout(timeout);
+    } else {
+      await connectFuture;
+    }
+    final ready = _managedRelayFallbackLink;
+    if (!isConnected || ready == null || !ready.isOpen) {
+      throw HubRelayException(
+        lastError ?? 'Failed to establish managed Relay Hub fallback link.',
+      );
+    }
+    return ready;
+  }
+
+  Future<void> _syncPeerIdentityAndTrustOnConnect({
+    required HubClientConnectionConfig config,
+    required bool hadCachedPubKeyAtRegister,
+  }) async {
+    if (_disposed || !config.hasPairing) return;
+    final deviceId = settingsService.settings.hubRelayDeviceId.trim().isNotEmpty
+        ? settingsService.settings.hubRelayDeviceId.trim()
+        : config.localNodeId.trim();
+    if (deviceId.isEmpty) return;
+    Uri baseUri;
+    try {
+      baseUri = parseHubBaseUri(config.serverUrl);
+    } on HubRelayException {
+      return;
+    }
+    final certFp = _directHintsProvider?.call()?.certFingerprint;
+    final summary = await _peerTrustSync.syncOnConnect(
+      baseUri: baseUri,
+      token: config.token,
+      deviceId: deviceId,
+      certFingerprint: certFp,
+    );
+    if (_disposed) return;
+    if (!hadCachedPubKeyAtRegister &&
+        summary.publishResult.publicKeyHex != null &&
+        isConnected &&
+        isRegisteredAsNode) {
+      _hostHandler.sendNodeInventory();
+    }
+  }
+
+  void _handleDirectPeerInboundEnvelope(String linkId, HubEnvelope env) {
+    if (_disposed) return;
+    if (env.type == HubMessageType.nodeMcpCall) {
+      final mcpToolName = (env.payload['toolName'] as String?)?.trim() ?? '';
+      if (knowledgeMcpHandler != null &&
+          knowledgeMcpHandler!.handlesTool(mcpToolName)) {
+        _hostPeerRouter.recordInboundRequest(linkId, env);
+        unawaited(_handleKnowledgeNodeMcpCall(env, mcpToolName, linkId: linkId));
+        return;
+      }
+    }
+    _hostHandler.dispatchHostEnvelope(env, linkId: linkId);
+  }
+
   void _handleUnhandledEnvelope(HubEnvelope env) {
     if (_disposed) return;
     switch (env.type) {
-      case HubMessageType.sessionCreate:
-        unawaited(_hostHandler.handleSessionCreate(env));
-      case HubMessageType.sessionUpdate:
-        unawaited(_hostHandler.handleSessionUpdate(env));
-      case HubMessageType.sessionConfigSet:
-        unawaited(_hostHandler.handleSessionConfigSet(env));
-      case HubMessageType.sessionSwitchProvider:
-        unawaited(_hostHandler.handleSessionSwitchProvider(env));
-      case HubMessageType.sessionCompact:
-        unawaited(_hostHandler.handleSessionCompact(env));
-      case HubMessageType.sessionMainlineReset:
-      case HubMessageType.sessionMainlineUndoReset:
-      case HubMessageType.sessionBranchDispose:
-      case HubMessageType.sessionBranchBroadcast:
-      case HubMessageType.sessionBranchFork:
-      case HubMessageType.sessionBranchLand:
-      case HubMessageType.sessionBranchLandBatch:
-      case HubMessageType.sessionBranchPrune:
-      case HubMessageType.sessionBranchPeek:
-      case HubMessageType.sessionBranchSend:
-      case HubMessageType.sessionBranchCancel:
-      case HubMessageType.sessionBranchUpdate:
-      case HubMessageType.sessionBranchRestore:
-        unawaited(_hostHandler.handleSessionBranchOrMainlineRpc(env));
-      case HubMessageType.sessionShell:
-        unawaited(_hostHandler.handleSessionShell(env));
-      case HubMessageType.shellHighlight:
-        unawaited(_hostHandler.handleShellHighlight(env));
-      case HubMessageType.shellComplete:
-        unawaited(_hostHandler.handleShellComplete(env));
-      case HubMessageType.nodeSkillsList:
-        unawaited(_hostHandler.handleNodeSkillsList(env));
-      case HubMessageType.nodeSessionsList:
-        unawaited(_hostHandler.handleNodeSessionsList(env));
-      case HubMessageType.nodeFileRead:
-        unawaited(_hostHandler.handleNodeFileRead(env));
-      case HubMessageType.nodeFileWrite:
-        unawaited(_hostHandler.handleNodeFileWrite(env));
-      case HubMessageType.nodeFileStreamPull:
-        unawaited(_hostHandler.handleNodeFileStreamPull(env));
-      case HubMessageType.nodeFileTransferInit:
-      case HubMessageType.nodeFileTransferChunk:
-      case HubMessageType.nodeFileTransferCommit:
-      case HubMessageType.nodeFileTransferAbort:
-        _hostHandler.handleNodeFileTransfer(env);
       case HubMessageType.nodeMcpCall:
         final mcpToolName = (env.payload['toolName'] as String?)?.trim() ?? '';
         if (knowledgeMcpHandler != null &&
             knowledgeMcpHandler!.handlesTool(mcpToolName)) {
-          unawaited(_handleKnowledgeNodeMcpCall(env, mcpToolName));
+          _hostPeerRouter.recordInboundRequest(
+            HostPeerRouter.relayHubLinkId,
+            env,
+          );
+          unawaited(
+            _handleKnowledgeNodeMcpCall(
+              env,
+              mcpToolName,
+              linkId: HostPeerRouter.relayHubLinkId,
+            ),
+          );
         } else {
-          unawaited(_hostHandler.handleNodeMcpCall(env));
+          _hostHandler.dispatchHostEnvelope(
+            env,
+            linkId: HostPeerRouter.relayHubLinkId,
+          );
         }
       case KnowledgeMessageType.snapshotReq:
       case KnowledgeMessageType.patchesReq:
       case KnowledgeMessageType.patchCommitReq:
         knowledgeService?.handleHubEnvelope(env);
-      case HubMessageType.sessionSubscribe:
-        unawaited(_hostHandler.handleSessionSubscribe(env));
-      case HubMessageType.sessionUnsubscribe:
-        _hostHandler.handleSessionUnsubscribe(env);
-      case HubMessageType.sessionEntriesPage:
-        unawaited(_hostHandler.handleSessionEntriesPage(env));
-      case HubMessageType.sessionEntryDetailGet:
-        unawaited(_hostHandler.handleSessionEntryDetailGet(env));
-      case HubMessageType.sessionDiffsRead:
-        unawaited(_hostHandler.handleSessionDiffsRead(env));
-      case HubMessageType.promptSend || HubMessageType.sessionPromptAlias:
-        unawaited(_hostHandler.handlePromptSend(env));
-      case HubMessageType.promptCancel:
-        _hostHandler.handlePromptCancel(env);
-      case HubMessageType.promptQueueControl:
-        unawaited(_hostHandler.handlePromptQueueControl(env));
-      case HubMessageType.sessionBackgroundTaskCancel:
-        unawaited(_hostHandler.handleSessionBackgroundTaskCancel(env));
-      case HubMessageType.approvalDecide ||
-          HubMessageType.approvalDecisionAlias:
-        _hostHandler.handleApprovalDecide(env);
-      case HubMessageType.sendToSession || HubMessageType.sessionDispatchAlias:
-        unawaited(_hostHandler.handleSendToSession(env));
-      case HubMessageType.orchestrationChildCompleted:
-        unawaited(_hostHandler.handleChildCompleted(env));
       case HubMessageType.sessionSnapshot:
         _mirrorStore.handleSessionSnapshot(env);
       case HubMessageType.sessionDelta:
@@ -1837,14 +2037,18 @@ final class HubRelayService extends ChangeNotifier
       case HubMessageType.approvalResolved:
         _mirrorStore.handleApprovalResolved(env);
       default:
-        break;
+        _hostHandler.dispatchHostEnvelope(
+          env,
+          linkId: HostPeerRouter.relayHubLinkId,
+        );
     }
   }
 
   Future<void> _handleKnowledgeNodeMcpCall(
     HubEnvelope env,
-    String toolName,
-  ) async {
+    String toolName, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
     final corr = env.correlationId ?? env.id;
     try {
       final rawArgs = env.payload['args'];
@@ -1861,7 +2065,7 @@ final class HubRelayService extends ChangeNotifier
             : null,
       );
       if (resp == null) {
-        _transport.sendIfOpen(
+        _hostPeerRouter.routeOutbound(
           HubEnvelope(
             type: HubMessageType.error,
             correlationId: corr,
@@ -1870,10 +2074,11 @@ final class HubRelayService extends ChangeNotifier
               'message': 'Unknown Polyglot taxonomy MCP tool: $toolName',
             },
           ),
+          targetLinkId: linkId,
         );
         return;
       }
-      _transport.sendIfOpen(
+      _hostPeerRouter.routeOutbound(
         HubEnvelope(
           type: HubMessageType.ack,
           nodeId: localNodeId.isNotEmpty ? localNodeId : null,
@@ -1884,9 +2089,10 @@ final class HubRelayService extends ChangeNotifier
             'body': resp.body,
           },
         ),
+        targetLinkId: linkId,
       );
     } catch (error) {
-      _transport.sendIfOpen(
+      _hostPeerRouter.routeOutbound(
         HubEnvelope(
           type: HubMessageType.error,
           correlationId: corr,
@@ -1895,6 +2101,7 @@ final class HubRelayService extends ChangeNotifier
             'message': 'Taxonomy MCP tool "$toolName" failed: $error',
           },
         ),
+        targetLinkId: linkId,
       );
     }
   }
@@ -1980,8 +2187,15 @@ final class HubRelayService extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _detachManagedRelayFallbackLink();
     _transport.dispose();
     _hostHandler.dispose();
+    if (_ownsHostPeerRouter) {
+      _hostPeerRouter.dispose();
+    }
+    if (_ownsRouteCoordinator) {
+      unawaited(_routeCoordinator.dispose(closeFallbackLink: true));
+    }
     _mirrorStore.dispose();
     for (final a in _remoteShellAssistants.values) {
       a.dispose();
@@ -1991,4 +2205,30 @@ final class HubRelayService extends ChangeNotifier
     _remoteSkillsInFlight.clear();
     super.dispose();
   }
+}
+
+/// Guarded [HubTransportConnector] for [HubTransportKind.relayWs] that reuses
+/// [HubRelayService]'s managed [HubClientTransport] WebSocket rather than
+/// dialing a duplicate unmanaged socket (`PLG-41`).
+final class _ManagedRelayFallbackConnector implements HubTransportConnector {
+  const _ManagedRelayFallbackConnector({
+    required this._canConnectCheck,
+    required this._ensureFallbackLink,
+  });
+
+  final bool Function() _canConnectCheck;
+  final Future<HubBoundLink> Function({Duration? timeout}) _ensureFallbackLink;
+
+  @override
+  HubTransportKind get kind => HubTransportKind.relayWs;
+
+  @override
+  bool canConnect(PeerRouteCandidate candidate) => _canConnectCheck();
+
+  @override
+  Future<HubBoundLink> connect(
+    PeerRouteCandidate candidate, {
+    required ProbeTrigger trigger,
+    Duration? timeout,
+  }) => _ensureFallbackLink(timeout: timeout);
 }

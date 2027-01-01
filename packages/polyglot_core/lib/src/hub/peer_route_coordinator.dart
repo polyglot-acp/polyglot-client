@@ -477,6 +477,46 @@ final class PeerRouteCoordinator {
     }
   }
 
+  /// Drops all peer-pinned direct links, cancels in-flight probes, clears
+  /// AP-isolation negative caches, and clears [fallbackLink] without disposing
+  /// this coordinator or removing registered [HubTransportConnector]s.
+  ///
+  /// Used on account `unpair()` so former-tenant direct connections and route
+  /// state never survive into a subsequent pairing (`PLG-41`).
+  Future<void> clearAllLinks({bool closeFallbackLink = true}) async {
+    if (_disposed) return;
+    _networkEpoch += 1;
+
+    final cancelers = _activeProbeCancelers.toList(growable: false);
+    _activeProbeCancelers.clear();
+    for (final cancel in cancelers) {
+      cancel();
+    }
+
+    final subs = _directHealthSubs.values.toList(growable: false);
+    _directHealthSubs.clear();
+    for (final sub in subs) {
+      await sub.cancel();
+    }
+
+    final directLinks = _directLinks.values.toList(growable: false);
+    _directLinks.clear();
+    for (final link in directLinks) {
+      await _safeClose(link);
+    }
+
+    await _fallbackHealthSub?.cancel();
+    _fallbackHealthSub = null;
+    final fb = _fallbackLink;
+    _fallbackLink = null;
+    if (closeFallbackLink && fb != null) {
+      await _safeClose(fb);
+    }
+
+    _lanNegativeCache.clear();
+    _routeGeneration.clear();
+  }
+
   /// Disposes all subscriptions, cancels all active probe timers, and closes
   /// peer-pinned direct links.
   Future<void> dispose({bool closeFallbackLink = false}) async {

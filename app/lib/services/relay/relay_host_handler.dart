@@ -25,6 +25,7 @@ import '../local_api_service.dart';
 import '../shell_assistant_service.dart';
 import '../skills_registry.dart';
 import '../workspace_service.dart';
+import 'host_peer_router.dart';
 import 'relay_file_stream_uploader.dart';
 import 'relay_host_catalog_bridge.dart';
 import 'relay_host_serialization.dart';
@@ -48,7 +49,10 @@ final class RelayHostHandler implements HostMemoryParticipant {
     required this.isRegisteredAsNode,
     required this.getLocalNodeId,
     required this.getLocalDeviceName,
-    required this.sendEnvelope,
+    void Function(HubEnvelope envelope)? sendEnvelope,
+    HostPeerRouter? peerRouter,
+    this.getLocalPeerPublicKey,
+    this.getLocalDirectHints,
     String? localEngineNodeId,
     this.onLog,
     this.uploadNodeFileStream,
@@ -57,13 +61,31 @@ final class RelayHostHandler implements HostMemoryParticipant {
     this.skillsRegistry,
     this.acpdEngineBridge,
     CrossSessionWakeupGate? wakeupGate,
-  }) : wakeupGate =
+  }) : assert(
+         sendEnvelope != null || peerRouter != null,
+         'RelayHostHandler requires either sendEnvelope or peerRouter.',
+       ),
+       _legacySendEnvelope = sendEnvelope,
+       _peerRouter = peerRouter ?? HostPeerRouter(onLog: onLog),
+       _ownsPeerRouter = peerRouter == null,
+       wakeupGate =
            wakeupGate ?? localApiService?.wakeupGate ?? CrossSessionWakeupGate(),
        localEngineNodeId =
            (localEngineNodeId ??
                    acpdEngineBridge?.localEngineNodeId ??
                    kDesktopLocalEngineNodeId)
                .trim() {
+    if (_ownsPeerRouter && _legacySendEnvelope != null) {
+      _attachOwnedRelayLink();
+    }
+    _peerRouter.onInboundEnvelope ??= (linkId, env) {
+      dispatchHostEnvelope(env, linkId: linkId);
+    };
+    final existingDetach = _peerRouter.onLinkDetached;
+    _peerRouter.onLinkDetached = (result) {
+      _handlePeerLinkDetached(result);
+      existingDetach?.call(result);
+    };
     _catalogBridge = RelayHostCatalogBridge(
       getSessionManager: getSessionManager,
       getLocalIdentity: () => localIdentity,
@@ -73,11 +95,12 @@ final class RelayHostHandler implements HostMemoryParticipant {
         localNodeId: getLocalNodeId(),
         workspaceService: workspaceService,
       ),
-      sendEnvelope: sendEnvelope,
+      sendEnvelope: _routeOutboundEnvelope,
+      sendRoutedEnvelope: _routeOutboundEnvelope,
       getActiveApprovalPayloads: () =>
           acpdEngineBridge?.activeApprovalPayloads ??
           const <Map<String, Object?>>[],
-      isConnected: () => !_disposed && isConnected(),
+      isConnected: () => !_disposed && _hasAnyActiveLink,
     );
     workspaceService.addListener(_onLocalInventorySourceChanged);
     agentRegistry.addListener(_onAgentsChanged);
@@ -111,8 +134,50 @@ final class RelayHostHandler implements HostMemoryParticipant {
   final String Function() getLocalDeviceName;
   final String localEngineNodeId;
   final void Function(String message)? onLog;
-  final void Function(HubEnvelope envelope) sendEnvelope;
+  final void Function(HubEnvelope envelope)? _legacySendEnvelope;
+  final HostPeerRouter _peerRouter;
+  final bool _ownsPeerRouter;
+  final String? Function()? getLocalPeerPublicKey;
+  final PeerDirectHints? Function()? getLocalDirectHints;
   final NodeFileStreamUploader? uploadNodeFileStream;
+
+  /// Multi-connection peer router owned or injected for this host handler.
+  HostPeerRouter get peerRouter => _peerRouter;
+
+  /// Backward-compatible outbound send hook routed through [peerRouter].
+  void sendEnvelope(HubEnvelope envelope) => _routeOutboundEnvelope(envelope);
+
+  bool get _hasAnyActiveLink =>
+      _peerRouter.hasActiveLinks || (_ownsPeerRouter && isConnected());
+
+  bool get _canPublishHostEvents =>
+      isRegisteredAsNode() || _peerRouter.hasActiveDirectLinks;
+
+  void _attachOwnedRelayLink() {
+    final legacySend = _legacySendEnvelope;
+    if (legacySend == null) return;
+    _peerRouter.attachLink(
+      CallbackHubFrameChannel(
+        channelId: HostPeerRouter.relayHubLinkId,
+        kind: HubTransportKind.relayWs,
+        sendEnvelope: legacySend,
+        isOpen: () => !_disposed && isConnected(),
+      ),
+      linkId: HostPeerRouter.relayHubLinkId,
+      listenIncoming: false,
+    );
+  }
+
+  void _routeOutboundEnvelope(HubEnvelope envelope, {String? targetLinkId}) {
+    if (_disposed) return;
+    if (_ownsPeerRouter &&
+        _legacySendEnvelope != null &&
+        isConnected() &&
+        !_peerRouter.isLinkActive(HostPeerRouter.relayHubLinkId)) {
+      _attachOwnedRelayLink();
+    }
+    _peerRouter.routeOutbound(envelope, targetLinkId: targetLinkId);
+  }
 
   LocalNodeIdentity get localIdentity => LocalNodeIdentity(
     localEngineNodeId: localEngineNodeId,
@@ -145,29 +210,191 @@ final class RelayHostHandler implements HostMemoryParticipant {
     HostMemoryBudget(metric: 'relayedSessions', current: _rustRelayedSessions.length, maxAllowed: maxRelayedSessions, evictions: _rustRelayedSessions.evictionCount),
     HostMemoryBudget(metric: 'requestedTailLimits', current: _requestedTailLimits.length, maxAllowed: maxRelayedSessions, evictions: _requestedTailLimits.evictionCount),
     HostMemoryBudget(metric: 'pendingApprovals', current: _rustPendingApprovals.length, maxAllowed: maxRelayedSessions, evictions: _rustPendingApprovals.evictionCount),
+    ..._peerRouter.collectMemoryBudgets(),
   ];
 
-  void _forwardRemoteToRust(HubEnvelope env) {
+  void _recordInbound(String linkId, HubEnvelope env) {
+    if (_ownsPeerRouter &&
+        isConnected() &&
+        !_peerRouter.isLinkActive(HostPeerRouter.relayHubLinkId)) {
+      _attachOwnedRelayLink();
+    }
+    _peerRouter.recordInboundRequest(linkId, env);
+  }
+
+  void _forwardRemoteToRust(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     if (corr.isNotEmpty) _forwardedCorrelationIds.add(corr);
     acpdEngineBridge!.forwardHubEnvelope(env);
   }
 
   void _pruneClosedRelayedSessions(SessionManager mgr) {
-    if (_rustRelayedSessions.isEmpty && _requestedTailLimits.isEmpty) return;
     final liveIds = <String>{for (final s in mgr.sessions) s.state.id};
-    _rustRelayedSessions.removeWhere((id) => !liveIds.contains(id));
-    _requestedTailLimits.removeWhere((id, _) => !liveIds.contains(id));
+    final closed = <String>[
+      for (final id in _rustRelayedSessions.values)
+        if (!liveIds.contains(id)) id,
+      for (final id in _requestedTailLimits.keys)
+        if (!liveIds.contains(id)) id,
+      for (final id in _peerRouter.activeSubscribedSessions)
+        if (!liveIds.contains(id)) id,
+    ];
+    for (final id in closed) {
+      evictClosedSession(id);
+    }
   }
 
-  Future<void> _prepareSessionForRustRpc(SessionController controller) async {
+  /// Evicts process-level `wireSeq`, 256-frame `deltaRing`, and all per-link
+  /// subscriptions for a locally closed or deleted session (`PLG-41`).
+  void evictClosedSession(String sessionId) {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return;
+    _rustRelayedSessions.remove(trimmed);
+    _requestedTailLimits.remove(trimmed);
+    _peerRouter.evictSession(trimmed);
+    _catalogBridge.evictSession(trimmed);
+  }
+
+  /// Dispatches any host-role inbound [HubEnvelope] arriving from [linkId]
+  /// (`'relay-hub'` or a direct peer link). Returns `true` if handled.
+  bool dispatchHostEnvelope(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) {
+    if (_disposed) return false;
+    if (_ownsPeerRouter &&
+        isConnected() &&
+        !_peerRouter.isLinkActive(HostPeerRouter.relayHubLinkId)) {
+      _attachOwnedRelayLink();
+    }
+    _recordInbound(linkId, env);
+    switch (env.type) {
+      case HubMessageType.sessionCreate:
+        unawaited(handleSessionCreate(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionUpdate:
+        unawaited(handleSessionUpdate(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionConfigSet:
+        unawaited(handleSessionConfigSet(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionSwitchProvider:
+        unawaited(handleSessionSwitchProvider(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionCompact:
+        unawaited(handleSessionCompact(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionMainlineReset:
+      case HubMessageType.sessionMainlineUndoReset:
+      case HubMessageType.sessionBranchDispose:
+      case HubMessageType.sessionBranchBroadcast:
+      case HubMessageType.sessionBranchFork:
+      case HubMessageType.sessionBranchLand:
+      case HubMessageType.sessionBranchLandBatch:
+      case HubMessageType.sessionBranchPrune:
+      case HubMessageType.sessionBranchPeek:
+      case HubMessageType.sessionBranchSend:
+      case HubMessageType.sessionBranchCancel:
+      case HubMessageType.sessionBranchUpdate:
+      case HubMessageType.sessionBranchRestore:
+        unawaited(handleSessionBranchOrMainlineRpc(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionShell:
+        unawaited(handleSessionShell(env, linkId: linkId));
+        return true;
+      case HubMessageType.shellHighlight:
+        unawaited(handleShellHighlight(env, linkId: linkId));
+        return true;
+      case HubMessageType.shellComplete:
+        unawaited(handleShellComplete(env, linkId: linkId));
+        return true;
+      case HubMessageType.nodeSkillsList:
+        unawaited(handleNodeSkillsList(env, linkId: linkId));
+        return true;
+      case HubMessageType.nodeSessionsList:
+        unawaited(handleNodeSessionsList(env, linkId: linkId));
+        return true;
+      case HubMessageType.nodeFileRead:
+        unawaited(handleNodeFileRead(env, linkId: linkId));
+        return true;
+      case HubMessageType.nodeFileWrite:
+        unawaited(handleNodeFileWrite(env, linkId: linkId));
+        return true;
+      case HubMessageType.nodeFileStreamPull:
+        unawaited(handleNodeFileStreamPull(env));
+        return true;
+      case HubMessageType.nodeFileTransferInit:
+      case HubMessageType.nodeFileTransferChunk:
+      case HubMessageType.nodeFileTransferCommit:
+      case HubMessageType.nodeFileTransferAbort:
+        handleNodeFileTransfer(env, linkId: linkId);
+        return true;
+      case HubMessageType.nodeMcpCall:
+        unawaited(handleNodeMcpCall(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionSubscribe:
+        unawaited(handleSessionSubscribe(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionUnsubscribe:
+        handleSessionUnsubscribe(env, linkId: linkId);
+        return true;
+      case HubMessageType.sessionEntriesPage:
+        unawaited(handleSessionEntriesPage(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionEntryDetailGet:
+        unawaited(handleSessionEntryDetailGet(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionDiffsRead:
+        unawaited(handleSessionDiffsRead(env, linkId: linkId));
+        return true;
+      case HubMessageType.promptSend || HubMessageType.sessionPromptAlias:
+        unawaited(handlePromptSend(env, linkId: linkId));
+        return true;
+      case HubMessageType.promptCancel:
+        handlePromptCancel(env, linkId: linkId);
+        return true;
+      case HubMessageType.promptQueueControl:
+        unawaited(handlePromptQueueControl(env, linkId: linkId));
+        return true;
+      case HubMessageType.sessionBackgroundTaskCancel:
+        unawaited(handleSessionBackgroundTaskCancel(env, linkId: linkId));
+        return true;
+      case HubMessageType.approvalDecide ||
+          HubMessageType.approvalDecisionAlias:
+        handleApprovalDecide(env, linkId: linkId);
+        return true;
+      case HubMessageType.sendToSession || HubMessageType.sessionDispatchAlias:
+        unawaited(handleSendToSession(env, linkId: linkId));
+        return true;
+      case HubMessageType.orchestrationChildCompleted:
+        unawaited(handleChildCompleted(env));
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  Future<void> _prepareSessionForRustRpc(
+    SessionController controller, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
     controller.ensureEntriesLoaded();
+    if (_ownsPeerRouter &&
+        isConnected() &&
+        !_peerRouter.isLinkActive(HostPeerRouter.relayHubLinkId)) {
+      _attachOwnedRelayLink();
+    }
     _rustRelayedSessions.add(controller.state.id);
+    _peerRouter.subscribeSession(linkId, controller.state.id);
     await controller.ensureRustEngineHydrated();
   }
 
   void _handleRustEngineEvent(Map<String, Object?> rawEnv) {
-    if (_disposed || !isConnected()) return;
+    if (_disposed) return;
+    final hasLiveLink = _hasAnyActiveLink;
     final typeStr = rawEnv['type'] as String? ?? '';
     final corrId = rawEnv['correlationId'] as String?;
     final rawPayload = rawEnv['payload'];
@@ -183,6 +410,24 @@ final class RelayHostHandler implements HostMemoryParticipant {
         '';
     final approvalId = (payload['approvalId'] as String?) ?? '';
 
+    // Keep host process-level wireSeq and 256-frame deltaRing synchronized
+    // even while all external links are momentarily disconnected so a peer
+    // resuming via `session.subscribe(fromSeq)` on another link gets lossless
+    // incremental deltas instead of silent gaps (`PLG-41`).
+    if (!hasLiveLink) {
+      if (typeStr == HubMessageType.sessionDelta &&
+          sessionId.isNotEmpty &&
+          _catalogBridge.currentWireSeq(sessionId) != null) {
+        _catalogBridge.emitDeltaFromRaw(
+          rawDelta: payload,
+          envelopeId: rawEnv['id'] as String?,
+          timestamp: rawEnv['timestamp'] as String?,
+          recordOnlyWhenDisconnected: true,
+        );
+      }
+      return;
+    }
+
     // Propagate session-level metadata changes (auto-generated titles, first
     // user prompt display titles, status transitions, model/effort config
     // updates, and provider handoffs) via debounced `node.inventory` so all
@@ -193,19 +438,33 @@ final class RelayHostHandler implements HostMemoryParticipant {
     }
 
     var shouldForward = false;
+    final canPublishHost = _canPublishHostEvents;
     if (typeStr == HubMessageType.sessionSnapshot ||
         typeStr == HubMessageType.sessionDelta) {
       if (typeStr == HubMessageType.sessionSnapshot && corrId != null) {
         _forwardedCorrelationIds.remove(corrId);
       }
-      shouldForward =
-          sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId);
+      final hasSubscriber =
+          sessionId.isNotEmpty &&
+          (_rustRelayedSessions.contains(sessionId) ||
+              _peerRouter.isSessionSubscribed(sessionId));
+      if (typeStr == HubMessageType.sessionDelta &&
+          !hasSubscriber &&
+          sessionId.isNotEmpty &&
+          _catalogBridge.currentWireSeq(sessionId) != null) {
+        _catalogBridge.emitDeltaFromRaw(
+          rawDelta: payload,
+          envelopeId: rawEnv['id'] as String?,
+          timestamp: rawEnv['timestamp'] as String?,
+          recordOnlyWhenDisconnected: true,
+        );
+        return;
+      }
+      shouldForward = hasSubscriber;
     } else if (typeStr == HubMessageType.approvalRequested) {
-      // Forward all pending approvals to the Hub whenever this desktop is
-      // registered as a Node — even if no remote client is subscribed yet —
-      // so Hub arbitration and `pendingApprovalCount` stay accurate for
-      // late-joining Web/Desktop clients.
-      if (sessionId.isNotEmpty && isRegisteredAsNode()) {
+      // Forward all pending approvals across active links whenever this desktop
+      // is registered as a Hub Node OR has active direct peers.
+      if (sessionId.isNotEmpty && canPublishHost) {
         if (approvalId.isNotEmpty) {
           _rustPendingApprovals[approvalId] = sessionId;
         }
@@ -213,12 +472,16 @@ final class RelayHostHandler implements HostMemoryParticipant {
         _onLocalInventorySourceChanged();
       }
     } else if (typeStr == HubMessageType.approvalResolved) {
+      // Host `acpd-core` is the single-winner `approval.decide` arbiter:
+      // broadcast `approval.resolved` across all active links so both Relay
+      // and direct peers dismiss the resolved approval immediately (`PLG-41`).
       final trackedSid = _rustPendingApprovals.remove(approvalId);
-      if (isRegisteredAsNode() &&
+      if (canPublishHost &&
           (trackedSid != null ||
               approvalId.isNotEmpty ||
               (sessionId.isNotEmpty &&
-                  _rustRelayedSessions.contains(sessionId)))) {
+                  (_rustRelayedSessions.contains(sessionId) ||
+                      _peerRouter.isSessionSubscribed(sessionId))))) {
         shouldForward = true;
         _onLocalInventorySourceChanged();
       }
@@ -226,7 +489,9 @@ final class RelayHostHandler implements HostMemoryParticipant {
       final matchedCorr =
           corrId != null && _forwardedCorrelationIds.remove(corrId);
       final isRelayed =
-          sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId);
+          sessionId.isNotEmpty &&
+          (_rustRelayedSessions.contains(sessionId) ||
+              _peerRouter.isSessionSubscribed(sessionId));
       if (matchedCorr || isRelayed) {
         shouldForward = true;
       }
@@ -239,7 +504,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
         isRegisteredAsNode: registered,
       );
       if (outboundPayload != null) {
-        sendEnvelope(
+        _routeOutboundEnvelope(
           HubEnvelope(
             type: HubMessageType.orchestrationChildCompleted,
             id: rawEnv['id'] as String?,
@@ -247,6 +512,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
             correlationId: corrId,
             payload: outboundPayload,
           ),
+          targetLinkId: HostPeerRouter.relayHubLinkId,
         );
       } else {
         onLog?.call(
@@ -333,9 +599,9 @@ final class RelayHostHandler implements HostMemoryParticipant {
 
   /// Emits a fresh, `<= 256 KiB` catalog `session.snapshot` for [sessionId]
   /// when an outbound frame triggers resync recovery.
-  void triggerSessionResync(String sessionId) {
+  void triggerSessionResync(String sessionId, {String? targetLinkId}) {
     final trimmed = sessionId.trim();
-    if (trimmed.isEmpty || _disposed || !isConnected()) return;
+    if (trimmed.isEmpty || _disposed || !_hasAnyActiveLink) return;
     if (!_resyncInFlightSessions.add(trimmed)) return;
     try {
       final controller = getSessionManager().sessionById(trimmed);
@@ -343,9 +609,15 @@ final class RelayHostHandler implements HostMemoryParticipant {
       onLog?.call(
         'Triggering catalog session.snapshot resync for $trimmed.',
       );
+      final effectiveTarget =
+          targetLinkId ??
+          (_peerRouter.subscribedLinkIdsForSession(trimmed).isEmpty
+              ? HostPeerRouter.relayHubLinkId
+              : null);
       _catalogBridge.emitLocalSnapshot(
         controller: controller,
         maxEntries: _requestedTailLimits[trimmed] ?? defaultSnapshotTailLimit,
+        targetLinkId: effectiveTarget,
       );
     } finally {
       _resyncInFlightSessions.remove(trimmed);
@@ -360,27 +632,38 @@ final class RelayHostHandler implements HostMemoryParticipant {
     _sessionManagerAttached = true;
   }
 
-  void _sendAck(String? correlationId, Map<String, Object?> payload) {
+  void _sendAck(
+    String? correlationId,
+    Map<String, Object?> payload, {
+    required String targetLinkId,
+  }) {
     final localNodeId = getLocalNodeId();
-    sendEnvelope(
+    _routeOutboundEnvelope(
       HubEnvelope(
         type: HubMessageType.ack,
         nodeId: localNodeId.isNotEmpty ? localNodeId : null,
         correlationId: correlationId,
         payload: payload,
       ),
+      targetLinkId: targetLinkId,
     );
   }
 
-  void _sendError(String? correlationId, String code, String message) {
+  void _sendError(
+    String? correlationId,
+    String code,
+    String message, {
+    required String targetLinkId,
+  }) {
     final localNodeId = getLocalNodeId();
-    sendEnvelope(
+    _routeOutboundEnvelope(
       HubEnvelope(
         type: HubMessageType.error,
         nodeId: localNodeId.isNotEmpty ? localNodeId : null,
         correlationId: correlationId,
         payload: <String, Object?>{'code': code, 'message': message},
       ),
+      targetLinkId: targetLinkId,
     );
   }
 
@@ -405,8 +688,10 @@ final class RelayHostHandler implements HostMemoryParticipant {
       maxCount: defaultInventorySessionLimit,
     );
     _agentsDirty = false;
+    final peerPublicKey = getLocalPeerPublicKey?.call()?.trim();
+    final directHints = getLocalDirectHints?.call();
 
-    sendEnvelope(
+    _routeOutboundEnvelope(
       HubEnvelope(
         type: HubMessageType.nodeRegister,
         nodeId: localNodeId.isNotEmpty ? localNodeId : null,
@@ -439,20 +724,28 @@ final class RelayHostHandler implements HostMemoryParticipant {
           'sessions': cappedSessions,
           'totalSessionCount': totalSessions,
           'hasMoreSessions': cappedSessions.length < totalSessions,
+          if (peerPublicKey != null && peerPublicKey.isNotEmpty)
+            'peerPublicKey': peerPublicKey,
+          if (directHints != null && directHints.isNotEmpty)
+            'directHints': directHints.toJson(),
         },
       ),
+      targetLinkId: HostPeerRouter.relayHubLinkId,
     );
 
-    // Re-announce any still-pending local approvals so the Hub immediately
-    // restores arbitration entries and `pendingApprovalCount` after a reconnect
-    // or Hub restart (strictly projected through the ADR 0007 catalog bridge).
+    // Re-announce any still-pending local approvals to the Relay Hub so it
+    // immediately restores arbitration entries and `pendingApprovalCount` after
+    // a reconnect or Hub restart without spamming already-connected direct peers.
     if (_hasEngine) {
       for (final rawAppr in acpdEngineBridge!.activeApprovalPayloads) {
         final aid = (rawAppr['approvalId'] as String?)?.trim() ?? '';
         final sid = (rawAppr['sessionId'] as String?)?.trim() ?? '';
         if (aid.isEmpty || sid.isEmpty) continue;
         _rustPendingApprovals[aid] = sid;
-        _catalogBridge.emitApprovalRequestedFromRaw(rawApproval: rawAppr);
+        _catalogBridge.emitApprovalRequestedFromRaw(
+          rawApproval: rawAppr,
+          targetLinkId: HostPeerRouter.relayHubLinkId,
+        );
       }
     }
   }
@@ -463,7 +756,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
   }
 
   void _onLocalInventorySourceChanged() {
-    if (_disposed || !isConnected() || !isRegisteredAsNode()) return;
+    if (_disposed || !_hasAnyActiveLink || !_canPublishHostEvents) return;
     _inventoryDebounce?.cancel();
     _inventoryDebounce = Timer(const Duration(milliseconds: 150), () {
       _inventoryDebounce = null;
@@ -471,8 +764,8 @@ final class RelayHostHandler implements HostMemoryParticipant {
     });
   }
 
-  void sendNodeInventory({bool includeAgents = false}) {
-    if (!isConnected() || !isRegisteredAsNode()) return;
+  void sendNodeInventory({bool includeAgents = false, String? targetLinkId}) {
+    if (!_hasAnyActiveLink || !_canPublishHostEvents) return;
     final localNodeId = getLocalNodeId();
     final mgr = getSessionManager();
     _pruneClosedRelayedSessions(mgr);
@@ -488,7 +781,9 @@ final class RelayHostHandler implements HostMemoryParticipant {
     if (emitAgents) {
       _agentsDirty = false;
     }
-    sendEnvelope(
+    final peerPublicKey = getLocalPeerPublicKey?.call()?.trim();
+    final directHints = getLocalDirectHints?.call();
+    _routeOutboundEnvelope(
       HubEnvelope(
         type: HubMessageType.nodeInventory,
         nodeId: localNodeId.isNotEmpty ? localNodeId : null,
@@ -510,8 +805,13 @@ final class RelayHostHandler implements HostMemoryParticipant {
             'agents': RelayHostSerialization.serializeLocalAgents(
               agentRegistry: agentRegistry,
             ),
+          if (peerPublicKey != null && peerPublicKey.isNotEmpty)
+            'peerPublicKey': peerPublicKey,
+          if (directHints != null && directHints.isNotEmpty)
+            'directHints': directHints.toJson(),
         },
       ),
+      targetLinkId: targetLinkId,
     );
   }
 
@@ -519,7 +819,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
   // Incoming host-side RPC handlers
   // ---------------------------------------------------------------------------
 
-  Future<void> handleSessionCreate(HubEnvelope env) async {
+  Future<void> handleSessionCreate(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     try {
       final projectId = (env.payload['projectId'] as String?)?.trim();
@@ -588,7 +892,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
         if (resp.statusCode >= 400) {
           final errMsg =
               (resp.body['error'] as String?) ?? 'Failed to create session';
-          _sendError(corr, 'session_create_failed', errMsg);
+          _sendError(corr, 'session_create_failed', errMsg, targetLinkId: linkId);
           return;
         }
         dispatched = resp.body['dispatched'] == true;
@@ -663,12 +967,14 @@ final class RelayHostHandler implements HostMemoryParticipant {
           corr,
           'session_create_failed',
           'Created session could not be resolved.',
+          targetLinkId: linkId,
         );
         return;
       }
 
       if (dispatched && createdController.isRustEngineBacked && _hasEngine) {
         _rustRelayedSessions.add(createdController.state.id);
+        _peerRouter.subscribeSession(linkId, createdController.state.id);
       }
 
       final serialized = RelayHostSerialization.serializeSession(
@@ -684,18 +990,22 @@ final class RelayHostHandler implements HostMemoryParticipant {
         'sessionId': createdController.state.id,
         'dispatched': dispatched,
         'session': serialized,
-      });
+      }, targetLinkId: linkId);
     } catch (err) {
-      _sendError(corr, 'session_create_failed', err.toString());
+      _sendError(corr, 'session_create_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleSessionConfigSet(HubEnvelope env) async {
+  Future<void> handleSessionConfigSet(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
-      _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
+      _sendError(corr, 'session_not_found', 'Session not found: $sessionId', targetLinkId: linkId);
       return;
     }
     if (!controller.isRustEngineBacked || !_hasEngine) {
@@ -703,25 +1013,31 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'engine_unavailable',
         'Embedded Rust ACP engine is unavailable on this host.',
+        targetLinkId: linkId,
       );
       return;
     }
     try {
       await controller.ensureRustEngineHydrated();
       _rustRelayedSessions.add(sessionId);
-      _forwardRemoteToRust(env);
+      _peerRouter.subscribeSession(linkId, sessionId);
+      _forwardRemoteToRust(env, linkId: linkId);
       sendNodeInventory();
     } catch (err) {
-      _sendError(corr, 'config_update_failed', err.toString());
+      _sendError(corr, 'config_update_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleSessionCompact(HubEnvelope env) async {
+  Future<void> handleSessionCompact(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
-      _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
+      _sendError(corr, 'session_not_found', 'Session not found: $sessionId', targetLinkId: linkId);
       return;
     }
     if (!controller.isRustEngineBacked || !_hasEngine) {
@@ -729,24 +1045,30 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'engine_unavailable',
         'Embedded Rust ACP engine is unavailable on this host.',
+        targetLinkId: linkId,
       );
       return;
     }
     try {
       await controller.ensureRustEngineHydrated();
       _rustRelayedSessions.add(sessionId);
-      _forwardRemoteToRust(env);
+      _peerRouter.subscribeSession(linkId, sessionId);
+      _forwardRemoteToRust(env, linkId: linkId);
     } catch (err) {
-      _sendError(corr, 'compaction_failed', err.toString());
+      _sendError(corr, 'compaction_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleSessionUpdate(HubEnvelope env) async {
+  Future<void> handleSessionUpdate(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
-      _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
+      _sendError(corr, 'session_not_found', 'Session not found: $sessionId', targetLinkId: linkId);
       return;
     }
     if (!controller.isRustEngineBacked || !_hasEngine) {
@@ -754,20 +1076,26 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'engine_unavailable',
         'Embedded Rust ACP engine is unavailable on this host.',
+        targetLinkId: linkId,
       );
       return;
     }
     try {
       await controller.ensureRustEngineHydrated();
       _rustRelayedSessions.add(sessionId);
-      _forwardRemoteToRust(env);
+      _peerRouter.subscribeSession(linkId, sessionId);
+      _forwardRemoteToRust(env, linkId: linkId);
       sendNodeInventory();
     } catch (err) {
-      _sendError(corr, 'session_update_failed', err.toString());
+      _sendError(corr, 'session_update_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleSessionSwitchProvider(HubEnvelope env) async {
+  Future<void> handleSessionSwitchProvider(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final targetAgentId =
@@ -782,13 +1110,14 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'invalid_payload',
         'session.switch_provider requires sessionId and targetAgentId.',
+        targetLinkId: linkId,
       );
       return;
     }
 
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
-      _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
+      _sendError(corr, 'session_not_found', 'Session not found: $sessionId', targetLinkId: linkId);
       return;
     }
     if (controller.state.isBusy) {
@@ -796,6 +1125,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'session_busy',
         'Cannot switch agent while the session has an active turn.',
+        targetLinkId: linkId,
       );
       return;
     }
@@ -804,6 +1134,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'engine_unavailable',
         'Embedded Rust ACP engine is unavailable on this host.',
+        targetLinkId: linkId,
       );
       return;
     }
@@ -814,6 +1145,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'agent_not_found',
         'Unknown agent profile on host: $targetAgentId',
+        targetLinkId: linkId,
       );
       return;
     }
@@ -821,6 +1153,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
     try {
       controller.ensureEntriesLoaded();
       _rustRelayedSessions.add(sessionId);
+      _peerRouter.subscribeSession(linkId, sessionId);
       final cachedCaps = agentRegistry.capabilitiesFor(adapter.profile.id);
       await controller.switchProvider(
         targetProfile: adapter.profile,
@@ -855,13 +1188,17 @@ final class RelayHostHandler implements HostMemoryParticipant {
         'configOptions': [
           for (final opt in controller.state.configOptions) opt.toJson(),
         ],
-      });
+      }, targetLinkId: linkId);
     } catch (err) {
-      _sendError(corr, 'switch_provider_failed', err.toString());
+      _sendError(corr, 'switch_provider_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleSessionShell(HubEnvelope env) async {
+  Future<void> handleSessionShell(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final command = (env.payload['command'] as String?)?.trim() ?? '';
@@ -870,13 +1207,14 @@ final class RelayHostHandler implements HostMemoryParticipant {
         : true;
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
-      _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
+      _sendError(corr, 'session_not_found', 'Session not found: $sessionId', targetLinkId: linkId);
       return;
     }
     try {
       controller.ensureEntriesLoaded();
       if (controller.isRustEngineBacked && _hasEngine) {
         _rustRelayedSessions.add(sessionId);
+        _peerRouter.subscribeSession(linkId, sessionId);
         await controller.ensureRustEngineHydrated();
       }
       final entry = await controller.runLocalShellCommand(
@@ -887,13 +1225,17 @@ final class RelayHostHandler implements HostMemoryParticipant {
         'ok': true,
         'detail': 'shell_completed',
         if (entry?.exitCode != null) 'exitCode': entry!.exitCode,
-      });
+      }, targetLinkId: linkId);
     } catch (err) {
-      _sendError(corr, 'shell_failed', err.toString());
+      _sendError(corr, 'shell_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleShellHighlight(HubEnvelope env) async {
+  Future<void> handleShellHighlight(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final command = (env.payload['command'] as String?) ?? '';
     final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
@@ -911,13 +1253,17 @@ final class RelayHostHandler implements HostMemoryParticipant {
         'platform': wirePlatform(),
         'shellName': RelayHostSerialization.detectLocalShellName(),
         'spans': [for (final s in spans) s.toJson()],
-      });
+      }, targetLinkId: linkId);
     } catch (err) {
-      _sendError(corr, 'shell_highlight_failed', err.toString());
+      _sendError(corr, 'shell_highlight_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleShellComplete(HubEnvelope env) async {
+  Future<void> handleShellComplete(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final command = (env.payload['command'] as String?) ?? '';
     final cursorOffset = env.payload['cursorOffset'] is num
@@ -940,13 +1286,17 @@ final class RelayHostHandler implements HostMemoryParticipant {
               commonPrefix: '',
               items: const <ShellCompletionItem>[],
             );
-      _sendAck(corr, <String, Object?>{'ok': true, ...result.toJson()});
+      _sendAck(corr, <String, Object?>{'ok': true, ...result.toJson()}, targetLinkId: linkId);
     } catch (err) {
-      _sendError(corr, 'shell_complete_failed', err.toString());
+      _sendError(corr, 'shell_complete_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleNodeSkillsList(HubEnvelope env) async {
+  Future<void> handleNodeSkillsList(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
     final agentId = (env.payload['agentId'] as String?)?.trim();
@@ -992,18 +1342,22 @@ final class RelayHostHandler implements HostMemoryParticipant {
               inputHint: c.inputHint,
             ).toJson(),
         ],
-      });
+      }, targetLinkId: linkId);
     } catch (err) {
-      _sendError(corr, 'skills_list_failed', err.toString());
+      _sendError(corr, 'skills_list_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleNodeFileRead(HubEnvelope env) async {
+  Future<void> handleNodeFileRead(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final rawPath = (env.payload['path'] as String?)?.trim() ?? '';
     final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
     if (rawPath.isEmpty) {
-      _sendError(corr, 'invalid_payload', 'File path is required.');
+      _sendError(corr, 'invalid_payload', 'File path is required.', targetLinkId: linkId);
       return;
     }
     try {
@@ -1026,7 +1380,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
             mimeType: desc.mimeType,
             error: 'File not found on remote node: $resolved',
           ).toJson(),
-        });
+        }, targetLinkId: linkId);
         return;
       }
 
@@ -1061,9 +1415,9 @@ final class RelayHostHandler implements HostMemoryParticipant {
               (payload.modifiedAt ?? stat.modified).millisecondsSinceEpoch,
           error: error,
         ).toJson(),
-      });
+      }, targetLinkId: linkId);
     } catch (err) {
-      _sendError(corr, 'file_read_failed', err.toString());
+      _sendError(corr, 'file_read_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
@@ -1136,7 +1490,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
     return roots;
   }
 
-  Future<void> handleNodeFileWrite(HubEnvelope env) async {
+  Future<void> handleNodeFileWrite(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final rawPath = (env.payload['path'] as String?)?.trim() ?? '';
     final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
@@ -1148,6 +1506,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'invalid_payload',
         'node.file.write requires path and text.',
+        targetLinkId: linkId,
       );
       return;
     }
@@ -1168,29 +1527,34 @@ final class RelayHostHandler implements HostMemoryParticipant {
         'ok': true,
         'detail': 'file_written',
         'modifiedAtMs': stat.modified.millisecondsSinceEpoch,
-      });
+      }, targetLinkId: linkId);
     } catch (err) {
-      _sendError(corr, 'file_write_failed', err.toString());
+      _sendError(corr, 'file_write_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
   /// Forwards `node.file.transfer.{init,chunk,commit,abort}` directly to the
   /// embedded Rust `acpd-core` engine so Desktop Host shares the canonical
   /// chunked staging, SHA-256 verification, and cleanup logic with `acpd-daemon`.
-  void handleNodeFileTransfer(HubEnvelope env) {
+  void handleNodeFileTransfer(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     if (!_hasEngine) {
       _sendError(
         corr,
         'engine_unavailable',
         'Embedded Rust ACP engine is unavailable on this host.',
+        targetLinkId: linkId,
       );
       return;
     }
     try {
-      _forwardRemoteToRust(env);
+      _forwardRemoteToRust(env, linkId: linkId);
     } catch (err) {
-      _sendError(corr, 'file_transfer_failed', err.toString());
+      _sendError(corr, 'file_transfer_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
@@ -1210,11 +1574,15 @@ final class RelayHostHandler implements HostMemoryParticipant {
     'polyglot_branch_return',
   };
 
-  Future<void> handleNodeMcpCall(HubEnvelope env) async {
+  Future<void> handleNodeMcpCall(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final toolName = (env.payload['toolName'] as String?)?.trim() ?? '';
     if (toolName.isEmpty) {
-      _sendError(corr, 'invalid_payload', 'node.mcp.call requires toolName.');
+      _sendError(corr, 'invalid_payload', 'node.mcp.call requires toolName.', targetLinkId: linkId);
       return;
     }
     final api = localApiService;
@@ -1223,6 +1591,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'local_api_unavailable',
         'Local Polyglot API service is unavailable on this node.',
+        targetLinkId: linkId,
       );
       return;
     }
@@ -1247,7 +1616,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
             : null,
       );
       if (resp == null) {
-        _sendError(corr, 'unknown_tool', 'Unknown Polyglot MCP tool: $toolName');
+        _sendError(corr, 'unknown_tool', 'Unknown Polyglot MCP tool: $toolName', targetLinkId: linkId);
         return;
       }
       final enrichedBody = resp.isSuccess
@@ -1265,13 +1634,17 @@ final class RelayHostHandler implements HostMemoryParticipant {
         'ok': resp.isSuccess,
         'statusCode': resp.statusCode,
         'body': enrichedBody ?? resp.body,
-      });
+      }, targetLinkId: linkId);
     } catch (err) {
-      _sendError(corr, 'mcp_call_failed', err.toString());
+      _sendError(corr, 'mcp_call_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleNodeSessionsList(HubEnvelope env) async {
+  Future<void> handleNodeSessionsList(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     try {
       final rawLimit = env.payload['limit'];
@@ -1342,25 +1715,46 @@ final class RelayHostHandler implements HostMemoryParticipant {
         'offset': safeStart,
         'hasMore': safeEnd < total,
         'nextOffset': safeEnd,
-      });
+      }, targetLinkId: linkId);
     } catch (err) {
-      _sendError(corr, 'sessions_list_failed', err.toString());
+      _sendError(corr, 'sessions_list_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  Future<void> handleSessionEntriesPage(HubEnvelope env) async {
-    _catalogBridge.handleSessionEntriesPage(env);
+  Future<void> handleSessionEntriesPage(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
+    _catalogBridge.handleSessionEntriesPage(env, targetLinkId: linkId);
   }
 
-  Future<void> handleSessionEntryDetailGet(HubEnvelope env) async {
-    _catalogBridge.handleSessionEntryDetailGet(env);
+  Future<void> handleSessionEntryDetailGet(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
+    _catalogBridge.handleSessionEntryDetailGet(env, targetLinkId: linkId);
   }
 
-  Future<void> handleSessionDiffsRead(HubEnvelope env) async {
-    _catalogBridge.handleSessionDiffsRead(env);
+  Future<void> handleSessionDiffsRead(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
+    _catalogBridge.handleSessionDiffsRead(env, targetLinkId: linkId);
   }
 
-  Future<void> handleSessionSubscribe(HubEnvelope env) async {
+  Future<void> handleSessionSubscribe(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    if (_ownsPeerRouter &&
+        isConnected() &&
+        !_peerRouter.isLinkActive(HostPeerRouter.relayHubLinkId)) {
+      _attachOwnedRelayLink();
+    }
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) {
@@ -1368,12 +1762,13 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'invalid_payload',
         'session.subscribe requires sessionId.',
+        targetLinkId: linkId,
       );
       return;
     }
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
-      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.', targetLinkId: linkId);
       return;
     }
 
@@ -1385,9 +1780,12 @@ final class RelayHostHandler implements HostMemoryParticipant {
 
     // Attempt wire-level delta replay first when `fromSeq` is supplied; wire
     // sequence numbers are owned by `_catalogBridge`, never raw `engineSeq`.
+    // Replay deltas and acks are pinned strictly to `linkId` so sibling links
+    // never receive duplicate catch-up frames (`PLG-41`).
     if (env.payload['fromSeq'] is num &&
-        _catalogBridge.tryHandleSubscribeReplay(env)) {
+        _catalogBridge.tryHandleSubscribeReplay(env, targetLinkId: linkId)) {
       _rustRelayedSessions.add(sessionId);
+      _peerRouter.subscribeSession(linkId, sessionId);
       return;
     }
 
@@ -1402,14 +1800,16 @@ final class RelayHostHandler implements HostMemoryParticipant {
         controller.database != null) {
       try {
         _rustRelayedSessions.add(sessionId);
+        _peerRouter.subscribeSession(linkId, sessionId);
         _catalogBridge.emitLocalSnapshot(
           controller: controller,
           correlationId: corr,
           maxEntries: tailLimit,
+          targetLinkId: linkId,
         );
         return;
       } catch (err) {
-        _sendError(corr, 'subscribe_failed', err.toString());
+        _sendError(corr, 'subscribe_failed', err.toString(), targetLinkId: linkId);
         return;
       }
     }
@@ -1419,11 +1819,12 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'engine_unavailable',
         'Embedded Rust ACP engine is unavailable on this host.',
+        targetLinkId: linkId,
       );
       return;
     }
     try {
-      await _prepareSessionForRustRpc(controller);
+      await _prepareSessionForRustRpc(controller, linkId: linkId);
       // Strip `fromSeq` before forwarding to embedded `acpd-core`: wire-level
       // replay was already checked above, so a miss always requires a fresh
       // baseline snapshot from the engine.
@@ -1437,22 +1838,31 @@ final class RelayHostHandler implements HostMemoryParticipant {
               payload: Map<String, Object?>.of(env.payload)..remove('fromSeq'),
             )
           : env;
-      _forwardRemoteToRust(forwardEnv);
+      _forwardRemoteToRust(forwardEnv, linkId: linkId);
     } catch (err) {
-      _sendError(corr, 'subscribe_failed', err.toString());
+      _sendError(corr, 'subscribe_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  void handleSessionUnsubscribe(HubEnvelope env) {
+  void handleSessionUnsubscribe(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
+    final stillSubscribed = _peerRouter.unsubscribeSession(linkId, sessionId);
+    if (stillSubscribed) return;
     _requestedTailLimits.remove(sessionId);
     if (_rustRelayedSessions.remove(sessionId) && _hasEngine) {
       acpdEngineBridge!.forwardHubEnvelope(env);
     }
   }
 
-  Future<void> handlePromptSend(HubEnvelope env) async {
+  Future<void> handlePromptSend(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final prompt = (env.payload['prompt'] as String?) ?? '';
@@ -1470,7 +1880,7 @@ final class RelayHostHandler implements HostMemoryParticipant {
     }
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
-      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.', targetLinkId: linkId);
       return;
     }
     if (!controller.isRustEngineBacked || !_hasEngine) {
@@ -1478,11 +1888,12 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'engine_unavailable',
         'Embedded Rust ACP engine is unavailable on this host.',
+        targetLinkId: linkId,
       );
       return;
     }
     try {
-      await _prepareSessionForRustRpc(controller);
+      await _prepareSessionForRustRpc(controller, linkId: linkId);
 
       // Persist remote inline base64 images into local `clipboard_cache` so
       // Desktop transcript cards and Web `node.file.read` lightboxes resolve
@@ -1524,9 +1935,9 @@ final class RelayHostHandler implements HostMemoryParticipant {
           );
         }
       }
-      _forwardRemoteToRust(effectiveEnv);
+      _forwardRemoteToRust(effectiveEnv, linkId: linkId);
     } catch (err) {
-      _sendError(corr, 'prompt_failed', err.toString());
+      _sendError(corr, 'prompt_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
@@ -1534,7 +1945,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
   /// remote Hub clients (`session.mainline.*`, `session.branch.*`), ensuring
   /// host session hydration, target provider registration, and host-owned
   /// branch-safe MCP/env overrides before forwarding to embedded `acpd-core`.
-  Future<void> handleSessionBranchOrMainlineRpc(HubEnvelope env) async {
+  Future<void> handleSessionBranchOrMainlineRpc(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) {
@@ -1542,12 +1957,13 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'invalid_payload',
         '${env.type} requires sessionId.',
+        targetLinkId: linkId,
       );
       return;
     }
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
-      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.', targetLinkId: linkId);
       return;
     }
     if (!controller.isRustEngineBacked || !_hasEngine) {
@@ -1555,11 +1971,12 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'engine_unavailable',
         'Embedded Rust ACP engine is unavailable on this host.',
+        targetLinkId: linkId,
       );
       return;
     }
     try {
-      await _prepareSessionForRustRpc(controller);
+      await _prepareSessionForRustRpc(controller, linkId: linkId);
 
       var effectiveEnv = env;
       if (env.type == HubMessageType.sessionBranchBroadcast) {
@@ -1648,12 +2065,12 @@ final class RelayHostHandler implements HostMemoryParticipant {
         );
       }
 
-      _forwardRemoteToRust(effectiveEnv);
+      _forwardRemoteToRust(effectiveEnv, linkId: linkId);
       if (env.type != HubMessageType.sessionBranchPeek) {
         _onLocalInventorySourceChanged();
       }
     } catch (err) {
-      _sendError(corr, 'branch_rpc_failed', err.toString());
+      _sendError(corr, 'branch_rpc_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
@@ -1709,16 +2126,24 @@ final class RelayHostHandler implements HostMemoryParticipant {
   Future<HubEnvelope> _persistRemoteImageAttachments(HubEnvelope env) =>
       persistRemoteImageAttachments(env);
 
-  void handlePromptCancel(HubEnvelope env) {
+  void handlePromptCancel(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) {
+    _recordInbound(linkId, env);
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
     final controller = getSessionManager().sessionById(sessionId);
     if (controller != null && controller.isRustEngineBacked && _hasEngine) {
-      _forwardRemoteToRust(env);
+      _forwardRemoteToRust(env, linkId: linkId);
     }
   }
 
-  Future<void> handlePromptQueueControl(HubEnvelope env) async {
+  Future<void> handlePromptQueueControl(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final action = (env.payload['action'] as String?)?.trim() ?? '';
@@ -1727,12 +2152,13 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'invalid_payload',
         'prompt.queue.control requires sessionId and action.',
+        targetLinkId: linkId,
       );
       return;
     }
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
-      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.', targetLinkId: linkId);
       return;
     }
     if (!controller.isRustEngineBacked || !_hasEngine) {
@@ -1740,22 +2166,27 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'engine_unavailable',
         'Embedded Rust ACP engine is unavailable on this host.',
+        targetLinkId: linkId,
       );
       return;
     }
     try {
-      await _prepareSessionForRustRpc(controller);
+      await _prepareSessionForRustRpc(controller, linkId: linkId);
       if (_disposed || !_hasEngine) return;
-      _forwardRemoteToRust(env);
+      _forwardRemoteToRust(env, linkId: linkId);
     } catch (err) {
-      _sendError(corr, 'queue_control_failed', err.toString());
+      _sendError(corr, 'queue_control_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
   /// Forwards `session.background_task.cancel` from a remote Hub peer directly
   /// into embedded Rust `acpd-core` so a single detached background task can be
   /// stopped without disturbing the active foreground turn (`TD-002b`).
-  Future<void> handleSessionBackgroundTaskCancel(HubEnvelope env) async {
+  Future<void> handleSessionBackgroundTaskCancel(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final taskId = (env.payload['taskId'] as String?)?.trim() ?? '';
@@ -1764,12 +2195,13 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'invalid_payload',
         'session.background_task.cancel requires sessionId and taskId.',
+        targetLinkId: linkId,
       );
       return;
     }
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
-      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.', targetLinkId: linkId);
       return;
     }
     if (!controller.isRustEngineBacked || !_hasEngine) {
@@ -1777,24 +2209,33 @@ final class RelayHostHandler implements HostMemoryParticipant {
         corr,
         'engine_unavailable',
         'Embedded Rust ACP engine is unavailable on this host.',
+        targetLinkId: linkId,
       );
       return;
     }
     try {
-      await _prepareSessionForRustRpc(controller);
+      await _prepareSessionForRustRpc(controller, linkId: linkId);
       if (_disposed || !_hasEngine) return;
-      _forwardRemoteToRust(env);
+      _forwardRemoteToRust(env, linkId: linkId);
     } catch (err) {
-      _sendError(corr, 'background_task_cancel_failed', err.toString());
+      _sendError(corr, 'background_task_cancel_failed', err.toString(), targetLinkId: linkId);
     }
   }
 
-  void handleApprovalDecide(HubEnvelope env) {
+  /// Forwards `approval.decide` directly to embedded `acpd-core`, which acts
+  /// as the single-winner arbitration authority across all connected transports
+  /// (`PLG-41`). When `acpd-core` emits `approval.resolved`, [HostPeerRouter]
+  /// broadcasts the resolution to all active links.
+  void handleApprovalDecide(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) {
+    _recordInbound(linkId, env);
     final approvalId = (env.payload['approvalId'] as String?)?.trim() ?? '';
     final rawOutcome = env.payload['outcome'];
     if (approvalId.isEmpty || rawOutcome is! Map) return;
     if (_hasEngine) {
-      _forwardRemoteToRust(env);
+      _forwardRemoteToRust(env, linkId: linkId);
     }
   }
 
@@ -1856,7 +2297,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
     );
   }
 
-  Future<void> handleSendToSession(HubEnvelope env) async {
+  Future<void> handleSendToSession(
+    HubEnvelope env, {
+    String linkId = HostPeerRouter.relayHubLinkId,
+  }) async {
+    _recordInbound(linkId, env);
     final api = localApiService;
     final callerNodeId = (env.payload['callerNodeId'] as String?)?.trim() ?? '';
     final effectiveCallerNodeId = localIdentity.isRemote(callerNodeId)
@@ -1894,25 +2339,61 @@ final class RelayHostHandler implements HostMemoryParticipant {
       resultBody = resp.body;
     }
 
-    if (!isConnected() || callerNodeId.isEmpty) return;
-    sendEnvelope(
+    if (!_hasAnyActiveLink || callerNodeId.isEmpty) return;
+    _routeOutboundEnvelope(
       HubEnvelope(
         type: HubMessageType.sendToSessionResult,
         nodeId: callerNodeId,
         correlationId: correlationId,
         payload: resultBody,
       ),
+      targetLinkId: linkId,
     );
   }
 
-  void clearTrackers() {
-    _inventoryDebounce?.cancel();
-    _inventoryDebounce = null;
-    _rustRelayedSessions.clear();
-    _requestedTailLimits.clear();
-    _rustPendingApprovals.clear();
-    _forwardedCorrelationIds.clear();
-    _catalogBridge.resetConnection();
+  /// Detaches a single peer link (such as `'relay-hub'` on central Relay WS
+  /// disconnect) with strict fault isolation (`PLG-41`):
+  /// - Never disrupts sibling direct links or their subscribed sessions.
+  /// - Never resets host process-level `wireSeq` or 256-frame `deltaRing`.
+  void handleLinkDisconnected(String linkId) {
+    final result = _peerRouter.detachLink(linkId);
+    if (!result.wasAttached) {
+      if (!_peerRouter.hasActiveLinks) {
+        _inventoryDebounce?.cancel();
+        _inventoryDebounce = null;
+        _catalogBridge.resetConnection(preserveSessionSeq: true);
+      }
+    }
+  }
+
+  void _handlePeerLinkDetached(HostPeerDetachResult result) {
+    if (_disposed) return;
+    for (final orphanedSid in result.orphanedSessionIds) {
+      _rustRelayedSessions.remove(orphanedSid);
+      _requestedTailLimits.remove(orphanedSid);
+    }
+    if (result.remainingActiveLinks == 0) {
+      _inventoryDebounce?.cancel();
+      _inventoryDebounce = null;
+      _forwardedCorrelationIds.clear();
+      _catalogBridge.resetConnection(preserveSessionSeq: true);
+    }
+  }
+
+  /// Detaches the central Relay Hub uplink (`'relay-hub'`) while preserving
+  /// live sibling direct links and host process-level `wireSeq` (`PLG-41`).
+  void clearTrackers({bool preserveSessionSeq = true}) {
+    if (!preserveSessionSeq) {
+      _inventoryDebounce?.cancel();
+      _inventoryDebounce = null;
+      _rustRelayedSessions.clear();
+      _requestedTailLimits.clear();
+      _rustPendingApprovals.clear();
+      _forwardedCorrelationIds.clear();
+      _catalogBridge.resetConnection(preserveSessionSeq: false);
+      return;
+    }
+    handleLinkDisconnected(HostPeerRouter.relayHubLinkId);
   }
 
   static String wirePlatform() {
@@ -1925,7 +2406,10 @@ final class RelayHostHandler implements HostMemoryParticipant {
     _disposed = true;
     unawaited(_rustEventSub?.cancel());
     _rustEventSub = null;
-    clearTrackers();
+    if (_ownsPeerRouter) {
+      _peerRouter.dispose();
+    }
+    clearTrackers(preserveSessionSeq: false);
     _catalogBridge.dispose();
     workspaceService.removeListener(_onLocalInventorySourceChanged);
     agentRegistry.removeListener(_onAgentsChanged);

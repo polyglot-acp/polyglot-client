@@ -136,16 +136,18 @@ final class _StubRpcHubServer {
           final env = HubEnvelope.fromJson(json);
           received.add(env);
           if (env.type == HubMessageType.nodeRegister) {
-            ws.add(
-              jsonEncode(
-                HubEnvelope(
-                  type: HubMessageType.ack,
-                  nodeId: env.nodeId,
-                  correlationId: env.id,
-                  payload: const <String, Object?>{'ok': true},
-                ).toJson(),
-              ),
-            );
+            if (ws.readyState == WebSocket.open) {
+              ws.add(
+                jsonEncode(
+                  HubEnvelope(
+                    type: HubMessageType.ack,
+                    nodeId: env.nodeId,
+                    correlationId: env.id,
+                    payload: const <String, Object?>{'ok': true},
+                  ).toJson(),
+                ),
+              );
+            }
             return;
           }
           final reply = onWsRpc?.call(env);

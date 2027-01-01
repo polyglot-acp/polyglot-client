@@ -69,6 +69,15 @@ final class AppPaths {
   /// (`ADR 0008 §4`).
   String get hookTrustStoreFilePath => p.join(appDataDir, 'hook_trust.json');
 
+  /// Persisted Desktop Ed25519 private identity seed (`0600` on POSIX,
+  /// user-scoped protected storage on Windows) (`PLG-41`).
+  String get peerIdentityFilePath => p.join(appDataDir, 'peer_identity.key');
+
+  /// Persisted offline-verifiable [PeerTrustCache] JSON file synced from
+  /// `GET /v1/devices/trusted-peers` (`PLG-41`).
+  String get peerTrustCacheFilePath =>
+      p.join(appDataDir, 'peer_trust_cache.json');
+
   /// Ensures [appDataDir] exists on disk.
   Future<Directory> ensureAppDataDir() =>
       Directory(appDataDir).create(recursive: true);

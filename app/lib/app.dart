@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'agents/agent_registry.dart';
 import 'infra/acpd_ffi_service.dart';
 import 'infra/app_paths.dart';
+import 'infra/desktop_peer_identity_store.dart';
 import 'infra/host_memory_governance.dart';
 import 'infra/json_store.dart';
 import 'infra/log_buffer.dart';
@@ -35,6 +36,7 @@ import 'services/hooks_config_service.dart';
 import 'services/hub_relay_service.dart';
 import 'services/local_api_service.dart';
 import 'services/pet_runtime_service.dart';
+import 'services/relay/desktop_peer_trust_sync.dart';
 import 'services/shell_assistant_service.dart';
 import 'services/skills_registry.dart';
 import 'services/web_chip_actions.dart';
@@ -363,6 +365,19 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           _themePreference == ThemePreference.light ? 'light' : 'dark',
     );
     _petRuntimeService.attachStreams();
+    final peerIdentityStore = DesktopPeerIdentityStore(
+      protector: FileDesktopSecretProtector.forFile(
+        _paths.peerIdentityFilePath,
+      ),
+    );
+    final peerTrustSync = DesktopPeerTrustSync(
+      identityStore: peerIdentityStore,
+      cacheStore: FilePeerTrustCacheStore(
+        filePath: _paths.peerTrustCacheFilePath,
+      ),
+      onLog: (msg) =>
+          _logBuffer.add(LogSource.app, '[PeerTrust] $msg', tag: 'relay'),
+    );
     _hubRelayService = HubRelayService(
       settingsService: _settingsService,
       workspaceService: _workspaceService,
@@ -376,6 +391,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       localEngineNodeId: kDesktopLocalEngineNodeId,
       knowledgeService: _knowledgeService,
       knowledgeMcpHandler: _knowledgeMcpHandler,
+      peerIdentityStore: peerIdentityStore,
+      peerTrustSync: peerTrustSync,
     );
     _hubRelayService.attachSessionManager();
     _hostMemoryRegistry
