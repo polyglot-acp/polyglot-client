@@ -64,6 +64,105 @@ SessionController _restoredController({
 );
 
 void main() {
+  group('ChildCompletionEntry model contracts', () {
+    test(
+      'displayTitle trims non-empty childTitle and falls back to childSessionId',
+      () {
+        final titled = ChildCompletionEntry(
+          id: 'cc-title-1',
+          timestamp: _t0,
+          childSessionId: 'sess-child-1',
+          childTitle: '  Audit Worker  ',
+          sourceNodeId: 'desktop-ffi',
+          status: ChildCompletionStatus.completed,
+        );
+        final blankTitle = ChildCompletionEntry(
+          id: 'cc-title-2',
+          timestamp: _t0,
+          childSessionId: 'sess-child-2',
+          childTitle: '   \t\n  ',
+          sourceNodeId: 'desktop-ffi',
+          status: ChildCompletionStatus.completed,
+        );
+        final untitled = ChildCompletionEntry(
+          id: 'cc-title-3',
+          timestamp: _t0,
+          childSessionId: 'sess-child-3',
+          sourceNodeId: 'desktop-ffi',
+          status: ChildCompletionStatus.failed,
+        );
+
+        expect(titled.displayTitle, 'Audit Worker');
+        expect(blankTitle.displayTitle, 'sess-child-2');
+        expect(untitled.displayTitle, 'sess-child-3');
+      },
+    );
+
+    test(
+      'withDetached toggles tombstone state while preserving all payload fields',
+      () {
+        final original = ChildCompletionEntry(
+          id: 'cc-detach-1',
+          timestamp: _t0,
+          childSessionId: 'sess-child-9',
+          childTitle: 'Worker Nine',
+          sourceNodeId: 'node-worker-9',
+          status: ChildCompletionStatus.failed,
+          summary: 'Partial summary',
+          error: 'Non-zero exit code',
+          branchId: 'branch-alpha',
+        );
+
+        final detached = original.withDetached(true, atEpoch: 4);
+        expect(detached.id, original.id);
+        expect(detached.timestamp, original.timestamp);
+        expect(detached.childSessionId, original.childSessionId);
+        expect(detached.childTitle, original.childTitle);
+        expect(detached.sourceNodeId, original.sourceNodeId);
+        expect(detached.status, original.status);
+        expect(detached.summary, original.summary);
+        expect(detached.error, original.error);
+        expect(detached.branchId, original.branchId);
+        expect(detached.subagentId, isNull);
+        expect(detached.detached, isTrue);
+        expect(detached.detachedAtEpoch, 4);
+
+        final reattached = detached.withDetached(false, atEpoch: 99);
+        expect(reattached.detached, isFalse);
+        expect(reattached.detachedAtEpoch, isNull);
+        expect(reattached.childSessionId, original.childSessionId);
+        expect(reattached.branchId, original.branchId);
+      },
+    );
+
+    test(
+      'remains a direct sealed TranscriptEntry subtype for exhaustive matching',
+      () {
+        final TranscriptEntry entry = ChildCompletionEntry(
+          id: 'cc-sealed-1',
+          timestamp: _t0,
+          childSessionId: 'sess-child-sealed',
+          sourceNodeId: 'desktop-ffi',
+          status: ChildCompletionStatus.cancelled,
+        );
+
+        final matched = switch (entry) {
+          UserPromptEntry() => 'user',
+          LocalShellEntry() => 'shell',
+          ProviderHandoffEntry() => 'handoff',
+          CompactionEntry() => 'compaction',
+          ThoughtEntry() => 'thought',
+          AssistantMessageEntry() => 'assistant',
+          ToolCallEntry() => 'tool',
+          ChildCompletionEntry(:final childSessionId) =>
+            'child:$childSessionId',
+        };
+
+        expect(matched, 'child:sess-child-sealed');
+      },
+    );
+  });
+
   group('ChildCompletionEntry persistence & snapshot structural reuse', () {
     test(
       'SQLite round-trips ChildCompletionEntry, FTS5 search, and QueuedPromptItem.isChildCompletionNotification',
