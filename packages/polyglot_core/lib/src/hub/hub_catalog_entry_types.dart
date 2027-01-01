@@ -1,4 +1,8 @@
-part of 'hub_catalog_types.dart';
+import 'package:meta/meta.dart';
+
+import 'host_turn_meta.dart';
+import 'hub_catalog_json_codec.dart' as wire;
+import 'hub_catalog_primitives.dart';
 
 // ---------------------------------------------------------------------------
 // Detail Target & Paginated Detail Items
@@ -10,14 +14,14 @@ sealed class DetailTarget {
   const DetailTarget();
 
   factory DetailTarget.fromJson(Map<String, Object?> json) {
-    final kind = _reqString(json, 'kind');
+    final kind = wire.reqString(json, 'kind');
     return switch (kind) {
       'entry' => EntryDetailTarget(
-        entryId: _reqString(json, 'entryId', nonEmpty: true),
-        traceEntryId: _reqNullableString(json, 'traceEntryId'),
+        entryId: wire.reqString(json, 'entryId', nonEmpty: true),
+        traceEntryId: wire.reqNullableString(json, 'traceEntryId'),
       ),
       'approval' => ApprovalDetailTarget(
-        approvalId: _reqString(json, 'approvalId', nonEmpty: true),
+        approvalId: wire.reqString(json, 'approvalId', nonEmpty: true),
       ),
       _ => throw FormatException('Unknown DetailTarget.kind: "$kind".'),
     };
@@ -91,9 +95,9 @@ sealed class DetailPageItem {
 
   factory DetailPageItem.fromJson(Map<String, Object?> json) {
     final kind = DetailKind.parseStrict(json['kind'], 'DetailPageItem.kind');
-    final partIndex = _reqInt(json, 'partIndex', min: 0);
-    final partGeneration = _reqString(json, 'partGeneration', nonEmpty: true);
-    final replaced = _reqBool(json, 'replaced');
+    final partIndex = wire.reqInt(json, 'partIndex', min: 0);
+    final partGeneration = wire.reqString(json, 'partGeneration', nonEmpty: true);
+    final replaced = wire.reqBool(json, 'replaced');
     return switch (kind) {
       DetailKind.toolInput => ToolInputDetailItem(
         partIndex: partIndex,
@@ -103,8 +107,8 @@ sealed class DetailPageItem {
           json['encoding'],
           'tool_input.encoding',
         ),
-        data: _reqString(json, 'data'),
-        slice: TextByteSlice.fromJson(_reqMap(json, 'slice')),
+        data: wire.reqString(json, 'data'),
+        slice: TextByteSlice.fromJson(wire.reqMap(json, 'slice')),
       ),
       DetailKind.toolOutput => ToolOutputDetailItem(
         partIndex: partIndex,
@@ -118,54 +122,54 @@ sealed class DetailPageItem {
           json['encoding'],
           'tool_output.encoding',
         ),
-        data: _reqString(json, 'data'),
-        slice: TextByteSlice.fromJson(_reqMap(json, 'slice')),
+        data: wire.reqString(json, 'data'),
+        slice: TextByteSlice.fromJson(wire.reqMap(json, 'slice')),
       ),
       DetailKind.diff => DiffDetailItem(
         partIndex: partIndex,
         partGeneration: partGeneration,
         replaced: replaced,
-        path: _reqString(json, 'path', nonEmpty: true),
-        isDeleted: _reqBool(json, 'isDeleted'),
-        addedLines: _reqInt(json, 'addedLines', min: 0),
-        removedLines: _reqInt(json, 'removedLines', min: 0),
-        oldText: _reqNullableString(json, 'oldText'),
-        newText: _reqString(json, 'newText'),
-        slice: DiffTextSlice.fromJson(_reqMap(json, 'slice')),
+        path: wire.reqString(json, 'path', nonEmpty: true),
+        isDeleted: wire.reqBool(json, 'isDeleted'),
+        addedLines: wire.reqInt(json, 'addedLines', min: 0),
+        removedLines: wire.reqInt(json, 'removedLines', min: 0),
+        oldText: wire.reqNullableString(json, 'oldText'),
+        newText: wire.reqString(json, 'newText'),
+        slice: DiffTextSlice.fromJson(wire.reqMap(json, 'slice')),
       ),
       DetailKind.terminal => TerminalDetailItem(
         partIndex: partIndex,
         partGeneration: partGeneration,
         replaced: replaced,
-        terminalId: _reqString(json, 'terminalId'),
-        command: _reqNullableString(json, 'command'),
-        exitCode: _reqNullableInt(json, 'exitCode'),
-        output: _reqString(json, 'output'),
-        slice: TextByteSlice.fromJson(_reqMap(json, 'slice')),
+        terminalId: wire.reqString(json, 'terminalId'),
+        command: wire.reqNullableString(json, 'command'),
+        exitCode: wire.reqNullableInt(json, 'exitCode'),
+        output: wire.reqString(json, 'output'),
+        slice: TextByteSlice.fromJson(wire.reqMap(json, 'slice')),
       ),
       DetailKind.thought => ThoughtDetailItem(
         partIndex: partIndex,
         partGeneration: partGeneration,
         replaced: replaced,
-        text: _reqString(json, 'text'),
-        slice: TextByteSlice.fromJson(_reqMap(json, 'slice')),
+        text: wire.reqString(json, 'text'),
+        slice: TextByteSlice.fromJson(wire.reqMap(json, 'slice')),
       ),
       DetailKind.shellStdout => ShellStdoutDetailItem(
         partIndex: partIndex,
         partGeneration: partGeneration,
         replaced: replaced,
-        data: _reqString(json, 'data'),
-        slice: TextByteSlice.fromJson(_reqMap(json, 'slice')),
+        data: wire.reqString(json, 'data'),
+        slice: TextByteSlice.fromJson(wire.reqMap(json, 'slice')),
       ),
       DetailKind.shellStderr => ShellStderrDetailItem(
         partIndex: partIndex,
         partGeneration: partGeneration,
         replaced: replaced,
-        data: _reqString(json, 'data'),
-        slice: TextByteSlice.fromJson(_reqMap(json, 'slice')),
+        data: wire.reqString(json, 'data'),
+        slice: TextByteSlice.fromJson(wire.reqMap(json, 'slice')),
       ),
       DetailKind.image => () {
-        _forbidKeys(
+        wire.forbidKeys(
           json,
           const <String>['data', 'bytesBase64'],
           'DetailPageItem.image',
@@ -174,13 +178,13 @@ sealed class DetailPageItem {
           partIndex: partIndex,
           partGeneration: partGeneration,
           replaced: replaced,
-          assetId: _reqString(json, 'assetId', nonEmpty: true),
-          mimeType: _reqString(json, 'mimeType', nonEmpty: true),
-          byteSize: _reqInt(json, 'byteSize', min: 0),
-          width: _optInt(json, 'width', min: 1),
-          height: _optInt(json, 'height', min: 1),
-          sha256: _optString(json, 'sha256'),
-          source: EntryAssetSource.fromJson(_reqMap(json, 'source')),
+          assetId: wire.reqString(json, 'assetId', nonEmpty: true),
+          mimeType: wire.reqString(json, 'mimeType', nonEmpty: true),
+          byteSize: wire.reqInt(json, 'byteSize', min: 0),
+          width: wire.optInt(json, 'width', min: 1),
+          height: wire.optInt(json, 'height', min: 1),
+          sha256: wire.optString(json, 'sha256'),
+          source: EntryAssetSource.fromJson(wire.reqMap(json, 'source')),
         );
       }(),
     };
@@ -479,59 +483,59 @@ sealed class LandedTraceCatalogEntry {
   });
 
   factory LandedTraceCatalogEntry.fromJson(Map<String, Object?> json) {
-    final type = _reqString(json, 'type');
+    final type = wire.reqString(json, 'type');
     return switch (type) {
       'thought' => () {
-        _forbidKeys(json, const <String>['text'], 'landedTrace.thought');
+        wire.forbidKeys(json, const <String>['text'], 'landedTrace.thought');
         return ThoughtLandedTraceCatalogEntry(
-          id: _reqString(json, 'id', nonEmpty: true),
-          seq: _reqInt(json, 'seq', min: 0),
-          timestamp: _reqString(json, 'timestamp', nonEmpty: true),
-          startedAt: _reqString(json, 'startedAt', nonEmpty: true),
-          completedAt: _reqNullableString(json, 'completedAt'),
-          durationMs: _reqNullableInt(json, 'durationMs', min: 0),
-          details: _parseMapList(_reqList(json, 'details'), 'details')
+          id: wire.reqString(json, 'id', nonEmpty: true),
+          seq: wire.reqInt(json, 'seq', min: 0),
+          timestamp: wire.reqString(json, 'timestamp', nonEmpty: true),
+          startedAt: wire.reqString(json, 'startedAt', nonEmpty: true),
+          completedAt: wire.reqNullableString(json, 'completedAt'),
+          durationMs: wire.reqNullableInt(json, 'durationMs', min: 0),
+          details: wire.parseMapList(wire.reqList(json, 'details'), 'details')
               .map(DetailPartSummary.fromJson)
               .toList(growable: false),
-          detailTag: _reqString(json, 'detailTag', nonEmpty: true),
-          agentId: _optString(json, 'agentId'),
-          modelId: _optString(json, 'modelId'),
-          modelLabel: _optString(json, 'modelLabel'),
-          branchId: _optString(json, 'branchId'),
-          detached: _optBool(json, 'detached') ?? false,
-          detachedAtEpoch: _optInt(json, 'detachedAtEpoch', min: 0),
+          detailTag: wire.reqString(json, 'detailTag', nonEmpty: true),
+          agentId: wire.optString(json, 'agentId'),
+          modelId: wire.optString(json, 'modelId'),
+          modelLabel: wire.optString(json, 'modelLabel'),
+          branchId: wire.optString(json, 'branchId'),
+          detached: wire.optBool(json, 'detached') ?? false,
+          detachedAtEpoch: wire.optInt(json, 'detachedAtEpoch', min: 0),
         );
       }(),
       'tool_call' => () {
-        _forbidKeys(
+        wire.forbidKeys(
           json,
           const <String>['rawInput', 'rawOutput', 'content', 'locations'],
           'landedTrace.tool_call',
         );
-        final rawPortal = _optMap(json, 'portal');
+        final rawPortal = wire.optMap(json, 'portal');
         return ToolCallLandedTraceCatalogEntry(
-          id: _reqString(json, 'id', nonEmpty: true),
-          seq: _reqInt(json, 'seq', min: 0),
-          timestamp: _reqString(json, 'timestamp', nonEmpty: true),
-          toolCallId: _reqString(json, 'toolCallId', nonEmpty: true),
-          title: _reqString(json, 'title'),
+          id: wire.reqString(json, 'id', nonEmpty: true),
+          seq: wire.reqInt(json, 'seq', min: 0),
+          timestamp: wire.reqString(json, 'timestamp', nonEmpty: true),
+          toolCallId: wire.reqString(json, 'toolCallId', nonEmpty: true),
+          title: wire.reqString(json, 'title'),
           kind: ToolCallKind.parseStrict(json['kind'], 'landedTrace.kind'),
-          status: _reqString(json, 'status', nonEmpty: true),
-          durationMs: _reqNullableInt(json, 'durationMs', min: 0),
-          changedFiles: _parseMapList(
-            _reqList(json, 'changedFiles'),
+          status: wire.reqString(json, 'status', nonEmpty: true),
+          durationMs: wire.reqNullableInt(json, 'durationMs', min: 0),
+          changedFiles: wire.parseMapList(
+            wire.reqList(json, 'changedFiles'),
             'changedFiles',
           ).map(ToolFileChangeSummary.fromJson).toList(growable: false),
-          details: _parseMapList(_reqList(json, 'details'), 'details')
+          details: wire.parseMapList(wire.reqList(json, 'details'), 'details')
               .map(DetailPartSummary.fromJson)
               .toList(growable: false),
-          detailTag: _reqString(json, 'detailTag', nonEmpty: true),
-          agentId: _optString(json, 'agentId'),
-          toolName: _optString(json, 'toolName'),
+          detailTag: wire.reqString(json, 'detailTag', nonEmpty: true),
+          agentId: wire.optString(json, 'agentId'),
+          toolName: wire.optString(json, 'toolName'),
           portal: rawPortal == null ? null : SessionPortalMeta.fromJson(rawPortal),
-          branchId: _optString(json, 'branchId'),
-          detached: _optBool(json, 'detached') ?? false,
-          detachedAtEpoch: _optInt(json, 'detachedAtEpoch', min: 0),
+          branchId: wire.optString(json, 'branchId'),
+          detached: wire.optBool(json, 'detached') ?? false,
+          detachedAtEpoch: wire.optInt(json, 'detachedAtEpoch', min: 0),
         );
       }(),
       _ => throw FormatException('Invalid LandedTraceCatalogEntry.type: "$type".'),
@@ -664,35 +668,35 @@ sealed class CatalogEntry {
   });
 
   factory CatalogEntry.fromJson(Map<String, Object?> json) {
-    final type = _reqString(json, 'type');
-    final id = _reqString(json, 'id', nonEmpty: true);
-    final seq = _reqInt(json, 'seq', min: 0);
-    final timestamp = _reqString(json, 'timestamp', nonEmpty: true);
-    final branchId = _optString(json, 'branchId');
-    final detached = _optBool(json, 'detached') ?? false;
-    final detachedAtEpoch = _optInt(json, 'detachedAtEpoch', min: 0);
+    final type = wire.reqString(json, 'type');
+    final id = wire.reqString(json, 'id', nonEmpty: true);
+    final seq = wire.reqInt(json, 'seq', min: 0);
+    final timestamp = wire.reqString(json, 'timestamp', nonEmpty: true);
+    final branchId = wire.optString(json, 'branchId');
+    final detached = wire.optBool(json, 'detached') ?? false;
+    final detachedAtEpoch = wire.optInt(json, 'detachedAtEpoch', min: 0);
     final turnMeta = HostTurnMeta.tryFromJson(json['turnMeta']);
 
     return switch (type) {
       'user_prompt' => () {
-        final rawAtts = _optList(json, 'attachments');
+        final rawAtts = wire.optList(json, 'attachments');
         final attachments = rawAtts == null
             ? const <Map<String, Object?>>[]
-            : _parseMapList(rawAtts, 'user_prompt.attachments');
-        _validateNoInlineAttachmentBytes(attachments);
+            : wire.parseMapList(rawAtts, 'user_prompt.attachments');
+        wire.validateNoInlineAttachmentBytes(attachments);
         return UserPromptCatalogEntry(
           id: id,
           seq: seq,
           timestamp: timestamp,
-          text: _reqString(json, 'text'),
-          textSlice: TextByteSlice.fromJson(_reqMap(json, 'textSlice')),
+          text: wire.reqString(json, 'text'),
+          textSlice: TextByteSlice.fromJson(wire.reqMap(json, 'textSlice')),
           attachments: attachments,
-          invokedSkillLabel: _optString(json, 'invokedSkillLabel'),
-          compatNotice: _optString(json, 'compatNotice'),
-          isSteered: _optBool(json, 'isSteered') ?? false,
-          sourceSessionId: _optString(json, 'sourceSessionId'),
-          sourceSessionTitle: _optString(json, 'sourceSessionTitle'),
-          delegationDepth: _optInt(json, 'delegationDepth', min: 0),
+          invokedSkillLabel: wire.optString(json, 'invokedSkillLabel'),
+          compatNotice: wire.optString(json, 'compatNotice'),
+          isSteered: wire.optBool(json, 'isSteered') ?? false,
+          sourceSessionId: wire.optString(json, 'sourceSessionId'),
+          sourceSessionTitle: wire.optString(json, 'sourceSessionTitle'),
+          delegationDepth: wire.optInt(json, 'delegationDepth', min: 0),
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
@@ -700,38 +704,38 @@ sealed class CatalogEntry {
         );
       }(),
       'assistant_message' => () {
-        final rawTrace = _optList(json, 'landedTrace');
+        final rawTrace = wire.optList(json, 'landedTrace');
         final landedTrace = rawTrace == null
             ? const <LandedTraceCatalogEntry>[]
-            : _parseMapList(rawTrace, 'assistant_message.landedTrace')
+            : wire.parseMapList(rawTrace, 'assistant_message.landedTrace')
                   .map(LandedTraceCatalogEntry.fromJson)
                   .toList(growable: false);
         return AssistantMessageCatalogEntry(
           id: id,
           seq: seq,
           timestamp: timestamp,
-          text: _reqString(json, 'text'),
-          textSlice: TextByteSlice.fromJson(_reqMap(json, 'textSlice')),
-          isStreaming: _reqBool(json, 'isStreaming'),
-          messageId: _optString(json, 'messageId'),
-          agentId: _optString(json, 'agentId'),
-          modelId: _optString(json, 'modelId'),
-          modelLabel: _optString(json, 'modelLabel'),
-          turnUsage: _optMap(json, 'turnUsage'),
-          turnDurationMs: _optInt(json, 'turnDurationMs', min: 0),
-          summaryOfBranchId: _optString(json, 'summaryOfBranchId'),
-          landedBy: _optString(json, 'landedBy'),
-          mergeGroupId: _optString(json, 'mergeGroupId'),
+          text: wire.reqString(json, 'text'),
+          textSlice: TextByteSlice.fromJson(wire.reqMap(json, 'textSlice')),
+          isStreaming: wire.reqBool(json, 'isStreaming'),
+          messageId: wire.optString(json, 'messageId'),
+          agentId: wire.optString(json, 'agentId'),
+          modelId: wire.optString(json, 'modelId'),
+          modelLabel: wire.optString(json, 'modelLabel'),
+          turnUsage: wire.optMap(json, 'turnUsage'),
+          turnDurationMs: wire.optInt(json, 'turnDurationMs', min: 0),
+          summaryOfBranchId: wire.optString(json, 'summaryOfBranchId'),
+          landedBy: wire.optString(json, 'landedBy'),
+          mergeGroupId: wire.optString(json, 'mergeGroupId'),
           landedTrace: List<LandedTraceCatalogEntry>.unmodifiable(landedTrace),
           branchId: branchId,
-          subagentId: _optString(json, 'subagentId'),
+          subagentId: wire.optString(json, 'subagentId'),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
           turnMeta: turnMeta,
         );
       }(),
       'tool_call' => () {
-        _forbidKeys(
+        wire.forbidKeys(
           json,
           const <String>[
             'rawInput',
@@ -742,61 +746,61 @@ sealed class CatalogEntry {
           ],
           'CatalogEntry.tool_call',
         );
-        final rawPortal = _optMap(json, 'portal');
+        final rawPortal = wire.optMap(json, 'portal');
         return ToolCallCatalogEntry(
           id: id,
           seq: seq,
           timestamp: timestamp,
-          toolCallId: _reqString(json, 'toolCallId', nonEmpty: true),
-          title: _reqString(json, 'title'),
+          toolCallId: wire.reqString(json, 'toolCallId', nonEmpty: true),
+          title: wire.reqString(json, 'title'),
           kind: ToolCallKind.parseStrict(json['kind'], 'tool_call.kind'),
-          status: _reqString(json, 'status', nonEmpty: true),
-          durationMs: _reqNullableInt(json, 'durationMs', min: 0),
-          changedFiles: _parseMapList(
-            _reqList(json, 'changedFiles'),
+          status: wire.reqString(json, 'status', nonEmpty: true),
+          durationMs: wire.reqNullableInt(json, 'durationMs', min: 0),
+          changedFiles: wire.parseMapList(
+            wire.reqList(json, 'changedFiles'),
             'tool_call.changedFiles',
           ).map(ToolFileChangeSummary.fromJson).toList(growable: false),
-          details: _parseMapList(
-            _reqList(json, 'details'),
+          details: wire.parseMapList(
+            wire.reqList(json, 'details'),
             'tool_call.details',
           ).map(DetailPartSummary.fromJson).toList(growable: false),
-          detailTag: _reqString(json, 'detailTag', nonEmpty: true),
-          agentId: _optString(json, 'agentId'),
-          toolName: _optString(json, 'toolName'),
+          detailTag: wire.reqString(json, 'detailTag', nonEmpty: true),
+          agentId: wire.optString(json, 'agentId'),
+          toolName: wire.optString(json, 'toolName'),
           portal: rawPortal == null ? null : SessionPortalMeta.fromJson(rawPortal),
           branchId: branchId,
-          subagentId: _optString(json, 'subagentId'),
+          subagentId: wire.optString(json, 'subagentId'),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
           turnMeta: turnMeta,
         );
       }(),
       'thought' => () {
-        _forbidKeys(json, const <String>['text'], 'CatalogEntry.thought');
+        wire.forbidKeys(json, const <String>['text'], 'CatalogEntry.thought');
         return ThoughtCatalogEntry(
           id: id,
           seq: seq,
           timestamp: timestamp,
-          startedAt: _reqString(json, 'startedAt', nonEmpty: true),
-          completedAt: _reqNullableString(json, 'completedAt'),
-          durationMs: _reqNullableInt(json, 'durationMs', min: 0),
-          details: _parseMapList(
-            _reqList(json, 'details'),
+          startedAt: wire.reqString(json, 'startedAt', nonEmpty: true),
+          completedAt: wire.reqNullableString(json, 'completedAt'),
+          durationMs: wire.reqNullableInt(json, 'durationMs', min: 0),
+          details: wire.parseMapList(
+            wire.reqList(json, 'details'),
             'thought.details',
           ).map(DetailPartSummary.fromJson).toList(growable: false),
-          detailTag: _reqString(json, 'detailTag', nonEmpty: true),
-          agentId: _optString(json, 'agentId'),
-          modelId: _optString(json, 'modelId'),
-          modelLabel: _optString(json, 'modelLabel'),
+          detailTag: wire.reqString(json, 'detailTag', nonEmpty: true),
+          agentId: wire.optString(json, 'agentId'),
+          modelId: wire.optString(json, 'modelId'),
+          modelLabel: wire.optString(json, 'modelLabel'),
           branchId: branchId,
-          subagentId: _optString(json, 'subagentId'),
+          subagentId: wire.optString(json, 'subagentId'),
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
           turnMeta: turnMeta,
         );
       }(),
       'local_shell' => () {
-        _forbidKeys(
+        wire.forbidKeys(
           json,
           const <String>['stdout', 'stderr'],
           'CatalogEntry.local_shell',
@@ -805,18 +809,18 @@ sealed class CatalogEntry {
           id: id,
           seq: seq,
           timestamp: timestamp,
-          command: _reqString(json, 'command'),
-          workingDirectory: _reqString(json, 'workingDirectory'),
-          exitCode: _reqNullableInt(json, 'exitCode'),
-          isRunning: _reqBool(json, 'isRunning'),
-          durationMs: _reqNullableInt(json, 'durationMs', min: 0),
-          sharedWithAgent: _reqBool(json, 'sharedWithAgent'),
-          contextDelivered: _reqBool(json, 'contextDelivered'),
-          details: _parseMapList(
-            _reqList(json, 'details'),
+          command: wire.reqString(json, 'command'),
+          workingDirectory: wire.reqString(json, 'workingDirectory'),
+          exitCode: wire.reqNullableInt(json, 'exitCode'),
+          isRunning: wire.reqBool(json, 'isRunning'),
+          durationMs: wire.reqNullableInt(json, 'durationMs', min: 0),
+          sharedWithAgent: wire.reqBool(json, 'sharedWithAgent'),
+          contextDelivered: wire.reqBool(json, 'contextDelivered'),
+          details: wire.parseMapList(
+            wire.reqList(json, 'details'),
             'local_shell.details',
           ).map(DetailPartSummary.fromJson).toList(growable: false),
-          detailTag: _reqString(json, 'detailTag', nonEmpty: true),
+          detailTag: wire.reqString(json, 'detailTag', nonEmpty: true),
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
@@ -826,50 +830,50 @@ sealed class CatalogEntry {
         id: id,
         seq: seq,
         timestamp: timestamp,
-        fromAgentId: _reqString(json, 'fromAgentId', nonEmpty: true),
-        toAgentId: _reqString(json, 'toAgentId', nonEmpty: true),
-        toAgentName: _reqString(json, 'toAgentName', nonEmpty: true),
-        toModelLabel: _optString(json, 'toModelLabel'),
-        summaryNote: _optString(json, 'summaryNote'),
+        fromAgentId: wire.reqString(json, 'fromAgentId', nonEmpty: true),
+        toAgentId: wire.reqString(json, 'toAgentId', nonEmpty: true),
+        toAgentName: wire.reqString(json, 'toAgentName', nonEmpty: true),
+        toModelLabel: wire.optString(json, 'toModelLabel'),
+        summaryNote: wire.optString(json, 'summaryNote'),
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
       ),
       'compaction' => () {
-        final rawSummary = _optString(json, 'summary');
-        final rawSlice = _optMap(json, 'summarySlice');
+        final rawSummary = wire.optString(json, 'summary');
+        final rawSlice = wire.optMap(json, 'summarySlice');
         return CompactionCatalogEntry(
           id: id,
           seq: seq,
           timestamp: timestamp,
-          status: _reqString(json, 'status', nonEmpty: true),
-          trigger: _optString(json, 'trigger') ?? 'manual',
+          status: wire.reqString(json, 'status', nonEmpty: true),
+          trigger: wire.optString(json, 'trigger') ?? 'manual',
           summary: rawSummary,
           summarySlice:
               rawSlice == null ? null : TextByteSlice.fromJson(rawSlice),
-          tokensBefore: _optInt(json, 'tokensBefore', min: 0),
-          tokensAfter: _optInt(json, 'tokensAfter', min: 0),
-          error: _optString(json, 'error'),
+          tokensBefore: wire.optInt(json, 'tokensBefore', min: 0),
+          tokensAfter: wire.optInt(json, 'tokensAfter', min: 0),
+          error: wire.optString(json, 'error'),
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
         );
       }(),
       'child_completion' => () {
-        final rawSummary = _optString(json, 'summary');
-        final rawSlice = _optMap(json, 'summarySlice');
+        final rawSummary = wire.optString(json, 'summary');
+        final rawSlice = wire.optMap(json, 'summarySlice');
         return ChildCompletionCatalogEntry(
           id: id,
           seq: seq,
           timestamp: timestamp,
-          childSessionId: _reqString(json, 'childSessionId', nonEmpty: true),
-          childTitle: _optString(json, 'childTitle'),
-          sourceNodeId: _reqString(json, 'sourceNodeId', nonEmpty: true),
-          status: _reqString(json, 'status', nonEmpty: true),
+          childSessionId: wire.reqString(json, 'childSessionId', nonEmpty: true),
+          childTitle: wire.optString(json, 'childTitle'),
+          sourceNodeId: wire.reqString(json, 'sourceNodeId', nonEmpty: true),
+          status: wire.reqString(json, 'status', nonEmpty: true),
           summary: rawSummary,
           summarySlice:
               rawSlice == null ? null : TextByteSlice.fromJson(rawSlice),
-          error: _optString(json, 'error'),
+          error: wire.optString(json, 'error'),
           branchId: branchId,
           detached: detached,
           detachedAtEpoch: detachedAtEpoch,
