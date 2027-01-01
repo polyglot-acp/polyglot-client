@@ -14,8 +14,12 @@ jobs:
   changes:
     name: Detect Build Scope
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       run_builds: ${{ steps.scope.outputs.run_builds }}
+      run_flake_stress: ${{ steps.flake-scope.outputs.run_flake_stress }}
     steps:
       - name: Determine required Windows native debug build
         id: scope
@@ -112,9 +116,90 @@ jobs:
               with open(summary_path, "a", encoding="utf-8") as summary:
                   summary.write(f"### Native Build Scope\n\n{reason}\n")
           PY
+      - name: Checkout repository for changed-test discovery
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Checkout polyglot_guard tooling
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          repository: polyglot-acp/.github
+          ref: main
+          path: .polyglot-guard-tools
+          sparse-checkout: |
+            tools
+      - name: Determine whether PR has changed tests for flake stress
+        id: flake-scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF_NAME: ${{ github.base_ref }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          base_ref = os.environ.get("GITHUB_BASE_REF_NAME", "").strip() or "main"
+
+          if event_name != "pull_request":
+              run_flake_stress = "false"
+              reason = f"Flake stress only runs on `pull_request` (event=`{event_name}`)."
+          else:
+              cmd = [
+                  sys.executable,
+                  ".polyglot-guard-tools/tools/polyglot_guard.py",
+                  "stress",
+                  "--repo",
+                  ".",
+                  "--base",
+                  f"origin/{base_ref}",
+                  "--runs",
+                  "1",
+                  "--dry-run",
+                  "--fail-on-empty",
+              ]
+              proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+              combined = f"{proc.stdout}\n{proc.stderr}"
+              if proc.stdout:
+                  print(proc.stdout.rstrip())
+              if proc.stderr:
+                  print(proc.stderr.rstrip(), file=sys.stderr)
+              if proc.returncode == 0:
+                  run_flake_stress = "true"
+                  reason = "Changed test files detected; running 5 parallel flake stress rounds."
+              elif proc.returncode == 1 and "No changed test files" in combined:
+                  run_flake_stress = "false"
+                  reason = "No changed test files detected relative to base; skipping 5 parallel flake stress rounds."
+              else:
+                  print(
+                      f"::warning::Changed-test discovery exited unexpectedly (rc={proc.returncode}); "
+                      "failing open to run flake stress rounds.",
+                      file=sys.stderr,
+                  )
+                  run_flake_stress = "true"
+                  reason = f"Fallback to running 5 parallel flake stress rounds after discovery exit {proc.returncode}."
+
+          print(reason)
+          print(f"run_flake_stress={run_flake_stress}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"run_flake_stress={run_flake_stress}\n")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as summary:
+                  summary.write(f"### Flake Stress Scope\n\n{reason}\n")
+          PY
 
   test:
     name: Test (ACP + Flutter) — ${{ matrix.label }}
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     strategy:
       fail-fast: false
       matrix:
@@ -133,39 +218,254 @@ jobs:
         working-directory: app
         shell: bash
     steps:
+      - name: Check main duplicate-run skip gate
+        id: main-skip
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CHECK_NAME: Test (ACP + Flutter) — ${{ matrix.label }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          if python3 -c "import sys" >/dev/null 2>&1; then
+            PY=python3
+          else
+            PY=python
+          fi
+          if ! "$PY" - <<'PY'
+          import json
+          import os
+          import posixpath
+          import subprocess
+          import sys
+
+
+          def write_result(skip: bool, reason: str) -> None:
+              value = "true" if skip else "false"
+              clean_reason = reason.replace("\n", " ").replace("\r", " ")
+              print(f"[main-skip] skip={value}: {clean_reason}")
+              out_path = os.environ.get("GITHUB_OUTPUT")
+              if out_path:
+                  with open(out_path, "a", encoding="utf-8") as out:
+                      out.write(f"skip={value}\n")
+                      out.write(f"reason={clean_reason}\n")
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as summary:
+                      summary.write(
+                          f"### Main Duplicate-Run Gate\n\n- **Skip:** `{value}`\n- **Reason:** {clean_reason}\n"
+                      )
+
+
+          def gh_api_json(endpoint: str, paginate: bool = False):
+              cmd = ["gh", "api"]
+              if paginate:
+                  cmd.extend(["--paginate", "--slurp"])
+              cmd.append(endpoint)
+              proc = subprocess.run(
+                  cmd, check=True, capture_output=True, text=True, encoding="utf-8"
+              )
+              return json.loads(proc.stdout)
+
+
+          def is_cache_or_lock_input(path: str) -> bool:
+              norm = path.replace("\\", "/").lstrip("./")
+              base = posixpath.basename(norm).lower()
+              if base.endswith(".lock") or base.endswith(".lock.json") or base == "pubspec.yaml":
+                  return True
+              if norm == ".github/workflows/ci.yml":
+                  return True
+              if norm.startswith("app/hook/"):
+                  return True
+              if norm.startswith("scripts/fetch_acpd_ffi."):
+                  return True
+              return False
+
+
+          def main() -> None:
+              event_name = os.environ.get("EVENT_NAME", "")
+              ref = os.environ.get("GITHUB_REF", "")
+              sha = os.environ.get("GITHUB_SHA", "").strip()
+              repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+              check_name = os.environ.get("CHECK_NAME", "").strip()
+
+              if event_name != "push" or ref != "refs/heads/main":
+                  write_result(False, f"Not a push to main (event={event_name}, ref={ref}).")
+                  return
+
+              if not sha or not repo or not check_name:
+                  write_result(False, "Missing required environment metadata; running full job.")
+                  return
+
+              try:
+                  main_commit = gh_api_json(f"repos/{repo}/commits/{sha}")
+                  main_tree = main_commit.get("commit", {}).get("tree", {}).get("sha", "")
+                  if not main_tree:
+                      write_result(False, "Could not resolve main commit tree SHA; running full job.")
+                      return
+
+                  pr_pages = gh_api_json(f"repos/{repo}/commits/{sha}/pulls", paginate=True)
+                  prs = [pr for page in pr_pages for pr in page]
+                  merged_prs = [
+                      pr
+                      for pr in prs
+                      if pr.get("merged_at")
+                      and pr.get("merge_commit_sha") == sha
+                      and pr.get("base", {}).get("ref") == "main"
+                  ]
+                  if len(merged_prs) != 1:
+                      write_result(
+                          False,
+                          f"Expected exactly 1 merged PR for {sha[:10]}, found {len(merged_prs)}; running full job.",
+                      )
+                      return
+
+                  pr = merged_prs[0]
+                  pr_number = pr["number"]
+                  head_sha = pr.get("head", {}).get("sha", "")
+                  if not head_sha:
+                      write_result(False, f"PR #{pr_number} missing head SHA; running full job.")
+                      return
+
+                  head_commit = gh_api_json(f"repos/{repo}/commits/{head_sha}")
+                  head_tree = head_commit.get("commit", {}).get("tree", {}).get("sha", "")
+                  if not head_tree or head_tree != main_tree:
+                      write_result(
+                          False,
+                          f"Tree SHA mismatch for PR #{pr_number} "
+                          f"(main={main_tree[:10]} != head={head_tree[:10]}); running full job.",
+                      )
+                      return
+
+                  check_pages = gh_api_json(
+                      f"repos/{repo}/commits/{head_sha}/check-runs?per_page=100",
+                      paginate=True,
+                  )
+                  check_runs = [cr for page in check_pages for cr in page.get("check_runs", [])]
+                  matching = [
+                      cr
+                      for cr in check_runs
+                      if cr.get("name") == check_name
+                      and cr.get("app", {}).get("slug") == "github-actions"
+                  ]
+                  if not matching:
+                      write_result(
+                          False,
+                          f"Check '{check_name}' did not run on PR #{pr_number} head {head_sha[:10]}; running full job.",
+                      )
+                      return
+
+                  latest = max(matching, key=lambda cr: cr.get("id", 0))
+                  if latest.get("status") != "completed" or latest.get("conclusion") != "success":
+                      write_result(
+                          False,
+                          f"Check '{check_name}' on PR #{pr_number} head {head_sha[:10]} was "
+                          f"status={latest.get('status')}, conclusion={latest.get('conclusion')} "
+                          "(not success); running full job.",
+                      )
+                      return
+
+                  pr_detail = gh_api_json(f"repos/{repo}/pulls/{pr_number}")
+                  expected_count = pr_detail.get("changed_files")
+                  file_pages = gh_api_json(
+                      f"repos/{repo}/pulls/{pr_number}/files?per_page=100", paginate=True
+                  )
+                  files = [f for page in file_pages for f in page]
+                  if (
+                      not isinstance(expected_count, int)
+                      or expected_count <= 0
+                      or len(files) < expected_count
+                  ):
+                      write_result(
+                          False,
+                          f"Incomplete PR #{pr_number} file list ({len(files)}/{expected_count}); running full job.",
+                      )
+                      return
+
+                  cache_inputs_touched = []
+                  for entry in files:
+                      for key in ("filename", "previous_filename"):
+                          p = entry.get(key)
+                          if p and is_cache_or_lock_input(p):
+                              cache_inputs_touched.append(p)
+                  if cache_inputs_touched:
+                      sample = ", ".join(sorted(set(cache_inputs_touched))[:5])
+                      write_result(
+                          False,
+                          f"PR #{pr_number} modified lockfile/cache-key input(s) ({sample}); "
+                          "running full job to warm main caches.",
+                      )
+                      return
+
+                  write_result(
+                      True,
+                      f"Skipping duplicate run on main: PR #{pr_number} head {head_sha[:10]} "
+                      f"matches tree {main_tree[:10]}, check '{check_name}' succeeded "
+                      f"(id={latest.get('id')}), and no lockfiles/cache inputs changed.",
+                  )
+              except Exception as exc:
+                  print(
+                      f"::warning::Main skip gate failed ({exc}); failing open to full job.",
+                      file=sys.stderr,
+                  )
+                  write_result(
+                      False,
+                      f"API/evaluation error ({type(exc).__name__}); failing open to full job.",
+                  )
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+          then
+            echo "::warning::Main skip gate script exited non-zero; failing open to full job." >&2
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
+        if: steps.main-skip.outputs.skip != 'true'
         with:
           fetch-depth: 0
       - uses: subosito/flutter-action@v2
+        if: steps.main-skip.outputs.skip != 'true'
         with:
           channel: stable
           cache: true
+          # Skip pub cache on Windows (NTFS tar restore ~38s is slower than direct install);
+          # keep Linux pub cache (~3s) and keep Flutter SDK cache on all OSes.
+          pub-cache: ${{ matrix.os != 'windows-latest' }}
       - name: Cache pinned acpd-ffi binary
+        if: steps.main-skip.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
           path: ${{ matrix.acpd_dir }}
           key: acpd-ffi-${{ matrix.acpd_platform }}-${{ hashFiles('acpd-ffi.lock.json') }}
       - name: Fetch pinned acpd-ffi (Windows x64)
-        if: matrix.os == 'windows-latest'
+        if: steps.main-skip.outputs.skip != 'true' && matrix.os == 'windows-latest'
         working-directory: .
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/fetch_acpd_ffi.ps1 -Platform ${{ matrix.acpd_platform }} -AllowUnreleased
       - name: Fetch pinned acpd-ffi (Linux x64)
-        if: matrix.os == 'ubuntu-latest'
+        if: steps.main-skip.outputs.skip != 'true' && matrix.os == 'ubuntu-latest'
         working-directory: .
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash ./scripts/fetch_acpd_ffi.sh --platform ${{ matrix.acpd_platform }} --allow-unreleased
       - name: Install Linux native hook dependencies
-        if: matrix.os == 'ubuntu-latest'
+        if: steps.main-skip.outputs.skip != 'true' && matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-3-dev libx11-dev libxi-dev zsh
       - name: Cache Dart native assets hooks
+        if: steps.main-skip.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
           path: app/.dart_tool/hooks_runner
@@ -174,57 +474,49 @@ jobs:
             native-hooks-${{ runner.os }}-test-
             native-hooks-${{ runner.os }}-
       - name: Analyze and test packages/acp
+        if: steps.main-skip.outputs.skip != 'true'
         working-directory: packages/acp
         run: |
           dart pub get
           dart analyze --fatal-infos
           dart test
       - name: Analyze and test packages/polyglot_core
+        if: steps.main-skip.outputs.skip != 'true'
         working-directory: packages/polyglot_core
         run: |
           dart pub get
           dart analyze --fatal-infos
           dart test
       - name: Analyze and test packages/polyglot_ui_kit
+        if: steps.main-skip.outputs.skip != 'true'
         working-directory: packages/polyglot_ui_kit
         run: |
           flutter pub get
           flutter analyze --fatal-infos
           flutter test
-      - run: flutter pub get
-      - run: flutter analyze --fatal-infos
+      - name: Get app dependencies
+        if: steps.main-skip.outputs.skip != 'true'
+        run: flutter pub get
+      - name: Analyze app (Linux)
+        if: steps.main-skip.outputs.skip != 'true' && matrix.os == 'ubuntu-latest'
+        run: flutter analyze --fatal-infos
       - name: Test (only if tests exist)
+        if: steps.main-skip.outputs.skip != 'true'
         run: if [ -d test ]; then flutter test; else echo "No tests (see ADR 0004)"; fi
-      - name: Checkout polyglot_guard tooling
-        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request'
-        uses: actions/checkout@v4
-        with:
-          repository: polyglot-acp/.github
-          ref: main
-          path: .polyglot-guard-tools
-          sparse-checkout: |
-            tools
-      - name: Flake Stress Guard (changed tests)
-        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request'
-        working-directory: .
-        env:
-          GITHUB_BASE_REF_NAME: ${{ github.base_ref }}
-        run: |
-          python3 .polyglot-guard-tools/tools/polyglot_guard.py stress \
-            --repo . \
-            --base "origin/${GITHUB_BASE_REF_NAME:-main}" \
-            --runs 5 \
-            --cpus 2 \
-            --jitter
 
-  build:
-    name: windows-latest
+  flake-stress-round:
+    name: Flake Stress Guard (changed tests) — Round ${{ matrix.round }}/5
     needs: [changes]
-    if: needs.changes.outputs.run_builds == 'true'
-    runs-on: windows-latest
+    if: github.event_name == 'pull_request' && needs.changes.outputs.run_flake_stress == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2, 3, 4, 5]
     defaults:
       run:
-        working-directory: app
         shell: bash
     steps:
       - uses: actions/checkout@v4
@@ -237,15 +529,344 @@ jobs:
       - name: Cache pinned acpd-ffi binary
         uses: actions/cache@v4
         with:
+          path: app/linux/acpd
+          key: acpd-ffi-linux-x64-${{ hashFiles('acpd-ffi.lock.json') }}
+      - name: Fetch pinned acpd-ffi (Linux x64)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ./scripts/fetch_acpd_ffi.sh --platform linux-x64 --allow-unreleased
+      - name: Install Linux native hook dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libx11-dev libxi-dev zsh
+      - name: Cache Dart native assets hooks
+        uses: actions/cache@v4
+        with:
+          path: app/.dart_tool/hooks_runner
+          key: native-hooks-${{ runner.os }}-test-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            native-hooks-${{ runner.os }}-test-
+            native-hooks-${{ runner.os }}-
+      - name: Resolve package dependencies
+        run: |
+          for pubspec in packages/*/pubspec.yaml app/pubspec.yaml; do
+            [ -f "$pubspec" ] || continue
+            pkg_dir="$(dirname "$pubspec")"
+            if grep -Eq '^[[:space:]]*sdk:[[:space:]]*flutter\b|^[[:space:]]*flutter:' "$pubspec"; then
+              (cd "$pkg_dir" && flutter pub get)
+            else
+              (cd "$pkg_dir" && dart pub get)
+            fi
+          done
+      - name: Checkout polyglot_guard tooling
+        uses: actions/checkout@v4
+        with:
+          repository: polyglot-acp/.github
+          ref: main
+          path: .polyglot-guard-tools
+          sparse-checkout: |
+            tools
+      - name: Run randomized flake stress round ${{ matrix.round }}/5
+        env:
+          GITHUB_BASE_REF_NAME: ${{ github.base_ref }}
+        run: |
+          python3 .polyglot-guard-tools/tools/polyglot_guard.py stress \
+            --repo . \
+            --base "origin/${GITHUB_BASE_REF_NAME:-main}" \
+            --runs 1 \
+            --cpus 2 \
+            --jitter
+
+  flake-stress:
+    name: Flake Stress Guard (changed tests)
+    needs: [changes, flake-stress-round]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Aggregate 5-round flake stress results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          RUN_FLAKE_STRESS: ${{ needs.changes.outputs.run_flake_stress }}
+          ROUNDS_RESULT: ${{ needs.flake-stress-round.result }}
+        run: |
+          set -euo pipefail
+          echo "changes.result=${CHANGES_RESULT}"
+          echo "run_flake_stress=${RUN_FLAKE_STRESS}"
+          echo "flake-stress-round.result=${ROUNDS_RESULT}"
+
+          if [ "${CHANGES_RESULT}" != "success" ]; then
+            echo "::error::Detect Build Scope failed or was cancelled (result=${CHANGES_RESULT})."
+            exit 1
+          fi
+
+          if [ "${RUN_FLAKE_STRESS}" = "true" ]; then
+            if [ "${ROUNDS_RESULT}" != "success" ]; then
+              echo "::error::Parallel flake stress rounds did not all succeed (result=${ROUNDS_RESULT})."
+              exit 1
+            fi
+            echo "All 5 parallel randomized flake stress rounds passed."
+          elif [ "${RUN_FLAKE_STRESS}" = "false" ]; then
+            if [ "${ROUNDS_RESULT}" != "skipped" ]; then
+              echo "::error::Unexpected flake-stress-round status '${ROUNDS_RESULT}' when no changed tests were detected."
+              exit 1
+            fi
+            echo "No changed test files in PR; 5-round flake stress skipped cleanly."
+          else
+            echo "::error::Unexpected run_flake_stress output '${RUN_FLAKE_STRESS}'."
+            exit 1
+          fi
+
+  build:
+    name: windows-latest
+    needs: [changes]
+    if: needs.changes.outputs.run_builds == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    defaults:
+      run:
+        working-directory: app
+        shell: bash
+    steps:
+      - name: Check main duplicate-run skip gate
+        id: main-skip
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CHECK_NAME: windows-latest
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          if python3 -c "import sys" >/dev/null 2>&1; then
+            PY=python3
+          else
+            PY=python
+          fi
+          if ! "$PY" - <<'PY'
+          import json
+          import os
+          import posixpath
+          import subprocess
+          import sys
+
+
+          def write_result(skip: bool, reason: str) -> None:
+              value = "true" if skip else "false"
+              clean_reason = reason.replace("\n", " ").replace("\r", " ")
+              print(f"[main-skip] skip={value}: {clean_reason}")
+              out_path = os.environ.get("GITHUB_OUTPUT")
+              if out_path:
+                  with open(out_path, "a", encoding="utf-8") as out:
+                      out.write(f"skip={value}\n")
+                      out.write(f"reason={clean_reason}\n")
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as summary:
+                      summary.write(
+                          f"### Main Duplicate-Run Gate\n\n- **Skip:** `{value}`\n- **Reason:** {clean_reason}\n"
+                      )
+
+
+          def gh_api_json(endpoint: str, paginate: bool = False):
+              cmd = ["gh", "api"]
+              if paginate:
+                  cmd.extend(["--paginate", "--slurp"])
+              cmd.append(endpoint)
+              proc = subprocess.run(
+                  cmd, check=True, capture_output=True, text=True, encoding="utf-8"
+              )
+              return json.loads(proc.stdout)
+
+
+          def is_cache_or_lock_input(path: str) -> bool:
+              norm = path.replace("\\", "/").lstrip("./")
+              base = posixpath.basename(norm).lower()
+              if base.endswith(".lock") or base.endswith(".lock.json") or base == "pubspec.yaml":
+                  return True
+              if norm == ".github/workflows/ci.yml":
+                  return True
+              if norm.startswith("app/hook/"):
+                  return True
+              if norm.startswith("scripts/fetch_acpd_ffi."):
+                  return True
+              return False
+
+
+          def main() -> None:
+              event_name = os.environ.get("EVENT_NAME", "")
+              ref = os.environ.get("GITHUB_REF", "")
+              sha = os.environ.get("GITHUB_SHA", "").strip()
+              repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+              check_name = os.environ.get("CHECK_NAME", "").strip()
+
+              if event_name != "push" or ref != "refs/heads/main":
+                  write_result(False, f"Not a push to main (event={event_name}, ref={ref}).")
+                  return
+
+              if not sha or not repo or not check_name:
+                  write_result(False, "Missing required environment metadata; running full job.")
+                  return
+
+              try:
+                  main_commit = gh_api_json(f"repos/{repo}/commits/{sha}")
+                  main_tree = main_commit.get("commit", {}).get("tree", {}).get("sha", "")
+                  if not main_tree:
+                      write_result(False, "Could not resolve main commit tree SHA; running full job.")
+                      return
+
+                  pr_pages = gh_api_json(f"repos/{repo}/commits/{sha}/pulls", paginate=True)
+                  prs = [pr for page in pr_pages for pr in page]
+                  merged_prs = [
+                      pr
+                      for pr in prs
+                      if pr.get("merged_at")
+                      and pr.get("merge_commit_sha") == sha
+                      and pr.get("base", {}).get("ref") == "main"
+                  ]
+                  if len(merged_prs) != 1:
+                      write_result(
+                          False,
+                          f"Expected exactly 1 merged PR for {sha[:10]}, found {len(merged_prs)}; running full job.",
+                      )
+                      return
+
+                  pr = merged_prs[0]
+                  pr_number = pr["number"]
+                  head_sha = pr.get("head", {}).get("sha", "")
+                  if not head_sha:
+                      write_result(False, f"PR #{pr_number} missing head SHA; running full job.")
+                      return
+
+                  head_commit = gh_api_json(f"repos/{repo}/commits/{head_sha}")
+                  head_tree = head_commit.get("commit", {}).get("tree", {}).get("sha", "")
+                  if not head_tree or head_tree != main_tree:
+                      write_result(
+                          False,
+                          f"Tree SHA mismatch for PR #{pr_number} "
+                          f"(main={main_tree[:10]} != head={head_tree[:10]}); running full job.",
+                      )
+                      return
+
+                  check_pages = gh_api_json(
+                      f"repos/{repo}/commits/{head_sha}/check-runs?per_page=100",
+                      paginate=True,
+                  )
+                  check_runs = [cr for page in check_pages for cr in page.get("check_runs", [])]
+                  matching = [
+                      cr
+                      for cr in check_runs
+                      if cr.get("name") == check_name
+                      and cr.get("app", {}).get("slug") == "github-actions"
+                  ]
+                  if not matching:
+                      write_result(
+                          False,
+                          f"Check '{check_name}' did not run on PR #{pr_number} head {head_sha[:10]}; running full job.",
+                      )
+                      return
+
+                  latest = max(matching, key=lambda cr: cr.get("id", 0))
+                  if latest.get("status") != "completed" or latest.get("conclusion") != "success":
+                      write_result(
+                          False,
+                          f"Check '{check_name}' on PR #{pr_number} head {head_sha[:10]} was "
+                          f"status={latest.get('status')}, conclusion={latest.get('conclusion')} "
+                          "(not success); running full job.",
+                      )
+                      return
+
+                  pr_detail = gh_api_json(f"repos/{repo}/pulls/{pr_number}")
+                  expected_count = pr_detail.get("changed_files")
+                  file_pages = gh_api_json(
+                      f"repos/{repo}/pulls/{pr_number}/files?per_page=100", paginate=True
+                  )
+                  files = [f for page in file_pages for f in page]
+                  if (
+                      not isinstance(expected_count, int)
+                      or expected_count <= 0
+                      or len(files) < expected_count
+                  ):
+                      write_result(
+                          False,
+                          f"Incomplete PR #{pr_number} file list ({len(files)}/{expected_count}); running full job.",
+                      )
+                      return
+
+                  cache_inputs_touched = []
+                  for entry in files:
+                      for key in ("filename", "previous_filename"):
+                          p = entry.get(key)
+                          if p and is_cache_or_lock_input(p):
+                              cache_inputs_touched.append(p)
+                  if cache_inputs_touched:
+                      sample = ", ".join(sorted(set(cache_inputs_touched))[:5])
+                      write_result(
+                          False,
+                          f"PR #{pr_number} modified lockfile/cache-key input(s) ({sample}); "
+                          "running full job to warm main caches.",
+                      )
+                      return
+
+                  write_result(
+                      True,
+                      f"Skipping duplicate run on main: PR #{pr_number} head {head_sha[:10]} "
+                      f"matches tree {main_tree[:10]}, check '{check_name}' succeeded "
+                      f"(id={latest.get('id')}), and no lockfiles/cache inputs changed.",
+                  )
+              except Exception as exc:
+                  print(
+                      f"::warning::Main skip gate failed ({exc}); failing open to full job.",
+                      file=sys.stderr,
+                  )
+                  write_result(
+                      False,
+                      f"API/evaluation error ({type(exc).__name__}); failing open to full job.",
+                  )
+
+
+          if __name__ == "__main__":
+              main()
+          PY
+          then
+            echo "::warning::Main skip gate script exited non-zero; failing open to full job." >&2
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.main-skip.outputs.skip != 'true'
+        with:
+          fetch-depth: 0
+      - uses: subosito/flutter-action@v2
+        if: steps.main-skip.outputs.skip != 'true'
+        with:
+          channel: stable
+          cache: true
+          # Skip pub cache on Windows (NTFS tar restore ~38s is slower than direct install);
+          # keep Flutter SDK, acpd-ffi, native hooks, and CEF 149 caches intact.
+          pub-cache: false
+      - name: Cache pinned acpd-ffi binary
+        if: steps.main-skip.outputs.skip != 'true'
+        uses: actions/cache@v4
+        with:
           path: app/windows/acpd
           key: acpd-ffi-windows-x64-${{ hashFiles('acpd-ffi.lock.json') }}
       - name: Fetch pinned acpd-ffi (Windows)
+        if: steps.main-skip.outputs.skip != 'true'
         working-directory: .
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/fetch_acpd_ffi.ps1 -Platform windows-x64 -AllowUnreleased
       - name: Cache Dart native assets hooks
+        if: steps.main-skip.outputs.skip != 'true'
         uses: actions/cache@v4
         with:
           path: app/.dart_tool/hooks_runner
@@ -253,9 +874,12 @@ jobs:
           restore-keys: |
             native-hooks-${{ runner.os }}-windows-
             native-hooks-${{ runner.os }}-
-      - run: flutter pub get
+      - name: Get app dependencies
+        if: steps.main-skip.outputs.skip != 'true'
+        run: flutter pub get
       - name: Resolve webview_cef cache path
         id: cef-cache
+        if: steps.main-skip.outputs.skip != 'true'
         run: |
           PY="$(command -v python3 || command -v python)"
           CEF_DIR="$("$PY" -c '
@@ -268,7 +892,7 @@ jobs:
           ')"
           echo "path=${CEF_DIR}" >> "$GITHUB_OUTPUT"
       - name: Cache CEF 149 runtime & wrapper
-        if: steps.cef-cache.outputs.path != ''
+        if: steps.main-skip.outputs.skip != 'true' && steps.cef-cache.outputs.path != ''
         uses: actions/cache@v4
         with:
           path: ${{ steps.cef-cache.outputs.path }}
@@ -276,6 +900,7 @@ jobs:
           restore-keys: |
             cef-v1-${{ runner.os }}-windows-debug-
       - name: Build windows Debug
+        if: steps.main-skip.outputs.skip != 'true'
         run: flutter build windows --debug
 
   guard:
@@ -288,8 +913,8 @@ jobs:
       run_arch: true
       post_pr_comment: true
       # Linux `app/` tests require GTK3/X11 native hook headers and `acpd-ffi`,
-      # which are provisioned in the `test` (Linux) job above; changed-test
-      # flake stress runs there instead of in a bare Flutter runner.
+      # which are provisioned in the parallel `flake-stress-round` jobs above;
+      # changed-test flake stress runs there instead of in a bare Flutter runner.
       run_stress: false
 
   dispatch-integration:
