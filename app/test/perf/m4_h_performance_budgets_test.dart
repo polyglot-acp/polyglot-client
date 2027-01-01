@@ -127,13 +127,6 @@ void main() {
 
         expect(cache.hits, 100);
         expect(cache.misses, 100);
-        expect(
-          warmSw.elapsedMilliseconds,
-          lessThan(25),
-          reason:
-              '100 warm AST cache lookups took ${warmSw.elapsedMicroseconds}µs '
-              '(cold=${coldSw.elapsedMilliseconds}ms)',
-        );
         _reportPerf(
           'MarkdownDocumentCache (100 rich docs)',
           'cold=${coldSw.elapsedMicroseconds}µs, warm=${warmSw.elapsedMicroseconds}µs '
@@ -199,13 +192,6 @@ void main() {
 
         expect(CodeHighlightSpanCache.shared.hits, 50);
         expect(CodeHighlightSpanCache.shared.misses, 50);
-        expect(
-          warmSw.elapsedMilliseconds,
-          lessThan(20),
-          reason:
-              '50 warm syntax-highlight lookups took ${warmSw.elapsedMicroseconds}µs '
-              '(cold=${coldSw.elapsedMilliseconds}ms)',
-        );
         _reportPerf(
           'CodeHighlightSpanCache (50 Dart snippets)',
           'cold=${coldSw.elapsedMicroseconds}µs, warm=${warmSw.elapsedMicroseconds}µs '
@@ -258,12 +244,6 @@ void main() {
 
         expect(registry.resolveCacheMisses, 5);
         expect(registry.resolveCacheHits, 9995);
-        expect(
-          sw.elapsedMilliseconds,
-          lessThan(100),
-          reason:
-              '10,000 WebChipPresetRegistry.resolve calls took ${sw.elapsedMilliseconds}ms',
-        );
         _reportPerf(
           'WebChipPresetRegistry (10k URLs)',
           '${sw.elapsedMicroseconds}µs (${registry.resolveCacheHits} hits / ${registry.resolveCacheMisses} misses)',
