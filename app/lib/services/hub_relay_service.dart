@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -14,6 +15,7 @@ import 'package:polyglot_core/polyglot_core.dart'
 import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
 import '../infra/acpd_ffi_service.dart';
+import '../infra/app_paths.dart';
 import '../infra/desktop_peer_identity_store.dart';
 import '../infra/diagnostics_bundle.dart';
 import '../infra/file_preview_loader.dart';
@@ -30,7 +32,10 @@ import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
 import 'local_api_service.dart';
 import 'relay/desktop_peer_trust_sync.dart';
+import 'relay/direct_lan_cert_store.dart';
+import 'relay/direct_lan_server.dart';
 import 'relay/host_peer_router.dart';
+import 'relay/relay_file_stream_uploader.dart';
 import 'relay/relay_host_handler.dart';
 import 'relay/relay_mirror_store.dart';
 import 'relay/relay_models.dart';
@@ -68,6 +73,11 @@ final class HubRelayService extends ChangeNotifier
     DesktopPeerIdentityStore? peerIdentityStore,
     DesktopPeerTrustSync? peerTrustSync,
     PeerRouteCoordinator? peerRouteCoordinator,
+    DirectLanServer? directLanServer,
+    DirectLanCertStore? directLanCertStore,
+    bool enableDirectLanServer = true,
+    int? directLanPreferredPort,
+    InternetAddress? directLanBindAddress,
     this._directHintsProvider,
     String? localEngineNodeId,
     String? appVersionOverride,
@@ -235,7 +245,7 @@ final class HubRelayService extends ChangeNotifier
       peerRouter: _hostPeerRouter,
       getLocalPeerPublicKey: () =>
           _peerIdentityStore.cachedIdentity?.publicKeyHex,
-      getLocalDirectHints: () => _directHintsProvider?.call(),
+      getLocalDirectHints: _resolveLocalDirectHints,
       uploadNodeFileStream:
           ({
             required nodeId,
@@ -258,6 +268,62 @@ final class HubRelayService extends ChangeNotifier
       sendHubEnvelope: _transport.sendIfOpen,
       isHubConnected: () => isConnected,
     );
+    if (directLanServer != null) {
+      _directLanServer = directLanServer;
+      _ownsDirectLanServer = false;
+    } else if (enableDirectLanServer) {
+      final isFlutterTest = Platform.environment.containsKey('FLUTTER_TEST');
+      final effectiveCertStore =
+          directLanCertStore ??
+          (isFlutterTest
+              ? MemoryDirectLanCertStore()
+              : FileDirectLanCertStore(
+                  directoryPath: AppPaths.resolve().appDataDir,
+                ));
+      final effectivePort =
+          directLanPreferredPort ??
+          (isFlutterTest ? 0 : DirectLanServer.defaultPort);
+      final effectiveBindAddr =
+          directLanBindAddress ??
+          (isFlutterTest
+              ? InternetAddress.loopbackIPv4
+              : InternetAddress.anyIPv4);
+      _directLanServer = DirectLanServer(
+        identityStore: _peerIdentityStore,
+        getTrustCache: () => _peerTrustSync.cache,
+        hostPeerRouter: _hostPeerRouter,
+        getLocalNodeId: () => localNodeId,
+        getLocalDeviceId: () {
+          final devId = settingsService.settings.hubRelayDeviceId.trim();
+          return devId.isNotEmpty ? devId : localNodeId;
+        },
+        certStore: effectiveCertStore,
+        bindAddress: effectiveBindAddr,
+        preferredPort: effectivePort,
+        getAllowedFileRoots: _collectAllowedFileStreamRoots,
+        resolveEntryAsset: ({
+          required sessionId,
+          required entryId,
+          traceEntryId,
+        }) => _hostHandler.catalogBridge.resolveRawEntryForAsset(
+          sessionId: sessionId,
+          entryId: entryId,
+          traceEntryId: traceEntryId,
+        ),
+        onFileTransferChunk: _handleDirectLanFileTransferChunk,
+        onPeerAuthenticated: (linkId, _) {
+          _hostHandler.sendNodeInventory(
+            includeAgents: true,
+            targetLinkId: linkId,
+          );
+        },
+        onLog: _log,
+      );
+      _ownsDirectLanServer = true;
+    } else {
+      _directLanServer = null;
+      _ownsDirectLanServer = false;
+    }
   }
 
   static const int maxUploadFileBytes = HubClientTransport.maxUploadFileBytes;
@@ -298,6 +364,8 @@ final class HubRelayService extends ChangeNotifier
   late final DesktopPeerTrustSync _peerTrustSync;
   late final PeerRouteCoordinator _routeCoordinator;
   late final bool _ownsRouteCoordinator;
+  late final DirectLanServer? _directLanServer;
+  late final bool _ownsDirectLanServer;
   PeerDirectHints? Function()? _directHintsProvider;
   CallbackHubFrameChannel? _managedRelayChannel;
   HubBoundLink? _managedRelayFallbackLink;
@@ -361,6 +429,12 @@ final class HubRelayService extends ChangeNotifier
       current: _hostHandler.wakeupGate.trackedWatermarkCount,
       maxAllowed: _hostHandler.wakeupGate.maxTrackedWatermarks,
     ),
+    if (_directLanServer != null)
+      HostMemoryBudget(
+        metric: 'directLanActiveConnections',
+        current: _directLanServer.activeConnectionCount,
+        maxAllowed: _directLanServer.maxConnections,
+      ),
   ];
 
   /// Underlying host-free [HubClientTransport] for inspection or advanced use.
@@ -383,6 +457,9 @@ final class HubRelayService extends ChangeNotifier
 
   /// Offline-verifiable peer trust cache anchored by `polyglot-server`.
   PeerTrustCache get peerTrustCache => _peerTrustSync.cache;
+
+  /// Optional standalone Desktop Direct LAN TLS 1.3 server (`PLG-42`).
+  DirectLanServer? get directLanServer => _directLanServer;
 
   /// Registers a pluggable outbound [HubTransportConnector] (`PLG-42` LAN
   /// Direct, `PLG-43` iroh P2P, or custom Relay connector) onto
@@ -495,6 +572,7 @@ final class HubRelayService extends ChangeNotifier
     } catch (err) {
       _log('Failed to preload local peer Ed25519 identity: $err');
     }
+    await _syncDirectLanServerLifecycle();
     final s = settingsService.settings;
     if (s.hubRelayEnabled && s.hasHubRelayPairing) {
       await connect();
@@ -542,8 +620,10 @@ final class HubRelayService extends ChangeNotifier
   }
 
   /// Opens the outbound authenticated WebSocket to the configured Relay Hub.
-  Future<void> connect() =>
-      _transport.connect(preserveMirrors: false, isAutoReconnect: false);
+  Future<void> connect() async {
+    await _syncDirectLanServerLifecycle();
+    await _transport.connect(preserveMirrors: false, isAutoReconnect: false);
+  }
 
   /// Closes the WebSocket connection cleanly and detaches local streaming hooks.
   Future<void> disconnect({bool clearError = false}) =>
@@ -554,6 +634,7 @@ final class HubRelayService extends ChangeNotifier
   /// persisted device token/node pairing.
   Future<void> unpair() async {
     await _transport.disconnect(clearError: true, clearConfig: true);
+    await _directLanServer?.stop(reason: 'unpaired');
     _detachManagedRelayFallbackLink();
     await _hostPeerRouter.closeAllLinks(
       includeRelayHub: true,
@@ -578,6 +659,7 @@ final class HubRelayService extends ChangeNotifier
   /// Toggles sharing this desktop as a Node on the currently connected Hub.
   Future<void> setShareLocalNode(bool share) async {
     await settingsService.setHubRelayConfig(shareLocalNode: share);
+    await _syncDirectLanServerLifecycle();
     if (isConnected) {
       await connect();
     }
@@ -1969,7 +2051,7 @@ final class HubRelayService extends ChangeNotifier
     } on HubRelayException {
       return;
     }
-    final certFp = _directHintsProvider?.call()?.certFingerprint;
+    final certFp = _resolveLocalDirectHints()?.certFingerprint;
     final summary = await _peerTrustSync.syncOnConnect(
       baseUri: baseUri,
       token: config.token,
@@ -1977,11 +2059,157 @@ final class HubRelayService extends ChangeNotifier
       certFingerprint: certFp,
     );
     if (_disposed) return;
+    if (summary.trustedPeersResult.status == TrustedPeersSyncStatus.synced) {
+      unawaited(_directLanServer?.disconnectRevokedPeers());
+    }
     if (!hadCachedPubKeyAtRegister &&
         summary.publishResult.publicKeyHex != null &&
         isConnected &&
         isRegisteredAsNode) {
       _hostHandler.sendNodeInventory();
+    }
+  }
+
+  PeerDirectHints? _resolveLocalDirectHints() {
+    final custom = _directHintsProvider?.call();
+    final lan = _directLanServer?.currentDirectHints;
+    if (custom == null) return lan;
+    if (lan == null) return custom;
+    return PeerDirectHints(
+      lanAddrs: custom.lanAddrs.isNotEmpty ? custom.lanAddrs : lan.lanAddrs,
+      irohEndpointId: custom.irohEndpointId ?? lan.irohEndpointId,
+      certFingerprint: custom.certFingerprint ?? lan.certFingerprint,
+    );
+  }
+
+  Future<void> _syncDirectLanServerLifecycle() async {
+    final lanServer = _directLanServer;
+    if (_disposed || lanServer == null) return;
+    final shouldShare = settingsService.settings.hubRelayShareLocalNode;
+    if (shouldShare) {
+      if (!lanServer.isRunning) {
+        try {
+          await lanServer.start();
+          if (!_disposed && isConnected && isRegisteredAsNode) {
+            _hostHandler.sendNodeInventory();
+          }
+        } catch (err) {
+          _log('Failed to start Direct LAN TLS server: $err');
+        }
+      }
+    } else if (lanServer.isRunning) {
+      await lanServer.stop(reason: 'sharing_disabled');
+    }
+  }
+
+  List<String> _collectAllowedFileStreamRoots() {
+    final roots = <String>[];
+    for (final project in workspaceService.projectFolders) {
+      if (project.rootPath.trim().isNotEmpty) {
+        roots.add(project.rootPath);
+      }
+      for (final extra in project.extraWorkspacePaths) {
+        if (extra.trim().isNotEmpty) {
+          roots.add(extra);
+        }
+      }
+      for (final wt in workspaceService.workspacesForProject(project.id)) {
+        if (wt.path.trim().isNotEmpty) {
+          roots.add(wt.path);
+        }
+      }
+    }
+    final activeWs = workspaceService.activeWorkspacePath?.trim();
+    if (activeWs != null && activeWs.isNotEmpty) {
+      roots.add(activeWs);
+    }
+    final defaultWs = settingsService.settings.defaultWorkspace?.trim();
+    if (defaultWs != null && defaultWs.isNotEmpty) {
+      roots.add(defaultWs);
+    }
+    for (final session in getSessionManager().sessions) {
+      final ws = session.state.workspacePath.trim();
+      if (ws.isNotEmpty) {
+        roots.add(ws);
+      }
+    }
+    roots.addAll(RelayFileStreamUploader.defaultAppSafeRoots());
+    return roots;
+  }
+
+  Future<HubFileTransferChunkResult> _handleDirectLanFileTransferChunk({
+    required String nodeId,
+    required String transferId,
+    required int offset,
+    required Uint8List chunkBytes,
+    required bool isLast,
+    required String linkId,
+  }) async {
+    final engine = acpdEngineBridge;
+    if (engine == null || !engine.isAvailable) {
+      throw const HubRelayException(
+        'Embedded Rust ACP engine is unavailable on this host.',
+        statusCode: HttpStatus.notImplemented,
+        code: 'engine_unavailable',
+      );
+    }
+    final corr = generateHubMessageId();
+    final completer = Completer<HubFileTransferChunkResult>();
+    late final StreamSubscription<Map<String, Object?>> sub;
+    sub = engine.rawEvents.listen((rawEnv) {
+      if ((rawEnv['correlationId'] as String?) != corr) return;
+      final type = rawEnv['type'] as String? ?? '';
+      final rawPayload = rawEnv['payload'];
+      final payload = rawPayload is Map
+          ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
+          : const <String, Object?>{};
+      if (type == HubMessageType.ack) {
+        if (!completer.isCompleted) {
+          final receivedOffset = payload['receivedOffset'] is num
+              ? (payload['receivedOffset']! as num).toInt()
+              : offset + chunkBytes.length;
+          completer.complete(
+            HubFileTransferChunkResult(
+              transferId:
+                  (payload['transferId'] as String?)?.trim().isNotEmpty == true
+                  ? (payload['transferId']! as String).trim()
+                  : transferId,
+              receivedOffset: receivedOffset,
+            ),
+          );
+        }
+      } else if (type == HubMessageType.error) {
+        if (!completer.isCompleted) {
+          completer.completeError(
+            HubRelayException(
+              (payload['message'] as String?) ??
+                  'Direct LAN file chunk transfer failed.',
+              statusCode: HttpStatus.badRequest,
+              code: payload['code'] as String?,
+            ),
+          );
+        }
+      }
+    });
+    try {
+      engine.forwardHubEnvelope(
+        HubEnvelope(
+          id: corr,
+          correlationId: corr,
+          type: HubMessageType.nodeFileTransferChunk,
+          nodeId: nodeId,
+          payload: <String, Object?>{
+            'nodeId': nodeId,
+            'transferId': transferId,
+            'offset': offset,
+            'dataBase64': base64Encode(chunkBytes),
+            if (isLast) 'isLast': true,
+          },
+        ),
+      );
+      return await completer.future.timeout(const Duration(seconds: 15));
+    } finally {
+      await sub.cancel();
     }
   }
 
@@ -2187,6 +2415,14 @@ final class HubRelayService extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    final lanServer = _directLanServer;
+    if (lanServer != null) {
+      unawaited(
+        _ownsDirectLanServer
+            ? lanServer.dispose()
+            : lanServer.stop(reason: 'hub_relay_disposed'),
+      );
+    }
     _detachManagedRelayFallbackLink();
     _transport.dispose();
     _hostHandler.dispose();
