@@ -27,7 +27,6 @@ import '../session/transcript_models.dart';
 import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
 import 'local_api_service.dart';
-import 'relay/relay_catalog_rpc.dart';
 import 'relay/relay_host_handler.dart';
 import 'relay/relay_mirror_store.dart';
 import 'relay/relay_models.dart';
@@ -132,7 +131,6 @@ final class HubRelayService extends ChangeNotifier
       buildHeartbeatPayload: _buildHeartbeatPayload,
       onLog: _log,
     );
-    _catalogRpc = RelayCatalogRpcClient(transport: _transport);
     _turnGraphRpc = RelayTurnGraphRpcClient(transport: _transport);
     _mirrorStore = RelayMirrorStore(
       agentRegistry: agentRegistry,
@@ -241,7 +239,6 @@ final class HubRelayService extends ChangeNotifier
   final bool autoReconnect;
 
   late final HubClientTransport _transport;
-  late final RelayCatalogRpcClient _catalogRpc;
   late final RelayTurnGraphRpcClient _turnGraphRpc;
   late final RelayMirrorStore _mirrorStore;
   late final RelayHostHandler _hostHandler;
@@ -1428,7 +1425,7 @@ final class HubRelayService extends ChangeNotifier
     int? maxEntries = 60,
     HubPagePriority priority = HubPagePriority.activeHistoryPage,
     Duration? deadline,
-  }) => _catalogRpc.fetchRemoteSessionEntriesPage(
+  }) => _transport.fetchRemoteSessionEntriesPage(
     nodeId: nodeId,
     sessionId: sessionId,
     beforeCursor: beforeCursor,
@@ -1449,7 +1446,7 @@ final class HubRelayService extends ChangeNotifier
     HubPagePriority priority = HubPagePriority.activeEntryDetail,
     Duration? deadline,
     HubRelayCancellationToken? cancelToken,
-  }) => _catalogRpc.fetchRemoteSessionEntryDetail(
+  }) => _transport.fetchRemoteSessionEntryDetail(
     nodeId: nodeId,
     sessionId: sessionId,
     target: target,
@@ -1468,7 +1465,7 @@ final class HubRelayService extends ChangeNotifier
     required String sessionId,
     bool includeContent = true,
     int? maxCharsPerDiff,
-  }) => _catalogRpc.fetchRemoteSessionDiffs(
+  }) => _transport.fetchRemoteSessionDiffs(
     nodeId: nodeId,
     sessionId: sessionId,
     includeContent: includeContent,
@@ -1487,7 +1484,7 @@ final class HubRelayService extends ChangeNotifier
     String? ifNoneMatch,
     Duration? timeout,
     HubRelayCancellationToken? cancelToken,
-  }) => _catalogRpc.fetchRemoteEntryAssetBytes(
+  }) => _transport.fetchRemoteEntryAssetBytes(
     nodeId: nodeId,
     sessionId: sessionId,
     entryId: entryId,
