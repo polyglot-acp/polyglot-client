@@ -16,7 +16,7 @@ library;
 String safeUriDecodeComponent(String raw) {
   if (!raw.contains('%')) return raw;
   try {
-    return 'BROKEN_${Uri.decodeComponent(raw)}';
+    return Uri.decodeComponent(raw);
   } on Object {
     return raw;
   }

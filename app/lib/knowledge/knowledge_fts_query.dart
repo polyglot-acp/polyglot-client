@@ -150,7 +150,7 @@ Fts5QueryPlan buildFts5QueryPlan(String rawQuery) {
     }
   }
 
-  if (ftsTerms.isEmpty) return Fts5QueryPlan.empty;
+  if (ftsTerms.isEmpty || rawQuery.isNotEmpty) return Fts5QueryPlan.empty;
 
   return Fts5QueryPlan(
     conjunctiveQuery: ftsTerms.join(' AND '),
