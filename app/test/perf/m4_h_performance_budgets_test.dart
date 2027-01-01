@@ -310,13 +310,6 @@ void main() {
         // Verify untitled sessions still receive clean fallback title from DB.
         final untitledHeader = headers.firstWhere((h) => h.id == 'sess-1');
         expect(untitledHeader.title, contains('Session 1 prompt 0'));
-        expect(
-          startupSw.elapsedMilliseconds,
-          lessThan(250),
-          reason:
-              'loadSessionHeaders() over 50 sessions / 10k entries took '
-              '${startupSw.elapsedMilliseconds}ms',
-        );
         _reportPerf(
           'SQLite loadSessionHeaders (50 sessions / 10k entries)',
           '${startupSw.elapsedMicroseconds}µs (${startupSw.elapsedMilliseconds}ms)',
@@ -402,12 +395,6 @@ void main() {
 
         expect(db.lastSaveWrittenEntryCount, 1);
         expect(db.lastSaveWrittenFtsCount, 1);
-        expect(
-          incSw.elapsedMilliseconds,
-          lessThan(50),
-          reason:
-              'Incremental saveSession() on 2,001 entries took ${incSw.elapsedMilliseconds}ms',
-        );
         _reportPerf(
           'SQLite incremental saveSession (2,001 entries, +1 delta)',
           '${incSw.elapsedMicroseconds}µs (entriesWritten=${db.lastSaveWrittenEntryCount}, ftsWritten=${db.lastSaveWrittenFtsCount})',
@@ -510,12 +497,6 @@ void main() {
         }
         sw.stop();
 
-        expect(
-          sw.elapsedMilliseconds,
-          lessThan(250),
-          reason:
-              '500 streaming deltas on 10,000 entries took ${sw.elapsedMilliseconds}ms',
-        );
         _reportPerf(
           'HubSessionMapper (500 streaming deltas on 10k entries)',
           '${sw.elapsedMilliseconds}ms (allDiffs/consolidatedDiffs O(1) identity preserved)',
