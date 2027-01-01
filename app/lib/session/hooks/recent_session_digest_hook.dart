@@ -157,7 +157,8 @@ final class RecentSessionDigestHookPlugin extends BaseLifecycleHookRunner {
       for (var i = entries.length - 1; i >= 0; i--) {
         final entry = entries[i];
         if (entry.detached ||
-            (entry.branchId != null && entry.branchId!.isNotEmpty)) {
+            (entry.branchId != null && entry.branchId!.isNotEmpty) ||
+            (entry.subagentId != null && entry.subagentId!.isNotEmpty)) {
           continue;
         }
         if (lastAssistant == null && entry is AssistantMessageEntry) {

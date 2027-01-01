@@ -705,7 +705,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           }
           return entry.branchId != null;
         default:
-          return entry.branchId == null;
+          return entry.branchId == null && entry.subagentId == null;
       }
     }).toList(growable: false);
 
@@ -1576,6 +1576,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           final e = st.entries[i];
           if (!e.detached &&
               e.branchId == null &&
+              e.subagentId == null &&
               e is UserPromptEntry &&
               e.turnMeta?.isHost != true &&
               e.text.trim() == expectedPromptText) {
@@ -1624,6 +1625,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     for (final entry in st.entries) {
       if (!entry.detached &&
           entry.branchId == null &&
+          entry.subagentId == null &&
           entry is UserPromptEntry &&
           entry.turnMeta?.isHost != true) {
         count++;
@@ -1651,7 +1653,11 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     if (completed) {
       for (var i = st.entries.length - 1; i >= entriesBefore; i--) {
         final entry = st.entries[i];
-        if (entry is AssistantMessageEntry && entry.text.trim().isNotEmpty) {
+        if (!entry.detached &&
+            entry.branchId == null &&
+            entry.subagentId == null &&
+            entry is AssistantMessageEntry &&
+            entry.text.trim().isNotEmpty) {
           final (text, truncated) = _truncate(entry.text.trim(), 8000);
           assistantReply = text;
           replyTruncated = truncated;
