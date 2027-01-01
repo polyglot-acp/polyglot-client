@@ -6,14 +6,11 @@ import 'dart:io';
 import 'package:meta/meta.dart';
 
 import 'host_turn_meta.dart';
-import 'hub_catalog_types.dart';
 import 'hub_mirror_models.dart';
 import 'hub_page_scheduler.dart';
 import 'hub_protocol_types.dart';
 import 'hub_relay_client.dart';
 import 'hub_sync.dart';
-
-part 'hub_client_rpc.dart';
 
 /// Connection credentials and local identity used by [HubClientTransport]
 /// without coupling to any host-specific settings store (ADR 0011).
@@ -1321,6 +1318,128 @@ final class HubClientTransport {
       );
       _scheduleReconnect();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Internal RPC Seam (package-internal hooks for HubClientTransportRpc)
+  // ---------------------------------------------------------------------------
+
+  /// Package-internal REST/HTTP relay client used by `HubClientTransportRpc`
+  /// file transfer and binary streaming RPCs.
+  @internal
+  HubRelayClient get relayClient => _client;
+
+  /// Package-internal active connection configuration lookup.
+  @internal
+  HubClientConnectionConfig? resolveConfig() => _resolveConfig();
+
+  /// Package-internal access to the single outbound WebSocket send choke-point
+  /// enforcing [maxOutboundFrameBytes] and WebSocket 1009 verbatim-resend
+  /// blocking.
+  @internal
+  bool sendOutboundFrame(
+    HubWebSocketConnection conn,
+    HubEnvelope env, {
+    bool throwOnOversize = false,
+  }) => _sendOutbound(conn, env, throwOnOversize: throwOnOversize);
+
+  /// Records an in-flight `session.subscribe` envelope target for correlated
+  /// `ack` (`up_to_date`) and `auto_resubscribe_paused` error routing.
+  @internal
+  void trackPendingSubscribeTarget(
+    String envelopeId, {
+    required String nodeId,
+    required String sessionId,
+  }) {
+    _pendingSubscribeTargets[envelopeId] = (
+      nodeId: nodeId,
+      sessionId: sessionId,
+    );
+  }
+
+  /// Removes a tracked `session.subscribe` envelope target on send failure or
+  /// scheduler cancellation/timeout.
+  @internal
+  void untrackPendingSubscribeTarget(String envelopeId) {
+    _pendingSubscribeTargets.remove(envelopeId);
+  }
+
+  /// Marks a timed-out or cancelled scheduled page request ID so any late
+  /// response is routed through [pageScheduler] cleanup instead of unhandled
+  /// handlers.
+  @internal
+  void recordExpiredPageRequestId(String requestId) =>
+      _recordExpiredPageRequestId(requestId);
+
+  /// Atomically registers an idempotent prompt, tracks its envelope-to-cmid
+  /// mapping, and dispatches `prompt.send` through the outbound frame guard
+  /// (rolling back both trackers if outbound dispatch throws).
+  @internal
+  void dispatchIdempotentPrompt({
+    required HubWebSocketConnection connection,
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+    required String dispatchMode,
+    required List<Map<String, Object?>> attachments,
+    String? senderDeviceName,
+    String? workflowModeName,
+    Map<String, String>? configOverrides,
+    Map<String, String>? restoreConfigAfterTurn,
+    bool forceInterrupt = false,
+    String? explicitClientMessageId,
+    HostTurnMeta? turnMeta,
+  }) {
+    final pending = _promptIdempotency.register(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      prompt: prompt,
+      dispatchMode: dispatchMode,
+      attachments: attachments,
+      senderDeviceName: senderDeviceName,
+      workflowModeName: workflowModeName,
+      configOverrides: configOverrides,
+      restoreConfigAfterTurn: restoreConfigAfterTurn,
+      forceInterrupt: forceInterrupt,
+      explicitClientMessageId: explicitClientMessageId,
+      turnMeta: turnMeta,
+    );
+    final env = _buildPromptSendEnvelope(pending);
+    _promptEnvelopeToCmid[env.id] = pending.clientMessageId;
+    try {
+      _sendOutbound(connection, env, throwOnOversize: true);
+    } catch (_) {
+      _promptEnvelopeToCmid.remove(env.id);
+      _promptIdempotency.acknowledge(pending.clientMessageId);
+      rethrow;
+    }
+  }
+
+  /// Looks up a cached remote file read result and promotes it in the LRU.
+  @internal
+  HubRemoteFileReadResult? getCachedRemoteFile(String cacheKey) {
+    final cached = _remoteFileCache.remove(cacheKey);
+    if (cached != null) {
+      _remoteFileCache[cacheKey] = cached;
+    }
+    return cached;
+  }
+
+  /// Inserts or refreshes a remote file read result while maintaining the
+  /// bounded [maxRemoteFileCacheEntries] LRU ceiling.
+  @internal
+  void putCachedRemoteFile(String cacheKey, HubRemoteFileReadResult result) {
+    _remoteFileCache.remove(cacheKey);
+    _remoteFileCache[cacheKey] = result;
+    while (_remoteFileCache.length > maxRemoteFileCacheEntries) {
+      _remoteFileCache.remove(_remoteFileCache.keys.first);
+    }
+  }
+
+  /// Evicts a single cached remote file read entry after a remote write.
+  @internal
+  void invalidateCachedRemoteFile(String cacheKey) {
+    _remoteFileCache.remove(cacheKey);
   }
 
   // ---------------------------------------------------------------------------
