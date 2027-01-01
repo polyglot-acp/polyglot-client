@@ -351,13 +351,11 @@ final class IrohHubFrameChannel implements HubFrameChannel {
     _degradedTimer = null;
     unawaited(_pathsSub?.cancel());
     _pathsSub = null;
-    await _reader.cancel();
 
-    try {
-      await _controlStream.close(reason);
-    } catch (_) {
-      // Ignore already-closed QUIC stream teardown errors.
-    }
+    // Close the underlying QUIC connection BEFORE cancelling the stream reader
+    // or closing the control stream so native FFI implementations (such as
+    // iroh_flutter 1.7 whose RecvStream.read holds an async Tokio Mutex) wake
+    // any blocked read immediately without deadlocking teardown.
     if (closeUnderlying && !_connection.isClosed) {
       try {
         await _connection.close(code: code, reason: reason);
@@ -365,6 +363,12 @@ final class IrohHubFrameChannel implements HubFrameChannel {
         // Ignore connection close races.
       }
     }
+    try {
+      await _controlStream.close(reason);
+    } catch (_) {
+      // Ignore already-closed QUIC stream teardown errors.
+    }
+    await _reader.cancel();
 
     _emitHealth(
       HubLinkHealth(

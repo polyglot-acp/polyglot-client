@@ -8,6 +8,7 @@ import 'package:polyglot_iroh_transport/polyglot_iroh_transport.dart';
 import '../../infra/desktop_peer_identity_store.dart';
 import '../../infra/hub_protocol.dart';
 import '../app_settings.dart';
+import 'direct_lan_server.dart';
 import 'host_peer_router.dart';
 import 'relay_file_stream_uploader.dart';
 
@@ -68,6 +69,12 @@ final class DirectIrohHostCoordinator {
   }) : _backend = backend ?? IrohFlutterTransportBackend() {
     identityStore.addListener(_handleIdentityChanged);
   }
+
+  /// Per-chunk raw binary upload ceiling (2 MiB), aligned with
+  /// [DirectLanServer.maxUploadChunkBytes] and
+  /// `HubClientTransport.maxUploadChunkBytes` to prevent large base64 JSON FFI
+  /// spikes when forwarding chunks to `acpdEngineBridge` (`PLG-43`).
+  static const int maxUploadChunkBytes = DirectLanServer.maxUploadChunkBytes;
 
   final DesktopPeerIdentityStore identityStore;
   final PeerTrustCache Function() getTrustCache;
@@ -270,17 +277,26 @@ final class DirectIrohHostCoordinator {
       return;
     }
 
-    if (_endpoint != null || _listener != null) {
+    final hadActiveBeforeRebind =
+        _endpoint != null || _listener != null || _boundEndpointId != null;
+    if (hadActiveBeforeRebind) {
       await _stopInternal(reason: restartReason, notifyHints: false);
     }
 
-    if (_disposed || !_desiredEnabled) return;
+    if (_disposed || !_desiredEnabled) {
+      if (hadActiveBeforeRebind && !_disposed) {
+        onHintsChanged?.call();
+      }
+      return;
+    }
 
     // Re-read identity immediately before exporting seed to defend against a
     // concurrent clear/zeroize while stop() awaited.
     final currentIdentity = identityStore.cachedIdentity;
     if (currentIdentity == null || currentIdentity.isZeroized) {
-      onHintsChanged?.call();
+      if (hadActiveBeforeRebind && !_disposed) {
+        onHintsChanged?.call();
+      }
       return;
     }
 
@@ -288,7 +304,9 @@ final class DirectIrohHostCoordinator {
     try {
       seedHex = currentIdentity.exportSeedHexForTransport();
     } on StateError {
-      onHintsChanged?.call();
+      if (hadActiveBeforeRebind && !_disposed) {
+        onHintsChanged?.call();
+      }
       return;
     }
 
@@ -306,15 +324,22 @@ final class DirectIrohHostCoordinator {
       endpoint = await _backend.bind(config);
     } catch (err) {
       onLog?.call('Failed to bind Direct iroh QUIC endpoint: $err');
-      onHintsChanged?.call();
+      if (hadActiveBeforeRebind && !_disposed) {
+        onHintsChanged?.call();
+      }
       return;
     }
 
+    final latestRelayUrl = AppSettings.tryNormalizeIrohRelayUrl(_desiredRelayUrl);
     if (_disposed ||
         !_desiredEnabled ||
+        latestRelayUrl != normalizedUrl ||
         identityStore.cachedIdentity?.publicKeyHex !=
             currentIdentity.publicKeyHex) {
       await _safeCloseEndpoint(endpoint);
+      if (hadActiveBeforeRebind && !_disposed) {
+        onHintsChanged?.call();
+      }
       return;
     }
 
@@ -679,6 +704,24 @@ final class DirectIrohHostCoordinator {
       );
     }
 
+    if ((request.contentLength != null &&
+            request.contentLength! > maxUploadChunkBytes) ||
+        chunkBytes.length > maxUploadChunkBytes) {
+      throw const HubRelayException(
+        'Chunk exceeds maximum allowed size ($maxUploadChunkBytes bytes).',
+        statusCode: HttpStatus.requestEntityTooLarge,
+        code: 'payload_too_large',
+      );
+    }
+
+    if (!isRunning) {
+      throw const HubRelayException(
+        'Direct iroh host is not running.',
+        statusCode: HttpStatus.serviceUnavailable,
+        code: 'host_stopped',
+      );
+    }
+
     if (!getTrustCache().isPublicKeyTrusted(context.remoteEndpointId)) {
       throw const HubRelayException(
         'Direct iroh peer is no longer trusted.',
@@ -698,9 +741,14 @@ final class DirectIrohHostCoordinator {
 
     final peerKey = context.remoteEndpointId.trim().toLowerCase();
     final activeLinks = _activeLinksByPeer[peerKey];
-    final effectiveLinkId = (activeLinks != null && activeLinks.isNotEmpty)
-        ? activeLinks.first
-        : 'iroh_${context.peerRecord.nodeId}';
+    if (activeLinks == null || activeLinks.isEmpty) {
+      throw const HubRelayException(
+        'Direct iroh peer session is no longer active.',
+        statusCode: HttpStatus.unauthorized,
+        code: 'unauthorized',
+      );
+    }
+    final effectiveLinkId = activeLinks.first;
 
     return handler(
       nodeId: requestedNodeId,

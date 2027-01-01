@@ -1878,5 +1878,86 @@ void main() {
         async.flushMicrotasks();
       });
     });
+
+    test('IrohHubFrameChannel closes underlying connection before control stream teardown', () async {
+      final events = <String>[];
+      final pair = FakeIrohConnection.createPair(
+        clientEndpointId: kTestPeerKeyBeta,
+        serverEndpointId: kTestPeerKeyAlpha,
+      );
+      final rawStream = await pair.client.openBiStream();
+      final trackedStream = _OrderTrackingBiStream(rawStream, events);
+      final trackedConn = _OrderTrackingConnection(pair.client, events);
+
+      final channel = IrohHubFrameChannel(
+        connection: trackedConn,
+        controlStream: trackedStream,
+        pinnedNodeId: 'node-desktop-1',
+        monitorDirectPath: false,
+        closeConnectionOnClose: true,
+      );
+
+      await channel.close(0, 'revoked');
+      expect(events.indexOf('conn.close'), greaterThanOrEqualTo(0));
+      expect(events.indexOf('stream.close'), greaterThanOrEqualTo(0));
+      expect(
+        events.indexOf('conn.close'),
+        lessThan(events.indexOf('stream.close')),
+      );
+      await pair.server.close();
+    });
   });
+}
+
+final class _OrderTrackingBiStream implements IrohBiStream {
+  _OrderTrackingBiStream(this._inner, this._events);
+
+  final IrohBiStream _inner;
+  final List<String> _events;
+
+  @override
+  Stream<Uint8List> readChunks() => _inner.readChunks();
+
+  @override
+  Future<void> writeBytes(List<int> bytes) => _inner.writeBytes(bytes);
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  Future<void> close([String? reason]) {
+    _events.add('stream.close');
+    return _inner.close(reason);
+  }
+}
+
+final class _OrderTrackingConnection implements IrohConnectionHandle {
+  _OrderTrackingConnection(this._inner, this._events);
+
+  final IrohConnectionHandle _inner;
+  final List<String> _events;
+
+  @override
+  String get remoteEndpointId => _inner.remoteEndpointId;
+
+  @override
+  List<IrohPathSnapshot> get paths => _inner.paths;
+
+  @override
+  Stream<List<IrohPathSnapshot>> get pathsStream => _inner.pathsStream;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  Future<IrohBiStream> openBiStream() => _inner.openBiStream();
+
+  @override
+  Future<IrohBiStream?> acceptBiStream() => _inner.acceptBiStream();
+
+  @override
+  Future<void> close({int code = 0, String? reason}) {
+    _events.add('conn.close');
+    return _inner.close(code: code, reason: reason);
+  }
 }

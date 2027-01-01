@@ -6,6 +6,7 @@ import 'package:polyglot_core/polyglot_core.dart' show PolyglotHttpClient;
 
 import '../../infra/desktop_peer_identity_store.dart';
 import '../../infra/hub_protocol.dart';
+import '../app_settings.dart';
 
 /// Persistence port for [DesktopPeerTrustSync]'s local [PeerTrustCache]
 /// (`PLG-41`).
@@ -626,9 +627,13 @@ final class DesktopPeerTrustSync {
           hints.irohEndpointId != updated.irohEndpointId) {
         updated = updated.copyWith(irohEndpointId: hints.irohEndpointId);
       }
-      if (hints.irohRelayUrl != null &&
-          hints.irohRelayUrl != updated.irohRelayUrl) {
-        updated = updated.copyWith(irohRelayUrl: hints.irohRelayUrl);
+      final validatedRelayUrl = AppSettings.tryNormalizeIrohRelayUrl(
+        hints.irohRelayUrl,
+      );
+      if (validatedRelayUrl != null &&
+          validatedRelayUrl.isNotEmpty &&
+          validatedRelayUrl != updated.irohRelayUrl) {
+        updated = updated.copyWith(irohRelayUrl: validatedRelayUrl);
       }
       if (hints.certFingerprint != null &&
           updated.certFingerprint == null) {

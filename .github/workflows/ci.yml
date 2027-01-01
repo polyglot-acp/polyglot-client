@@ -82,6 +82,7 @@ jobs:
                           f in shared_exact
                           or f.startswith("app/hook/")
                           or f.startswith("packages/acp/")
+                          or f.startswith("packages/polyglot_iroh_flutter/")
                           or f.startswith("app/windows/")
                           or f in win_exact
                       ):
@@ -194,6 +195,18 @@ jobs:
           flutter pub get
           flutter analyze --fatal-infos
           flutter test
+      - name: Analyze and test packages/polyglot_iroh_transport
+        working-directory: packages/polyglot_iroh_transport
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
+          dart test
+      - name: Analyze and test packages/polyglot_iroh_flutter
+        working-directory: packages/polyglot_iroh_flutter
+        run: |
+          flutter pub get
+          flutter analyze --fatal-infos
+          flutter test
       - run: flutter pub get
       - name: Analyze app (Linux)
         if: matrix.os == 'ubuntu-latest'
@@ -261,6 +274,15 @@ jobs:
           restore-keys: |
             native-hooks-${{ runner.os }}-windows-
             native-hooks-${{ runner.os }}-
+      - name: Cache Cargo registry and git dependencies (iroh_flutter cargokit)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - run: flutter pub get
       - name: Resolve webview_cef cache path
         id: cef-cache

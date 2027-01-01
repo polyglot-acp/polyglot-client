@@ -15,6 +15,10 @@ const String _kValidPeerAlpha =
 const String _kValidPeerBeta =
     '3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c';
 
+/// RFC 8032 Section 7.1 Test Vector 3 public key.
+const String _kValidPeerGamma =
+    'fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025';
+
 /// RFC 8032 Section 7.1 Test Vector 1 32-byte private seed.
 const String _kValidSeedHex =
     '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60';
@@ -24,27 +28,85 @@ const String _kSmallOrderKey =
     '0000000000000000000000000000000000000000000000000000000000000000';
 
 final class _FakeNativeBiStream implements IrohFlutterNativeBiStream {
-  _FakeNativeBiStream({List<Uint8List>? inboundChunks}) {
+  _FakeNativeBiStream({
+    List<Uint8List>? inboundChunks,
+    this.blockReadOnCompleter,
+    this.blockWriteOnCompleter,
+    this.simulateRustMutexOnStopAndReset = false,
+  }) {
     if (inboundChunks != null) {
       _inbound.addAll(inboundChunks);
     }
   }
 
   final Queue<Uint8List> _inbound = Queue<Uint8List>();
+  final Completer<Uint8List?>? blockReadOnCompleter;
+  final Completer<void>? blockWriteOnCompleter;
+
+  /// Mirrors `iroh_flutter 1.7.0`'s `Arc<tokio::sync::Mutex<noq::RecvStream>>`
+  /// and `Arc<tokio::sync::Mutex<noq::SendStream>>`: calling `stop()` while
+  /// `read()` holds the mutex (or `reset()` while `writeAll()` holds the mutex)
+  /// blocks until the mutex is released.
+  final bool simulateRustMutexOnStopAndReset;
+
   final List<List<int>> written = <List<int>>[];
+  final Completer<void> readEntered = Completer<void>();
+  final Completer<void> writeEntered = Completer<void>();
+  final Completer<void> stopCompleted = Completer<void>();
+  final Completer<void> resetCompleted = Completer<void>();
+
+  bool _readMutexHeld = false;
+  bool _writeMutexHeld = false;
+  Completer<void>? _readMutexReleased;
+  Completer<void>? _writeMutexReleased;
+
   int finishCalls = 0;
   int resetCalls = 0;
   int stopCalls = 0;
+  bool stopAttemptedWhileReadMutexHeld = false;
+  bool resetAttemptedWhileWriteMutexHeld = false;
 
   @override
   Future<Uint8List?> read(int maxLen) async {
-    if (_inbound.isEmpty) return null;
-    return _inbound.removeFirst();
+    _readMutexHeld = true;
+    _readMutexReleased = Completer<void>();
+    if (!readEntered.isCompleted) {
+      readEntered.complete();
+    }
+    try {
+      if (_inbound.isNotEmpty) {
+        return _inbound.removeFirst();
+      }
+      if (blockReadOnCompleter != null) {
+        return await blockReadOnCompleter!.future;
+      }
+      return null;
+    } finally {
+      _readMutexHeld = false;
+      if (_readMutexReleased != null && !_readMutexReleased!.isCompleted) {
+        _readMutexReleased!.complete();
+      }
+    }
   }
 
   @override
   Future<void> writeAll(List<int> data) async {
-    written.add(List<int>.from(data));
+    _writeMutexHeld = true;
+    _writeMutexReleased = Completer<void>();
+    if (!writeEntered.isCompleted) {
+      writeEntered.complete();
+    }
+    try {
+      if (blockWriteOnCompleter != null) {
+        await blockWriteOnCompleter!.future;
+      }
+      written.add(List<int>.from(data));
+    } finally {
+      _writeMutexHeld = false;
+      if (_writeMutexReleased != null && !_writeMutexReleased!.isCompleted) {
+        _writeMutexReleased!.complete();
+      }
+    }
   }
 
   @override
@@ -55,11 +117,29 @@ final class _FakeNativeBiStream implements IrohFlutterNativeBiStream {
   @override
   Future<void> reset(int errorCode) async {
     resetCalls += 1;
+    if (_writeMutexHeld) {
+      resetAttemptedWhileWriteMutexHeld = true;
+      if (simulateRustMutexOnStopAndReset) {
+        await _writeMutexReleased?.future;
+      }
+    }
+    if (!resetCompleted.isCompleted) {
+      resetCompleted.complete();
+    }
   }
 
   @override
   Future<void> stop(int errorCode) async {
     stopCalls += 1;
+    if (_readMutexHeld) {
+      stopAttemptedWhileReadMutexHeld = true;
+      if (simulateRustMutexOnStopAndReset) {
+        await _readMutexReleased?.future;
+      }
+    }
+    if (!stopCompleted.isCompleted) {
+      stopCompleted.complete();
+    }
   }
 }
 
@@ -96,13 +176,6 @@ final class _FakeNativeConnection implements IrohFlutterNativeConnection {
 
   void enqueueIncomingBi(IrohFlutterNativeBiStream stream) {
     _incomingBi.addLast(stream);
-  }
-
-  void simulateRemoteClose([String reason = 'remote_closed']) {
-    if (!_closedCompleter.isCompleted) {
-      _closedCompleter.complete(reason);
-    }
-    unawaited(_activePathsController?.close());
   }
 
   @override
@@ -158,6 +231,29 @@ final class _FakeNativeConnection implements IrohFlutterNativeConnection {
   }
 }
 
+final class _FakeNativeIncoming implements IrohFlutterNativeIncoming {
+  _FakeNativeIncoming({required this.onAccept});
+
+  final Future<IrohFlutterNativeConnection> Function() onAccept;
+  int acceptCalls = 0;
+  int refuseCalls = 0;
+  final Completer<void> refused = Completer<void>();
+
+  @override
+  Future<IrohFlutterNativeConnection> accept() {
+    acceptCalls += 1;
+    return onAccept();
+  }
+
+  @override
+  void refuse() {
+    refuseCalls += 1;
+    if (!refused.isCompleted) {
+      refused.complete();
+    }
+  }
+}
+
 final class _RecordedConnectCall {
   const _RecordedConnectCall({
     required this.remoteEndpointIdHex,
@@ -182,25 +278,42 @@ final class _FakeNativeEndpoint implements IrohFlutterNativeEndpoint {
   int closeCalls = 0;
 
   final List<_RecordedConnectCall> connectCalls = <_RecordedConnectCall>[];
-  final Queue<_FakeNativeConnection> _pendingAccepts =
-      Queue<_FakeNativeConnection>();
-  final Queue<Completer<IrohFlutterNativeConnection?>> _acceptWaiters =
-      Queue<Completer<IrohFlutterNativeConnection?>>();
+  final Queue<Future<IrohFlutterNativeIncoming?>> _pendingAcceptSteps =
+      Queue<Future<IrohFlutterNativeIncoming?>>();
+  final Queue<Completer<IrohFlutterNativeIncoming?>> _acceptWaiters =
+      Queue<Completer<IrohFlutterNativeIncoming?>>();
 
   _FakeNativeConnection Function(_RecordedConnectCall call)? onConnect;
 
   @override
   bool get isClosed => _closed;
 
-  void enqueueIncoming(_FakeNativeConnection conn) {
+  void enqueueIncomingConnection(_FakeNativeConnection conn) {
+    enqueueIncoming(_FakeNativeIncoming(onAccept: () async => conn));
+  }
+
+  void enqueueIncoming(_FakeNativeIncoming incoming) {
     if (_acceptWaiters.isNotEmpty) {
       final waiter = _acceptWaiters.removeFirst();
       if (!waiter.isCompleted) {
-        waiter.complete(conn);
+        waiter.complete(incoming);
       }
       return;
     }
-    _pendingAccepts.addLast(conn);
+    _pendingAcceptSteps.addLast(Future<IrohFlutterNativeIncoming?>.value(incoming));
+  }
+
+  void enqueueAcceptIncomingError(Object error) {
+    if (_acceptWaiters.isNotEmpty) {
+      final waiter = _acceptWaiters.removeFirst();
+      if (!waiter.isCompleted) {
+        waiter.completeError(error);
+      }
+      return;
+    }
+    _pendingAcceptSteps.addLast(
+      Future<IrohFlutterNativeIncoming?>.error(error),
+    );
   }
 
   @override
@@ -224,16 +337,14 @@ final class _FakeNativeEndpoint implements IrohFlutterNativeEndpoint {
   }
 
   @override
-  Future<IrohFlutterNativeConnection?> accept() {
-    if (_pendingAccepts.isNotEmpty) {
-      return Future<IrohFlutterNativeConnection?>.value(
-        _pendingAccepts.removeFirst(),
-      );
+  Future<IrohFlutterNativeIncoming?> acceptIncoming() {
+    if (_pendingAcceptSteps.isNotEmpty) {
+      return _pendingAcceptSteps.removeFirst();
     }
     if (_closed) {
-      return Future<IrohFlutterNativeConnection?>.value(null);
+      return Future<IrohFlutterNativeIncoming?>.value(null);
     }
-    final completer = Completer<IrohFlutterNativeConnection?>();
+    final completer = Completer<IrohFlutterNativeIncoming?>();
     _acceptWaiters.addLast(completer);
     return completer.future;
   }
@@ -436,7 +547,66 @@ void main() {
     });
   });
 
-  group('IrohFlutterTransportBackend adapter lifecycle', () {
+  group('IrohInitCoalescer (P1 process-global init race protection)', () {
+    test('coalesces concurrent init callers and retries cleanly after failure', () async {
+      final coalescer = IrohInitCoalescer();
+      var initialised = false;
+      var invocations = 0;
+
+      // 1. Concurrent callers while failing share a single attempt; failure clears state.
+      final firstGate = Completer<void>();
+      final f1 = coalescer.run(
+        isInitialised: () => initialised,
+        init: () async {
+          invocations += 1;
+          await firstGate.future;
+          throw StateError('load failed');
+        },
+      );
+      final f2 = coalescer.run(
+        isInitialised: () => initialised,
+        init: () async {
+          invocations += 1;
+        },
+      );
+      expect(invocations, equals(1));
+      firstGate.complete();
+      await expectLater(f1, throwsStateError);
+      await expectLater(f2, throwsStateError);
+
+      // 2. Retry after failure coalesces concurrent callers and succeeds.
+      final secondGate = Completer<void>();
+      final r1 = coalescer.run(
+        isInitialised: () => initialised,
+        init: () async {
+          invocations += 1;
+          await secondGate.future;
+          initialised = true;
+        },
+      );
+      final r2 = coalescer.run(
+        isInitialised: () => initialised,
+        init: () async {
+          invocations += 1;
+        },
+      );
+      expect(invocations, equals(2));
+      secondGate.complete();
+      await Future.wait(<Future<void>>[r1, r2]);
+      expect(initialised, isTrue);
+
+      // 3. Subsequent calls short-circuit immediately once initialised.
+      await coalescer.run(
+        isInitialised: () => initialised,
+        init: () async {
+          invocations += 1;
+        },
+      );
+      expect(invocations, equals(2));
+    });
+  });
+
+  group('IrohFlutterTransportBackend adapter lifecycle & Spear x Shield hardening', () {
     test('lazy-initializes FFI only on valid bind and retries after init error', () async {
       final driver = _FakeDriver();
       final backend = IrohFlutterTransportBackend(
@@ -444,17 +614,14 @@ void main() {
         driver: driver,
       );
 
-      // Construction never touches native FFI.
       expect(driver.initCalls, equals(0));
 
-      // Invalid config fails closed BEFORE ensureInitialized().
       await expectLater(
         () => backend.bind(const IrohEndpointConfig()),
         throwsArgumentError,
       );
       expect(driver.initCalls, equals(0));
 
-      // Init failure does not poison subsequent bind retries.
       driver.failNextInit = true;
       await expectLater(
         () => backend.bind(
@@ -550,6 +717,154 @@ void main() {
       expect(driver.createdEndpoints.last.closeCalls, equals(1));
     });
 
+    test('P0-1 regression: close() and IrohStreamReader.cancel() never deadlock while native read/write hold Rust mutexes', () async {
+      final driver = _FakeDriver();
+      final backend = IrohFlutterTransportBackend(driver: driver);
+      final ep = await backend.bind(
+        const IrohEndpointConfig(customRelayUrl: 'https://relay.example.com/'),
+      );
+      final nativeEp = driver.createdEndpoints.single;
+
+      final readBlocker = Completer<Uint8List?>();
+      final writeBlocker = Completer<void>();
+      final mutexStream = _FakeNativeBiStream(
+        blockReadOnCompleter: readBlocker,
+        blockWriteOnCompleter: writeBlocker,
+        simulateRustMutexOnStopAndReset: true,
+      );
+      final nativeConn = _FakeNativeConnection(
+        remoteEndpointIdHex: _kValidPeerBeta,
+      )..enqueueIncomingBi(mutexStream);
+      nativeEp.onConnect = (_) => nativeConn;
+
+      final conn = await ep.dial(remoteEndpointId: _kValidPeerBeta);
+      final biStream = (await conn.acceptBiStream())!;
+
+      // Start a blocked reader (holding RecvStream Rust mutex) AND a blocked
+      // writer (holding SendStream Rust mutex).
+      final reader = IrohStreamReader(biStream.readChunks());
+      final readFuture = reader.readLengthPrefixedFrame(maxFrameBytes: 4096);
+      final writeFuture = biStream.writeBytes(utf8.encode('blocked-write'));
+
+      await mutexStream.readEntered.future.timeout(const Duration(seconds: 2));
+      await mutexStream.writeEntered.future.timeout(const Duration(seconds: 2));
+
+      // Both stream.close() and reader.cancel() MUST complete immediately
+      // without deadlocking on the held Rust mutexes!
+      await biStream.close('revoked').timeout(const Duration(seconds: 2));
+      await reader.cancel().timeout(const Duration(seconds: 2));
+
+      // Neither stop() nor reset() was invoked while its Rust mutex was held.
+      expect(mutexStream.stopCalls, equals(0));
+      expect(mutexStream.resetCalls, equals(0));
+      expect(mutexStream.stopAttemptedWhileReadMutexHeld, isFalse);
+      expect(mutexStream.resetAttemptedWhileWriteMutexHeld, isFalse);
+
+      // Reader returns clean EOF after controller close.
+      expect(await readFuture.timeout(const Duration(seconds: 2)), isNull);
+
+      // Once underlying QUIC teardown wakes the blocked native read & write,
+      // deferred stop(0) and reset(0) fire cleanly without ever contending.
+      readBlocker.complete(null);
+      writeBlocker.complete();
+      await writeFuture.timeout(const Duration(seconds: 2));
+      await mutexStream.stopCompleted.future.timeout(const Duration(seconds: 2));
+      await mutexStream.resetCompleted.future.timeout(const Duration(seconds: 2));
+      expect(mutexStream.stopAttemptedWhileReadMutexHeld, isFalse);
+      expect(mutexStream.resetAttemptedWhileWriteMutexHeld, isFalse);
+
+      await ep.close();
+    });
+
+    test('P0-2 regression: failed/stalled inbound handshakes never kill or HOL-block accept loop, and overflow is refused', () async {
+      final driver = _FakeDriver();
+      final backend = IrohFlutterTransportBackend(
+        driver: driver,
+        maxConcurrentHandshakes: 2,
+      );
+      final ep = await backend.bind(
+        const IrohEndpointConfig(customRelayUrl: 'https://relay.example.com/'),
+      );
+      final nativeEp = driver.createdEndpoints.single;
+
+      final accepted = <IrohConnectionHandle>[];
+      final errors = <Object>[];
+      final firstAccepted = Completer<IrohConnectionHandle>();
+      final secondAccepted = Completer<IrohConnectionHandle>();
+      final firstError = Completer<Object>();
+
+      final sub = ep.incomingConnections.listen(
+        (conn) {
+          accepted.add(conn);
+          if (!firstAccepted.isCompleted) {
+            firstAccepted.complete(conn);
+          } else if (!secondAccepted.isCompleted) {
+            secondAccepted.complete(conn);
+          }
+        },
+        onError: (Object err) {
+          errors.add(err);
+          if (!firstError.isCompleted) {
+            firstError.complete(err);
+          }
+        },
+      );
+
+      // 1. Transient acceptIncoming() error + failed handshake must NOT kill loop.
+      nativeEp.enqueueAcceptIncomingError(StateError('transient probe error'));
+      nativeEp.enqueueIncoming(
+        _FakeNativeIncoming(
+          onAccept: () async => throw StateError('wrong ALPN / TLS fail'),
+        ),
+      );
+      await firstError.future.timeout(const Duration(seconds: 2));
+
+      // 2. Stalled handshake (#1) MUST NOT HOL-block a fast valid handshake (#2).
+      final stalledGate1 = Completer<IrohFlutterNativeConnection>();
+      final stalledGate2 = Completer<IrohFlutterNativeConnection>();
+      nativeEp.enqueueIncoming(
+        _FakeNativeIncoming(onAccept: () => stalledGate1.future),
+      );
+      nativeEp.enqueueIncomingConnection(
+        _FakeNativeConnection(remoteEndpointIdHex: _kValidPeerBeta),
+      );
+
+      final fastConn = await firstAccepted.future.timeout(
+        const Duration(seconds: 2),
+      );
+      expect(fastConn.remoteEndpointId, equals(_kValidPeerBeta));
+
+      // 3. Occupy both handshake slots (maxConcurrentHandshakes == 2); 3rd
+      //    inbound handshake MUST be refused immediately without exhausting tasks.
+      nativeEp.enqueueIncoming(
+        _FakeNativeIncoming(onAccept: () => stalledGate2.future),
+      );
+      final overflowIncoming = _FakeNativeIncoming(
+        onAccept: () async =>
+            _FakeNativeConnection(remoteEndpointIdHex: _kValidPeerGamma),
+      );
+      nativeEp.enqueueIncoming(overflowIncoming);
+
+      await overflowIncoming.refused.future.timeout(const Duration(seconds: 2));
+      expect(overflowIncoming.refuseCalls, equals(1));
+      expect(overflowIncoming.acceptCalls, equals(0));
+
+      // Complete stalled handshake #1 and verify delivery.
+      stalledGate1.complete(
+        _FakeNativeConnection(remoteEndpointIdHex: _kValidPeerGamma),
+      );
+      stalledGate2.completeError(StateError('stalled timeout'));
+
+      final recoveredConn = await secondAccepted.future.timeout(
+        const Duration(seconds: 2),
+      );
+      expect(recoveredConn.remoteEndpointId, equals(_kValidPeerGamma));
+      expect(errors.length, greaterThanOrEqualTo(2));
+
+      await ep.close();
+      await sub.cancel();
+    });
+
     test('bridges dial, incoming accept loop, pathsStream cleanup, bi-streams, and close', () async {
       final driver = _FakeDriver();
       final backend = IrohFlutterTransportBackend(
@@ -604,8 +919,12 @@ void main() {
       // Broadcast pathsStream starts native watcher lazily and cancels it when
       // all Dart listeners unsubscribe.
       expect(outboundNative.pathsStreamSubscriptions, equals(0));
-      final observedPaths = <List<IrohPathSnapshot>>[];
-      final subA = conn.pathsStream.listen(observedPaths.add);
+      final directPathSeen = Completer<List<IrohPathSnapshot>>();
+      final subA = conn.pathsStream.listen((paths) {
+        if (paths.any((p) => p.isDirect) && !directPathSeen.isCompleted) {
+          directPathSeen.complete(paths);
+        }
+      });
       final subB = conn.pathsStream.listen((_) {});
       expect(outboundNative.pathsStreamSubscriptions, equals(1));
 
@@ -617,9 +936,11 @@ void main() {
           rtt: Duration(milliseconds: 11),
         ),
       ]);
-      await Future<void>.delayed(Duration.zero);
-      expect(observedPaths.last.single.isDirect, isTrue);
-      expect(observedPaths.last.single.remoteAddr, equals('198.51.100.7:4433'));
+      final directPaths = await directPathSeen.future.timeout(
+        const Duration(seconds: 2),
+      );
+      expect(directPaths.single.isDirect, isTrue);
+      expect(directPaths.single.remoteAddr, equals('198.51.100.7:4433'));
 
       await subA.cancel();
       expect(outboundNative.pathsStreamCancellations, equals(0));
@@ -646,19 +967,25 @@ void main() {
       await acceptedBi.finish(); // idempotent
       expect(inboundStream.finishCalls, equals(1));
       await acceptedBi.close();
+      await inboundStream.stopCompleted.future.timeout(
+        const Duration(seconds: 2),
+      );
       expect(inboundStream.stopCalls, equals(1));
       expect(inboundStream.resetCalls, equals(0)); // already finished
 
       // Incoming connection accept loop & endpoint close cleanup.
-      final acceptedConns = <IrohConnectionHandle>[];
-      final incomingSub = ep.incomingConnections.listen(acceptedConns.add);
+      final incomingDelivered = Completer<IrohConnectionHandle>();
+      final incomingSub = ep.incomingConnections.listen((c) {
+        if (!incomingDelivered.isCompleted) incomingDelivered.complete(c);
+      });
       final inboundNative = _FakeNativeConnection(
         remoteEndpointIdHex: _kValidPeerBeta,
       );
-      nativeEp.enqueueIncoming(inboundNative);
-      await Future<void>.delayed(Duration.zero);
-      expect(acceptedConns.length, equals(1));
-      expect(acceptedConns.single.remoteEndpointId, equals(_kValidPeerBeta));
+      nativeEp.enqueueIncomingConnection(inboundNative);
+      final delivered = await incomingDelivered.future.timeout(
+        const Duration(seconds: 2),
+      );
+      expect(delivered.remoteEndpointId, equals(_kValidPeerBeta));
 
       await ep.notifyNetworkChanged();
       await ep.close();

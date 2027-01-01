@@ -15,6 +15,7 @@ import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/hub_relay_service.dart';
 import 'package:polyglot/services/relay/desktop_peer_trust_sync.dart';
 import 'package:polyglot/services/relay/direct_iroh_host_coordinator.dart';
+import 'package:polyglot/services/relay/direct_lan_server.dart';
 import 'package:polyglot/services/relay/host_peer_router.dart';
 import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
@@ -127,9 +128,12 @@ final class _FakeConnection implements IrohConnectionHandle {
   final List<_FakeBiStream> _streams = <_FakeBiStream>[];
   final StreamController<List<IrohPathSnapshot>> _pathsController =
       StreamController<List<IrohPathSnapshot>>.broadcast();
+  final Completer<void> _closedCompleter = Completer<void>();
   final List<IrohPathSnapshot> _paths;
   bool _closed = false;
   String? closeReason;
+
+  Future<void> get closedFuture => _closedCompleter.future;
 
   @override
   final String remoteEndpointId;
@@ -186,6 +190,9 @@ final class _FakeConnection implements IrohConnectionHandle {
     if (_closed) return;
     _closed = true;
     closeReason = reason;
+    if (!_closedCompleter.isCompleted) {
+      _closedCompleter.complete();
+    }
     while (_acceptWaiters.isNotEmpty) {
       final waiter = _acceptWaiters.removeFirst();
       if (!waiter.isCompleted) waiter.complete(null);
@@ -268,10 +275,17 @@ final class _FakeIrohBackend implements IrohTransportBackend {
   final List<_FakeEndpoint> createdEndpoints = <_FakeEndpoint>[];
   final Map<String, _FakeEndpoint> _activeById = <String, _FakeEndpoint>{};
 
+  /// Optional async hook invoked right before bind() completes, allowing
+  /// deterministic interleaving of stop()/rebind() while bind() is in flight.
+  Future<void> Function(IrohEndpointConfig config)? beforeBindCompletes;
+
   @override
   Future<IrohEndpointHandle> bind(IrohEndpointConfig config) async {
     config.validate(requireRelayWhenPublicDisabled: true);
     boundConfigs.add(config);
+    if (beforeBindCompletes != null) {
+      await beforeBindCompletes!(config);
+    }
     final seedHex = config.secretKeySeedHex;
     final derivedPubKey = seedHex != null
         ? DesktopPeerIdentity.fromSeed(_decodeHex(seedHex)).publicKeyHex
@@ -320,7 +334,7 @@ final class _FakeIrohBackend implements IrohTransportBackend {
 
 void main() {
   group('AppSettings.irohRelayUrl validation and persistence', () {
-    test('defaults to disabled empty string and validates https:// strictly', () async {
+    test('defaults to disabled empty string and validates https:// strictly (P2-3)', () async {
       final tmpDir = Directory.systemTemp.createTempSync('plg43_settings_');
       addTearDown(() {
         if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
@@ -334,12 +348,16 @@ void main() {
       expect(service.settings.irohRelayUrl, isEmpty);
       expect(service.settings.hasValidIrohRelayUrl, isFalse);
 
-      // Rejects non-HTTPS, hostless, and credential-bearing URLs.
+      // Rejects non-HTTPS, hostless, credentials, bare @, query, fragment, and port 0.
       for (final bad in const <String>[
         'http://relay.example.com',
         'ftp://relay.example.com',
         'https://',
         'https://user:pass@relay.example.com/',
+        'https://@relay.example.com/',
+        'https://relay.example.com/?token=leak',
+        'https://relay.example.com/#frag',
+        'https://relay.example.com:0/',
         'not a url',
       ]) {
         expect(
@@ -370,16 +388,92 @@ void main() {
       expect(reloaded.settings.irohRelayUrl, isEmpty);
       expect(reloaded.settings.hasValidIrohRelayUrl, isFalse);
 
-      // Tampered non-HTTPS value on disk fails closed to ''.
-      final tampered = AppSettings.fromJson(<String, Object?>{
-        'irohRelayUrl': 'http://relay.example.com/',
-      });
-      expect(tampered.irohRelayUrl, isEmpty);
+      // Tampered non-HTTPS / query / fragment values on disk fail closed to ''.
+      for (final tamperedRaw in const <String>[
+        'http://relay.example.com/',
+        'https://relay.example.com/?q=1',
+        'https://@relay.example.com/',
+      ]) {
+        final tampered = AppSettings.fromJson(<String, Object?>{
+          'irohRelayUrl': tamperedRaw,
+        });
+        expect(tampered.irohRelayUrl, isEmpty);
+      }
+    });
+
+    test('DesktopPeerTrustSync.mergeNodeDirectoryHints rejects malformed peer irohRelayUrl (P2-3)', () async {
+      final identityStore = DesktopPeerIdentityStore(
+        protector: MemoryDesktopSecretProtector(),
+      );
+      final peerIdentity = _identityFromByte(0x71);
+      final trustSync = DesktopPeerTrustSync(identityStore: identityStore);
+      trustSync.cache.upsert(
+        PeerTrustRecord(
+          nodeId: 'peer-1',
+          deviceId: 'peer-1',
+          peerPublicKey: peerIdentity.publicKeyHex,
+          trustedAt: DateTime.utc(2027, 1, 1),
+        ),
+      );
+
+      // Malformed / non-HTTPS peer hints must be ignored.
+      for (final badUrl in const <String>[
+        'http://relay.example.com/',
+        'https://@relay.example.com/',
+        'https://relay.example.com/?x=1',
+        'https://relay.example.com:0/',
+      ]) {
+        await trustSync.mergeNodeDirectoryHints(<HubNodeInfo>[
+          HubNodeInfo(
+            nodeId: 'peer-1',
+            deviceId: 'peer-1',
+            name: 'Peer 1',
+            kind: 'mobile',
+            platform: 'android',
+            arch: 'arm64',
+            appVersion: '1.0.0',
+            online: true,
+            peerPublicKey: peerIdentity.publicKeyHex,
+            directHints: PeerDirectHints(
+              irohEndpointId: peerIdentity.publicKeyHex,
+              irohRelayUrl: badUrl,
+            ),
+          ),
+        ]);
+        expect(
+          trustSync.cache.byNodeId('peer-1')?.irohRelayUrl,
+          isNull,
+          reason: 'Should reject invalid peer irohRelayUrl hint: $badUrl',
+        );
+      }
+
+      // Valid https:// hint is accepted and normalized.
+      await trustSync.mergeNodeDirectoryHints(<HubNodeInfo>[
+        HubNodeInfo(
+          nodeId: 'peer-1',
+          deviceId: 'peer-1',
+          name: 'Peer 1',
+          kind: 'mobile',
+          platform: 'android',
+          arch: 'arm64',
+          appVersion: '1.0.0',
+          online: true,
+          peerPublicKey: peerIdentity.publicKeyHex,
+          directHints: PeerDirectHints(
+            irohEndpointId: peerIdentity.publicKeyHex,
+            irohRelayUrl: 'https://relay.example.com/',
+          ),
+        ),
+      ]);
+      expect(
+        trustSync.cache.byNodeId('peer-1')?.irohRelayUrl,
+        equals('https://relay.example.com/'),
+      );
     });
   });
 
   group('DirectIrohHostCoordinator lifecycle, routing, binary parity, revocation & rotation', () {
-    test('gates startup strictly, routes control + binary streams, kicks revoked peers, and rebinds on rotation/URL change', () async {
+    test('gates startup strictly, routes control + binary streams, enforces 2 MiB chunk cap, kicks revoked peers, and rebinds on rotation/URL change', () async {
       final tmpDir = Directory.systemTemp.createTempSync('plg43_coord_');
       final workspaceDir = Directory(p.join(tmpDir.path, 'ws'))..createSync();
       final outsideDir = Directory(p.join(tmpDir.path, 'outside'))
@@ -411,7 +505,6 @@ void main() {
       final inboundControlFrames = <(String linkId, HubEnvelope env)>[];
       router.onInboundEnvelope = (linkId, env) {
         inboundControlFrames.add((linkId, env));
-        // Echo correlated ack back strictly to originating link.
         router.routeOutbound(
           HubEnvelope(
             type: HubMessageType.ack,
@@ -468,7 +561,7 @@ void main() {
         router.dispose();
       });
 
-      // 1. Does NOT start when identity is not loaded yet, or disabled, or URL empty.
+      // 1. Does NOT start when identity is not loaded yet.
       await coordinator.syncLifecycle(
         enabled: true,
         irohRelayUrl: 'https://relay.example.com/',
@@ -477,7 +570,6 @@ void main() {
       expect(backend.boundConfigs, isEmpty);
 
       final hostIdentity = await hostIdentityStore.loadOrCreate();
-      // Listener fired on first loadOrCreate, wait for serialized reconcile.
       await coordinator.syncLifecycle(
         enabled: true,
         irohRelayUrl: 'https://relay.example.com/',
@@ -503,7 +595,7 @@ void main() {
         equals(hostIdentity.exportSeedHexForTransport()),
       );
 
-      // 2. Untrusted peer is rejected immediately post-handshake.
+      // 2. Untrusted peer is rejected immediately post-handshake (deterministic wait).
       final untrustedEndpoint = await backend.bind(
         IrohEndpointConfig(
           secretKeySeedHex: untrustedIdentity.exportSeedHexForTransport(),
@@ -512,10 +604,12 @@ void main() {
         ),
       );
       addTearDown(untrustedEndpoint.close);
-      final rejectedConn = await untrustedEndpoint.dial(
-        remoteEndpointId: hostIdentity.publicKeyHex,
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final rejectedConn =
+          await untrustedEndpoint.dial(
+                remoteEndpointId: hostIdentity.publicKeyHex,
+              )
+              as _FakeConnection;
+      await rejectedConn.closedFuture.timeout(const Duration(seconds: 2));
       expect(rejectedConn.isClosed, isTrue);
       expect(router.hasActiveDirectLinks, isFalse);
 
@@ -543,8 +637,7 @@ void main() {
       );
       addTearDown(boundLink.close);
 
-      // Send control envelope over iroh control stream and verify HostPeerRouter
-      // routes correlated ack exclusively back to this iroh link.
+      // Control plane round-trip via HostPeerRouter.
       final ackCompleter = Completer<HubEnvelope>();
       final sub = boundLink.frameChannel.incoming.listen((env) {
         if (env.type == HubMessageType.ack && !ackCompleter.isCompleted) {
@@ -606,7 +699,7 @@ void main() {
         ),
       );
 
-      // 5. Binary transfer_chunk_put parity.
+      // 5. Binary transfer_chunk_put parity + P2-1 2 MiB chunk ceiling (413).
       final uploadBytes = utf8.encode('chunk-payload-bytes');
       final chunkRes = await binary.uploadChunk(
         nodeId: 'desktop-host-1',
@@ -619,7 +712,28 @@ void main() {
       expect(chunkRes.receivedOffset, equals(uploadBytes.length));
       expect(uploadedChunks.length, equals(1));
       expect(uploadedChunks.single.isLast, isTrue);
-      expect(utf8.decode(uploadedChunks.single.bytes), equals('chunk-payload-bytes'));
+      expect(uploadedChunks.single.linkId, startsWith('iroh_'));
+      expect(
+        utf8.decode(uploadedChunks.single.bytes),
+        equals('chunk-payload-bytes'),
+      );
+
+      final oversizedChunk = Uint8List(
+        DirectLanServer.maxUploadChunkBytes + 1,
+      );
+      await expectLater(
+        () => binary.uploadChunk(
+          nodeId: 'desktop-host-1',
+          transferId: 'xfer-oversize',
+          offset: 0,
+          chunkBytes: oversizedChunk,
+          isLast: true,
+        ),
+        throwsA(
+          isA<HubRelayException>().having((e) => e.statusCode, 'statusCode', 413),
+        ),
+      );
+      expect(uploadedChunks.length, equals(1));
 
       // 6. Live peer revocation immediately disconnects peer and detaches router link.
       final kicked = await coordinator.revokePeer(
@@ -629,7 +743,10 @@ void main() {
       expect(kicked, equals(1));
       expect(boundLink.isOpen, isFalse);
       expect(router.hasActiveDirectLinks, isFalse);
-      expect(trustCache.isPublicKeyTrusted(mobileIdentity.publicKeyHex), isFalse);
+      expect(
+        trustCache.isPublicKeyTrusted(mobileIdentity.publicKeyHex),
+        isFalse,
+      );
 
       // 7. Key rotation automatically closes old endpoint and rebinds new key.
       final prevEndpoint = backend.createdEndpoints.first;
@@ -639,7 +756,10 @@ void main() {
         enabled: true,
         irohRelayUrl: 'https://relay.example.com/',
       );
-      expect(rotatedIdentity.publicKeyHex, isNot(equals(hostIdentity.publicKeyHex)));
+      expect(
+        rotatedIdentity.publicKeyHex,
+        isNot(equals(hostIdentity.publicKeyHex)),
+      );
       expect(prevEndpoint.isClosed, isTrue);
       expect(coordinator.boundEndpointId, equals(rotatedIdentity.publicKeyHex));
       expect(hintsChangeNotifications, greaterThan(prevNotifications));
@@ -661,6 +781,103 @@ void main() {
       await coordinator.syncLifecycle(enabled: true, irohRelayUrl: '');
       expect(coordinator.isRunning, isFalse);
       expect(coordinator.currentDirectHints, isNull);
+    });
+
+    test('P2-2 regression: stop() or relay URL change during in-flight bind() closes stale endpoint and notifies onHintsChanged', () async {
+      final hostIdentityStore = DesktopPeerIdentityStore(
+        protector: MemoryDesktopSecretProtector(),
+      );
+      await hostIdentityStore.loadOrCreate();
+      final trustCache = PeerTrustCache();
+      final router = HostPeerRouter();
+      final backend = _FakeIrohBackend();
+
+      final observedHintsOnChange = <PeerDirectHints?>[];
+      late final DirectIrohHostCoordinator coordinator;
+      coordinator = DirectIrohHostCoordinator(
+        identityStore: hostIdentityStore,
+        getTrustCache: () => trustCache,
+        hostPeerRouter: router,
+        getLocalNodeId: () => 'desktop-host-race',
+        backend: backend,
+        onHintsChanged: () {
+          observedHintsOnChange.add(coordinator.currentDirectHints);
+        },
+      );
+      addTearDown(() async {
+        await coordinator.dispose();
+        router.dispose();
+      });
+
+      // Start initially on relay-1.
+      await coordinator.syncLifecycle(
+        enabled: true,
+        irohRelayUrl: 'https://relay-1.example.com/',
+      );
+      expect(coordinator.isRunning, isTrue);
+      expect(observedHintsOnChange.last?.irohRelayUrl, 'https://relay-1.example.com/');
+
+      // Trigger rebind to relay-2, pause inside bind(), and call stop() mid-bind.
+      final bindEntered = Completer<void>();
+      final releaseBind = Completer<void>();
+      backend.beforeBindCompletes = (cfg) async {
+        if (cfg.customRelayUrl == 'https://relay-2.example.com/' &&
+            !bindEntered.isCompleted) {
+          bindEntered.complete();
+          await releaseBind.future;
+        }
+      };
+
+      final rebindFuture = coordinator.syncLifecycle(
+        enabled: true,
+        irohRelayUrl: 'https://relay-2.example.com/',
+      );
+      await bindEntered.future.timeout(const Duration(seconds: 2));
+
+      // Stop arrives while bind() for relay-2 is still in flight.
+      final stopFuture = coordinator.stop(reason: 'user_stopped');
+      releaseBind.complete();
+      await Future.wait(<Future<void>>[rebindFuture, stopFuture]);
+
+      // Stale relay-2 endpoint must have been closed, coordinator stopped, and
+      // onHintsChanged fired with null so Hub clears stale advertised hints.
+      expect(coordinator.isRunning, isFalse);
+      expect(coordinator.currentDirectHints, isNull);
+      expect(backend.createdEndpoints.last.isClosed, isTrue);
+      expect(observedHintsOnChange.last, isNull);
+
+      // Now test superseded relay URL mid-bind: relay-3 -> relay-4 while relay-3 binds.
+      final bind3Entered = Completer<void>();
+      final releaseBind3 = Completer<void>();
+      backend.beforeBindCompletes = (cfg) async {
+        if (cfg.customRelayUrl == 'https://relay-3.example.com/' &&
+            !bind3Entered.isCompleted) {
+          bind3Entered.complete();
+          await releaseBind3.future;
+        }
+      };
+
+      final start3 = coordinator.syncLifecycle(
+        enabled: true,
+        irohRelayUrl: 'https://relay-3.example.com/',
+      );
+      await bind3Entered.future.timeout(const Duration(seconds: 2));
+      final start4 = coordinator.syncLifecycle(
+        enabled: true,
+        irohRelayUrl: 'https://relay-4.example.com/',
+      );
+      releaseBind3.complete();
+      await Future.wait(<Future<void>>[start3, start4]);
+
+      expect(coordinator.isRunning, isTrue);
+      expect(coordinator.activeRelayUrl, equals('https://relay-4.example.com/'));
+      // Verify relay-3 was NEVER transiently advertised via onHintsChanged!
+      expect(
+        observedHintsOnChange.any(
+          (h) => h?.irohRelayUrl == 'https://relay-3.example.com/',
+        ),
+        isFalse,
+      );
     });
   });
 
@@ -776,10 +993,13 @@ void main() {
       expect(relay.directIrohHost?.isRunning, isFalse);
       expect(fakeIrohBackend.boundConfigs, isEmpty);
 
-      // Configure self-hosted https:// iroh-relay URL -> starts coordinator &
-      // advertises BOTH irohEndpointId and irohRelayUrl in node.inventory.
+      // Configure self-hosted https:// iroh-relay URL -> deterministic stream
+      // wait on TestHubServer inventory payload carrying PeerDirectHints.
+      final inventoryWithHintsFuture = hubServer.onInventoryPayload
+          .firstWhere((p) => p['directHints'] is Map)
+          .timeout(const Duration(seconds: 2));
       await relay.setIrohRelayUrl('https://relay.example.com/');
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final inventoryWithHints = await inventoryWithHintsFuture;
 
       final hostPubKey = hostIdentityStore.cachedIdentity!.publicKeyHex;
       expect(relay.directIrohHost?.isRunning, isTrue);
@@ -789,9 +1009,6 @@ void main() {
         equals('https://relay.example.com/'),
       );
 
-      final inventoryWithHints = hubServer.inventoryPayloads.lastWhere(
-        (p) => p['directHints'] is Map,
-      );
       final publishedHints = PeerDirectHints.fromJson(
         (inventoryWithHints['directHints']! as Map<Object?, Object?>)
             .cast<String, Object?>(),
@@ -836,7 +1053,6 @@ void main() {
       );
       addTearDown(link.close);
 
-      // Wait briefly for onPeerAuthenticated to attach link and push inventory.
       final firstFrame = await link.frameChannel.incoming.first.timeout(
         const Duration(seconds: 2),
       );
@@ -850,11 +1066,14 @@ void main() {
       );
       expect(utf8.decode(fetched.bytes), equals('# Polyglot iroh P2P'));
 
-      // Live peer revocation synced via Hub kicks active iroh peer.
+      // Live peer revocation synced via Hub kicks active iroh peer (deterministic wait).
+      final linkDisconnectedFuture = link.frameChannel.healthStream
+          .firstWhere((h) => !h.connected)
+          .timeout(const Duration(seconds: 2));
       mobileTrustedOnServer = false;
       serverEpoch = 2;
       await relay.connect();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await linkDisconnectedFuture;
       expect(link.isOpen, isFalse);
       expect(relay.directIrohHost?.activeConnectionCount, equals(0));
 

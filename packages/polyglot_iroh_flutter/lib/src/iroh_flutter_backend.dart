@@ -8,6 +8,11 @@ import 'package:polyglot_iroh_transport/polyglot_iroh_transport.dart';
 
 import 'iroh_flutter_config_helpers.dart';
 
+/// Maximum concurrent inbound QUIC handshakes accepted in parallel per bound
+/// iroh endpoint, preventing head-of-line stalling while bounding memory and
+/// tokio task growth (aligned with `DirectLanServer.maxConcurrentConnections`).
+const int kMaxConcurrentIrohHandshakes = 32;
+
 /// Raw native path sample bridged from `iroh_flutter`'s `PathInfo` (`PLG-43`).
 @immutable
 final class IrohNativePathSample {
@@ -47,6 +52,15 @@ abstract interface class IrohFlutterNativeConnection {
   void close({int errorCode = 0, List<int> reason = const <int>[]});
 }
 
+/// Thin native incoming handshake handle around `iroh_flutter`'s `Incoming`
+/// (`Endpoint.acceptIncoming`) so each handshake completes concurrently without
+/// head-of-line blocking other peers.
+@visibleForTesting
+abstract interface class IrohFlutterNativeIncoming {
+  Future<IrohFlutterNativeConnection> accept();
+  void refuse();
+}
+
 /// Thin native endpoint bridge interface around `iroh_flutter`'s `Endpoint`.
 @visibleForTesting
 abstract interface class IrohFlutterNativeEndpoint {
@@ -58,7 +72,7 @@ abstract interface class IrohFlutterNativeEndpoint {
     required List<String> relayUrls,
     required List<String> ipAddrs,
   });
-  Future<IrohFlutterNativeConnection?> accept();
+  Future<IrohFlutterNativeIncoming?> acceptIncoming();
   Future<void> close();
 }
 
@@ -80,11 +94,42 @@ abstract interface class IrohFlutterDriver {
   });
 }
 
+/// Process-wide single-flight initializer coalescing concurrent `Iroh.init()`
+/// calls across multiple [IrohFlutterTransportBackend] instances (`PLG-43`).
+///
+/// Clears its in-flight future in `whenComplete` so a failed initialization
+/// remains retryable while never racing `RustLib.init(...)`.
+@visibleForTesting
+final class IrohInitCoalescer {
+  Future<void>? _inflight;
+
+  Future<void> run({
+    required bool Function() isInitialised,
+    required Future<void> Function() init,
+  }) {
+    if (isInitialised()) {
+      return Future<void>.value();
+    }
+    final active = _inflight;
+    if (active != null) {
+      return active;
+    }
+    final future = Future<void>.sync(init);
+    _inflight = future;
+    return future.whenComplete(() {
+      if (identical(_inflight, future)) {
+        _inflight = null;
+      }
+    });
+  }
+}
+
 /// Production [IrohTransportBackend] backed by `iroh_flutter` `^1.7.0` (`PLG-43`).
 ///
 /// Lifecycle & security guarantees:
-/// 1. **Lazy FFI init:** `Iroh.init()` is NOT called at construction time; it
-///    runs single-flight on the first [bind] call after config validation passes.
+/// 1. **Lazy, process-global single-flight FFI init:** `Iroh.init()` is NOT
+///    called at construction time; it runs single-flight across all instances on
+///    the first [bind] call after config validation passes.
 /// 2. **Fail-closed self-hosted relay:** Enforces
 ///    `IrohEndpointConfig.validate(requireRelayWhenPublicDisabled: true)`. When
 ///    `allowDefaultPublicRelays == false`, configures `RelayMode.custom(...)`
@@ -93,14 +138,18 @@ abstract interface class IrohFlutterDriver {
 /// 3. **Zeroized seed handoff:** Reuses the 32-byte Ed25519 seed from
 ///    `IrohEndpointConfig.secretKeySeedHex` into `SecretKey.fromBytes(...)` and
 ///    wipes the decoded `Uint8List` seed buffer in a `try/finally` block.
-/// 4. **Clean handle & stream teardown:** Tracks active connections and cancels
-///    native `pathsStream` tasks and accept loops cleanly on `close()`.
+/// 4. **Deadlock-free stream & accept teardown:** Uses `StreamController`-backed
+///    reads and tracks in-flight FFI mutex ops so `close()` / cancellation never
+///    deadlocks on `iroh_flutter`'s `Arc<tokio::sync::Mutex<..>>`, while
+///    completing inbound handshakes concurrently via `acceptIncoming()`.
 final class IrohFlutterTransportBackend implements IrohTransportBackend {
   IrohFlutterTransportBackend({
     this.libraryPath,
     @visibleForTesting IrohFlutterDriver? driver,
+    this.maxConcurrentHandshakes = kMaxConcurrentIrohHandshakes,
     DateTime Function()? clock,
-  }) : _driver = driver ?? const _RealIrohFlutterDriver(),
+  }) : assert(maxConcurrentHandshakes > 0),
+       _driver = driver ?? const _RealIrohFlutterDriver(),
        _clock = clock ?? _utcNow;
 
   static DateTime _utcNow() => DateTime.now().toUtc();
@@ -109,29 +158,22 @@ final class IrohFlutterTransportBackend implements IrohTransportBackend {
   /// `iroh_flutter`'s bundled plugin lookup).
   final String? libraryPath;
 
+  /// Upper bound on concurrent in-flight inbound QUIC handshakes per endpoint.
+  final int maxConcurrentHandshakes;
+
   final IrohFlutterDriver _driver;
   final DateTime Function() _clock;
 
-  Future<void>? _initFuture;
+  final IrohInitCoalescer _instanceInitCoalescer = IrohInitCoalescer();
   bool _initialized = false;
 
-  Future<void> _ensureInitialized() {
-    if (_initialized) return Future<void>.value();
-    final inflight = _initFuture;
-    if (inflight != null) return inflight;
-
-    final future = _driver
-        .ensureInitialized(libraryPath: libraryPath)
-        .then<void>((_) {
-          _initialized = true;
-        });
-    _initFuture = future;
-    return future.whenComplete(() {
-      if (identical(_initFuture, future)) {
-        _initFuture = null;
-      }
-    });
-  }
+  Future<void> _ensureInitialized() => _instanceInitCoalescer.run(
+    isInitialised: () => _initialized,
+    init: () async {
+      await _driver.ensureInitialized(libraryPath: libraryPath);
+      _initialized = true;
+    },
+  );
 
   @override
   Future<IrohEndpointHandle> bind(IrohEndpointConfig config) async {
@@ -183,6 +225,7 @@ final class IrohFlutterTransportBackend implements IrohTransportBackend {
       localEndpointId: boundEndpointId,
       plan: plan,
       allowDefaultPublicRelays: config.allowDefaultPublicRelays,
+      maxConcurrentHandshakes: maxConcurrentHandshakes,
       clock: _clock,
     );
   }
@@ -204,6 +247,7 @@ final class _IrohFlutterEndpointHandle implements IrohEndpointHandle {
     required this.localEndpointId,
     required this._plan,
     required this._allowDefaultPublicRelays,
+    required this._maxConcurrentHandshakes,
     required this._clock,
   }) {
     _incomingController = StreamController<IrohConnectionHandle>.broadcast(
@@ -214,11 +258,13 @@ final class _IrohFlutterEndpointHandle implements IrohEndpointHandle {
   final IrohFlutterNativeEndpoint _native;
   final IrohRelayModePlan _plan;
   final bool _allowDefaultPublicRelays;
+  final int _maxConcurrentHandshakes;
   final DateTime Function() _clock;
 
   late final StreamController<IrohConnectionHandle> _incomingController;
   final Set<_IrohFlutterConnectionHandle> _activeConnections =
       <_IrohFlutterConnectionHandle>{};
+  int _inFlightHandshakes = 0;
   bool _acceptLoopRunning = false;
   bool _closed = false;
 
@@ -238,34 +284,79 @@ final class _IrohFlutterEndpointHandle implements IrohEndpointHandle {
   Future<void> _runAcceptLoop() async {
     try {
       while (!_closed && !_native.isClosed) {
-        final nativeConn = await _native.accept();
-        if (nativeConn == null) break;
-        final wrapped = _wrapConnection(nativeConn);
-        if (_closed || !_incomingController.hasListener) {
-          await wrapped.close(reason: _closed ? 'endpoint_closed' : 'no_listener');
+        final IrohFlutterNativeIncoming? incoming;
+        try {
+          incoming = await _native.acceptIncoming();
+        } catch (err, stackTrace) {
+          if (_closed || _native.isClosed) break;
+          if (!_incomingController.isClosed) {
+            _incomingController.addError(
+              IrohTransportException(
+                'iroh acceptIncoming failed: $err',
+                code: 'accept_failed',
+              ),
+              stackTrace,
+            );
+          }
           continue;
         }
-        if (!_incomingController.isClosed) {
-          _incomingController.add(wrapped);
-        } else {
-          await wrapped.close(reason: 'endpoint_closed');
+        if (incoming == null) break;
+        if (_closed || !_incomingController.hasListener) {
+          _safeRefuseIncoming(incoming);
+          continue;
         }
-      }
-    } catch (err, stackTrace) {
-      if (!_closed && !_incomingController.isClosed) {
-        _incomingController.addError(
-          IrohTransportException(
-            'iroh accept loop failed: $err',
-            code: 'accept_failed',
-          ),
-          stackTrace,
-        );
+        if (_inFlightHandshakes >= _maxConcurrentHandshakes) {
+          _safeRefuseIncoming(incoming);
+          continue;
+        }
+        _inFlightHandshakes += 1;
+        unawaited(_completeIncomingHandshake(incoming));
       }
     } finally {
       _acceptLoopRunning = false;
       if (_closed && !_incomingController.isClosed) {
         await _incomingController.close();
       }
+    }
+  }
+
+  Future<void> _completeIncomingHandshake(
+    IrohFlutterNativeIncoming incoming,
+  ) async {
+    try {
+      final nativeConn = await incoming.accept();
+      final wrapped = _wrapConnection(nativeConn);
+      if (_closed || !_incomingController.hasListener) {
+        await wrapped.close(
+          reason: _closed ? 'endpoint_closed' : 'no_listener',
+        );
+        return;
+      }
+      if (!_incomingController.isClosed) {
+        _incomingController.add(wrapped);
+      } else {
+        await wrapped.close(reason: 'endpoint_closed');
+      }
+    } catch (err, stackTrace) {
+      if (!_closed && !_incomingController.isClosed) {
+        _incomingController.addError(
+          IrohTransportException(
+            'iroh inbound handshake failed: $err',
+            code: 'accept_failed',
+          ),
+          stackTrace,
+        );
+      }
+    } finally {
+      _inFlightHandshakes -= 1;
+    }
+  }
+
+  static void _safeRefuseIncoming(IrohFlutterNativeIncoming incoming) {
+    try {
+      incoming.refuse();
+    } catch (_) {
+      // Ignore already-decided or closed incoming handles.
     }
   }
 
@@ -540,29 +631,137 @@ final class _IrohFlutterConnectionHandle implements IrohConnectionHandle {
   }
 }
 
+/// Deadlock-free [IrohBiStream] wrapper over `iroh_flutter 1.7`'s
+/// `(SendStream, RecvStream)`.
+///
+/// Upstream `iroh_flutter 1.7` guards `RecvStream::read`/`stop` and
+/// `SendStream::write_all`/`finish`/`reset` with `Arc<tokio::sync::Mutex<..>>`.
+/// Therefore this wrapper:
+/// 1. Uses a [StreamController] (never an `async*` generator) so Dart
+///    `StreamSubscription.cancel()` / `StreamIterator.cancel()` returns
+///    immediately without waiting for an in-flight native `read()`.
+/// 2. Tracks `_readInFlight` and `_writeInFlight`, deferring `stop(0)` /
+///    `reset(0)` whenever the respective Rust mutex is currently held so
+///    [close] never deadlocks on teardown, peer revocation, or read timeout.
 final class _IrohFlutterBiStream implements IrohBiStream {
   _IrohFlutterBiStream(this._native);
 
   final IrohFlutterNativeBiStream _native;
+
+  StreamController<Uint8List>? _readController;
+  Completer<void>? _resumeCompleter;
+  bool _readLoopStarted = false;
+  bool _readInFlight = false;
+  bool _readEof = false;
+  bool _readCancelled = false;
+  bool _writeInFlight = false;
+  bool _pendingStop = false;
+  bool _pendingReset = false;
+  bool _stopIssued = false;
+  bool _resetIssued = false;
   bool _finished = false;
   bool _closed = false;
 
   @override
-  Stream<Uint8List> readChunks() async* {
-    while (!_closed) {
-      final Uint8List? chunk;
-      try {
-        chunk = await _native.read(kIrohFlutterReadChunkBytes);
-      } catch (err) {
-        if (_closed) return;
-        throw IrohTransportException(
-          'iroh stream read failed: $err',
-          code: 'stream_read_failed',
+  Stream<Uint8List> readChunks() {
+    final existing = _readController;
+    if (existing != null) return existing.stream;
+
+    late final StreamController<Uint8List> controller;
+    controller = StreamController<Uint8List>(
+      onListen: () {
+        if (_closed) {
+          if (!controller.isClosed) {
+            unawaited(controller.close());
+          }
+          return;
+        }
+        if (!_readLoopStarted) {
+          _readLoopStarted = true;
+          unawaited(_pumpReads(controller));
+        }
+      },
+      onResume: _wakePausedReader,
+      onCancel: () {
+        // Complete immediately without awaiting any in-flight native read(),
+        // while keeping the outbound send half open for half-closed QUIC
+        // request/response streams.
+        _readCancelled = true;
+        _wakePausedReader();
+        if (!_readEof) {
+          _requestStopSafe();
+        }
+      },
+    );
+    _readController = controller;
+    if (_closed && !controller.isClosed) {
+      unawaited(controller.close());
+    }
+    return controller.stream;
+  }
+
+  void _wakePausedReader() {
+    final waiter = _resumeCompleter;
+    _resumeCompleter = null;
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete();
+    }
+  }
+
+  Future<void> _pumpReads(StreamController<Uint8List> controller) async {
+    try {
+      while (!_closed && !_readCancelled && !controller.isClosed) {
+        while (controller.isPaused &&
+            !_closed &&
+            !_readCancelled &&
+            !controller.isClosed) {
+          final waiter = _resumeCompleter ??= Completer<void>();
+          await waiter.future;
+        }
+        if (_closed || _readCancelled || controller.isClosed) break;
+
+        _readInFlight = true;
+        final Uint8List? chunk;
+        try {
+          chunk = await _native.read(kIrohFlutterReadChunkBytes);
+        } finally {
+          _readInFlight = false;
+        }
+
+        if (_pendingStop) {
+          _pendingStop = false;
+          _fireStopNow();
+        }
+        if (_closed || _readCancelled || controller.isClosed) break;
+        if (chunk == null) {
+          _readEof = true;
+          break;
+        }
+        if (chunk.isNotEmpty) {
+          controller.add(chunk);
+        }
+      }
+    } catch (err, stackTrace) {
+      if (_pendingStop) {
+        _pendingStop = false;
+        _fireStopNow();
+      }
+      if (!_closed && !_readCancelled && !controller.isClosed) {
+        controller.addError(
+          IrohTransportException(
+            'iroh stream read failed: $err',
+            code: 'stream_read_failed',
+          ),
+          stackTrace,
         );
       }
-      if (chunk == null) return;
-      if (chunk.isNotEmpty) {
-        yield chunk;
+    } finally {
+      if (_pendingStop) {
+        _pendingStop = false;
+        _fireStopNow();
+      }
+      if (!controller.isClosed) {
+        unawaited(controller.close());
       }
     }
   }
@@ -575,6 +774,7 @@ final class _IrohFlutterBiStream implements IrohBiStream {
         code: 'stream_closed',
       );
     }
+    _writeInFlight = true;
     try {
       await _native.writeAll(bytes);
     } catch (err) {
@@ -582,6 +782,12 @@ final class _IrohFlutterBiStream implements IrohBiStream {
         'iroh stream write failed: $err',
         code: 'stream_write_failed',
       );
+    } finally {
+      _writeInFlight = false;
+      if (_pendingReset) {
+        _pendingReset = false;
+        _fireResetNow();
+      }
     }
   }
 
@@ -589,6 +795,7 @@ final class _IrohFlutterBiStream implements IrohBiStream {
   Future<void> finish() async {
     if (_finished || _closed) return;
     _finished = true;
+    _writeInFlight = true;
     try {
       await _native.finish();
     } catch (err) {
@@ -596,6 +803,12 @@ final class _IrohFlutterBiStream implements IrohBiStream {
         'iroh stream finish failed: $err',
         code: 'stream_finish_failed',
       );
+    } finally {
+      _writeInFlight = false;
+      if (_pendingReset) {
+        _pendingReset = false;
+        _fireResetNow();
+      }
     }
   }
 
@@ -603,19 +816,57 @@ final class _IrohFlutterBiStream implements IrohBiStream {
   Future<void> close([String? reason]) async {
     if (_closed) return;
     _closed = true;
-    try {
-      await _native.stop(0);
-    } catch (_) {
-      // Ignore already-closed receive half.
+    _readCancelled = true;
+    _wakePausedReader();
+
+    final controller = _readController;
+    if (controller != null && !controller.isClosed) {
+      unawaited(controller.close());
     }
+
+    _requestStopSafe();
     if (!_finished) {
       _finished = true;
-      try {
-        await _native.reset(0);
-      } catch (_) {
-        // Ignore already-finished or reset send half.
-      }
+      _requestResetSafe();
     }
+  }
+
+  void _requestStopSafe() {
+    if (_stopIssued) return;
+    if (_readInFlight) {
+      _pendingStop = true;
+      return;
+    }
+    _fireStopNow();
+  }
+
+  void _fireStopNow() {
+    if (_stopIssued) return;
+    _stopIssued = true;
+    unawaited(
+      Future<void>.sync(
+        () => _native.stop(0),
+      ).catchError((Object _, StackTrace _) {}),
+    );
+  }
+
+  void _requestResetSafe() {
+    if (_resetIssued) return;
+    if (_writeInFlight) {
+      _pendingReset = true;
+      return;
+    }
+    _fireResetNow();
+  }
+
+  void _fireResetNow() {
+    if (_resetIssued) return;
+    _resetIssued = true;
+    unawaited(
+      Future<void>.sync(
+        () => _native.reset(0),
+      ).catchError((Object _, StackTrace _) {}),
+    );
   }
 }
 
@@ -626,9 +877,14 @@ final class _IrohFlutterBiStream implements IrohBiStream {
 final class _RealIrohFlutterDriver implements IrohFlutterDriver {
   const _RealIrohFlutterDriver();
 
+  static final IrohInitCoalescer _sharedInitCoalescer = IrohInitCoalescer();
+
   @override
   Future<void> ensureInitialized({String? libraryPath}) =>
-      iroh.Iroh.init(libraryPath: libraryPath);
+      _sharedInitCoalescer.run(
+        isInitialised: () => iroh.Iroh.isInitialised,
+        init: () => iroh.Iroh.init(libraryPath: libraryPath),
+      );
 
   @override
   Future<IrohFlutterNativeEndpoint> bindEndpoint({
@@ -672,6 +928,21 @@ final class _RealIrohFlutterDriver implements IrohFlutterDriver {
   }
 }
 
+final class _RealIrohFlutterIncoming implements IrohFlutterNativeIncoming {
+  _RealIrohFlutterIncoming(this._inner);
+
+  final iroh.Incoming _inner;
+
+  @override
+  Future<IrohFlutterNativeConnection> accept() async {
+    final conn = await _inner.accept();
+    return _RealIrohFlutterConnection(conn);
+  }
+
+  @override
+  void refuse() => _inner.refuse();
+}
+
 final class _RealIrohFlutterEndpoint implements IrohFlutterNativeEndpoint {
   _RealIrohFlutterEndpoint(this._inner);
 
@@ -701,10 +972,10 @@ final class _RealIrohFlutterEndpoint implements IrohFlutterNativeEndpoint {
   }
 
   @override
-  Future<IrohFlutterNativeConnection?> accept() async {
-    final conn = await _inner.accept();
-    if (conn == null) return null;
-    return _RealIrohFlutterConnection(conn);
+  Future<IrohFlutterNativeIncoming?> acceptIncoming() async {
+    final incoming = await _inner.acceptIncoming();
+    if (incoming == null) return null;
+    return _RealIrohFlutterIncoming(incoming);
   }
 
   @override

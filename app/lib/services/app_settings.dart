@@ -1614,7 +1614,8 @@ final class AppSettings implements AgentSettingsSnapshot {
   ///
   /// Returns `''` when [raw] is empty/whitespace (disabled), the canonical
   /// `https://` URL string when valid, or `null` if malformed, non-HTTPS,
-  /// missing a host, or containing embedded credentials.
+  /// missing a host, using port `0` / out-of-range port, containing query
+  /// parameters or fragments, or carrying credentials / `@` in the authority.
   static String? tryNormalizeIrohRelayUrl(String? raw) {
     final trimmed = raw?.trim() ?? '';
     if (trimmed.isEmpty) return '';
@@ -1623,6 +1624,17 @@ final class AppSettings implements AgentSettingsSnapshot {
     if (parsed.scheme.toLowerCase() != 'https') return null;
     if (parsed.host.trim().isEmpty) return null;
     if (parsed.userInfo.isNotEmpty) return null;
+    if (parsed.hasQuery || parsed.hasFragment) return null;
+    if (parsed.hasPort && (parsed.port <= 0 || parsed.port > 65535)) {
+      return null;
+    }
+    final schemeEnd = trimmed.indexOf('://');
+    if (schemeEnd < 0) return null;
+    final afterScheme = trimmed.substring(schemeEnd + 3);
+    final slashIdx = afterScheme.indexOf('/');
+    final authoritySegment =
+        slashIdx >= 0 ? afterScheme.substring(0, slashIdx) : afterScheme;
+    if (authoritySegment.contains('@')) return null;
     return parsed.toString();
   }
 

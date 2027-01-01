@@ -31,6 +31,10 @@ final class TestHubServer {
   String? dropNextPromptFromDeviceId;
 
   final List<Map<String, Object?>> inventoryPayloads = <Map<String, Object?>>[];
+  final StreamController<Map<String, Object?>> _inventoryController =
+      StreamController<Map<String, Object?>>.broadcast();
+  Stream<Map<String, Object?>> get onInventoryPayload =>
+      _inventoryController.stream;
   final List<Map<String, Object?>> approvalRequestedPayloads =
       <Map<String, Object?>>[];
   final List<Map<String, Object?>> promptSendPayloads =
@@ -234,6 +238,9 @@ final class TestHubServer {
         }
       case HubMessageType.nodeInventory:
         inventoryPayloads.add(payload);
+        if (!_inventoryController.isClosed) {
+          _inventoryController.add(payload);
+        }
         final nodeId =
             (payload['nodeId'] as String?) ??
             (env['nodeId'] as String?) ??
@@ -611,6 +618,9 @@ final class TestHubServer {
   }
 
   Future<void> close() async {
+    if (!_inventoryController.isClosed) {
+      await _inventoryController.close();
+    }
     for (final ws in _socketsByDeviceId.values.toList()) {
       await ws.close();
     }
