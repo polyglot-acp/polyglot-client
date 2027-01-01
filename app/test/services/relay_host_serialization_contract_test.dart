@@ -56,7 +56,31 @@ void main() {
     late SessionManager sessionManager;
     late List<HubEnvelope> sent;
     late String localNodeId;
-    late RelayHostHandler handler;
+    RelayHostHandler? handler;
+
+    // Construct RelayHostHandler only after async fixture setup (such as
+    // `workspace.addProjectFolder` or `registry.recordLiveCapabilities`) finishes.
+    // The constructor attaches ChangeNotifier listeners that schedule a 150 ms
+    // debounced `node.inventory` push whenever the host is connected and
+    // registered; creating it before async disk I/O setup races that timer
+    // against fixture setup under slow CI I/O.
+    RelayHostHandler createHandler() {
+      handler?.dispose();
+      final created = RelayHostHandler(
+        settingsService: settings,
+        workspaceService: workspace,
+        agentRegistry: registry,
+        getSessionManager: () => sessionManager,
+        appVersion: '0.1.0-test',
+        isConnected: () => true,
+        isRegisteredAsNode: () => true,
+        getLocalNodeId: () => localNodeId,
+        getLocalDeviceName: () => 'Example Desktop',
+        sendEnvelope: sent.add,
+      );
+      handler = created;
+      return created;
+    }
 
     setUp(() async {
       tmpDir = Directory.systemTemp.createTempSync('relay_host_ser_contract_');
@@ -65,7 +89,10 @@ void main() {
         store: JsonStore(filePath: p.join(tmpDir.path, 'settings.json')),
       );
       await settings.load();
-      workspace = WorkspaceService(settingsService: settings);
+      workspace = WorkspaceService(
+        settingsService: settings,
+        enableWorktreeWatchers: false,
+      );
       final runner = _FakeProcessRunner();
       final logBuffer = LogBuffer();
       registry = AgentRegistry(
@@ -84,23 +111,15 @@ void main() {
       );
       sent = <HubEnvelope>[];
       localNodeId = 'node-example-01';
-      handler = RelayHostHandler(
-        settingsService: settings,
-        workspaceService: workspace,
-        agentRegistry: registry,
-        getSessionManager: () => sessionManager,
-        appVersion: '0.1.0-test',
-        isConnected: () => true,
-        isRegisteredAsNode: () => true,
-        getLocalNodeId: () => localNodeId,
-        getLocalDeviceName: () => 'Example Desktop',
-        sendEnvelope: sent.add,
-      );
+      handler = null;
     });
 
     tearDown(() {
-      handler.dispose();
+      handler?.dispose();
+      handler = null;
       sessionManager.dispose();
+      workspace.dispose();
+      registry.dispose();
       eventBus.dispose();
       db.close();
       if (tmpDir.existsSync()) {
@@ -172,9 +191,17 @@ void main() {
         );
         sessionManager.restoreFromDatabase(lazyLoadEntries: true);
 
-        handler.sendNodeRegister();
-        handler.sendNodeInventory();
+        final host = createHandler();
+        host.sendNodeRegister();
+        host.sendNodeInventory();
         expect(sent, hasLength(2));
+        expect(
+          sent.map((e) => e.type).toList(),
+          equals(<String>[
+            HubMessageType.nodeRegister,
+            HubMessageType.nodeInventory,
+          ]),
+        );
 
         for (final env in sent) {
           final rawProjects = (env.payload['projects']! as List<Object?>)
@@ -314,7 +341,8 @@ void main() {
         );
         sessionManager.selectSession('sess-active-oldest');
 
-        handler.sendNodeInventory();
+        final host = createHandler();
+        host.sendNodeInventory();
         expect(sent, hasLength(1));
         final sessions = (sent.single.payload['sessions']! as List<Object?>)
             .cast<Map<String, Object?>>();
@@ -375,7 +403,7 @@ void main() {
         // Empty localNodeId omits nodeId on serialized session headers.
         localNodeId = '';
         sent.clear();
-        handler.sendNodeInventory();
+        host.sendNodeInventory();
         final sessionsNoNode =
             (sent.single.payload['sessions']! as List<Object?>)
                 .cast<Map<String, Object?>>();
@@ -440,7 +468,8 @@ void main() {
           persist: false,
         );
 
-        handler.sendNodeInventory(includeAgents: true);
+        final host = createHandler();
+        host.sendNodeInventory(includeAgents: true);
         expect(sent, hasLength(1));
         final agents = (sent.single.payload['agents']! as List<Object?>)
             .cast<Map<String, Object?>>();
@@ -470,7 +499,8 @@ void main() {
     test(
       'handleShellHighlight emits canonical platform and local shellName in ack payload',
       () async {
-        await handler.handleShellHighlight(
+        final host = createHandler();
+        await host.handleShellHighlight(
           HubEnvelope(
             id: 'hl-1',
             type: HubMessageType.shellHighlight,
