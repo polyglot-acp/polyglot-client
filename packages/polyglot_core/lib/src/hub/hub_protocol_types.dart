@@ -1,12 +1,11 @@
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
 import 'host_turn_meta.dart';
 import 'peer_trust_cache.dart';
 
-part 'hub_protocol_file_types.dart';
+export 'hub_protocol_file_types.dart';
 
 /// Current wire version of Polyglot Node/Hub Protocol v1.
 /// Matches `polyglot-acpd/spec/hub-protocol-v1.schema.json` and `polyglot-server`.
@@ -1374,29 +1373,3 @@ final class HubApprovalOutcome {
     if (content != null) 'content': content,
   };
 }
-
-/// Generates a unique `xfer_...` transfer identifier for resumable uploads.
-String generateHubTransferId() {
-  final micros = DateTime.now().microsecondsSinceEpoch.toRadixString(16);
-  final hash = Object().hashCode.toRadixString(16);
-  final raw = '$micros$hash';
-  final suffix = raw.length > 16 ? raw.substring(raw.length - 16) : raw;
-  return 'xfer_$suffix';
-}
-
-/// Callback that uploads local file/image bytes to the active remote Relay node.
-typedef RemoteFileUploader = Future<HubFileTransferResultFile> Function({
-  required String filename,
-  required List<int> bytes,
-  String? mimeType,
-  String? transferId,
-  void Function(int percent)? onProgress,
-  HubRelayCancellationToken? cancelToken,
-});
-
-/// Best-effort abort callback invoked when an in-flight remote upload is removed
-/// or cancelled by the user.
-typedef RemoteFileTransferAborter = Future<void> Function(
-  String transferId, {
-  String? reason,
-});

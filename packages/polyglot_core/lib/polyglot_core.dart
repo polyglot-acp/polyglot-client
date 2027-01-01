@@ -12,6 +12,7 @@ export 'src/hub/hub_catalog_pager.dart';
 export 'src/hub/hub_catalog_projection_helpers.dart';
 export 'src/hub/hub_catalog_types.dart';
 export 'src/hub/hub_child_completion_routing.dart';
+export 'src/hub/hub_client_rpc.dart';
 export 'src/hub/hub_client_transport.dart';
 export 'src/hub/hub_delta_op_kind.dart';
 export 'src/hub/hub_detail_reassembler.dart';

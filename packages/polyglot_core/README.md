@@ -5,7 +5,9 @@ Pure-Dart, desktop-free package hosting Polyglot Hub Protocol v1, host-free `Hub
 ## Domain Scope
 - **HTTP transport (`src/http/`):** `PolyglotHttpClient` SOCKS5 proxy guard & bypass rule matcher with injectable environment provider.
 - **Hub Protocol v1 & transport (`src/hub/`):**
-  - `hub_protocol_types.dart` — Versioned wire envelope (`HubEnvelope`), REST/WS DTOs (`HubNodeInfo` with optional `peerPublicKey` / `directHints`), approval/transfer models, and URL normalization helpers.
+  - `hub_protocol_types.dart` + `hub_protocol_file_types.dart` — Versioned wire envelope (`HubEnvelope`), REST/WS DTOs (`HubNodeInfo` with optional `peerPublicKey` / `directHints`), approval/file-transfer models, and URL normalization helpers (standalone acyclic libraries).
+  - `hub_catalog_json_codec.dart`, `hub_catalog_primitives.dart`, `hub_catalog_entry_types.dart`, `hub_catalog_rpc_types.dart`, `hub_catalog_types.dart` — Acyclic ADR 0007 catalog wire codec, primitives, entry/detail models, RPC DTOs, and `NodeFileStreamSource`.
+  - `hub_catalog_pager.dart` + `hub_catalog_pager_parts.dart` — Acyclic catalog pagination/detail projection state (`CatalogProjectionState`) and backward prose/part slicing helpers.
   - `hub_relay_client.dart` — Pure `dart:io` HTTP + WebSocket client (`HubRelayClient`, `HubWebSocketConnection`).
   - `hub_transport_channel.dart` — Pluggable transport contracts (`HubTransportKind`, `HubLinkHealth`, `HubFrameChannel`, `HubBinaryTransferChannel`, `HubBoundLink`, `PeerRouteCandidate`, `ProbeTrigger`, `HubTransportConnector`) and canonical direct-auth handshake transcript/payloads (`DirectAuthTranscript`, `DirectChallengePayload`, `DirectAuthPayload`, `DirectReadyPayload`) (`PLG-41`).
   - `peer_trust_cache.dart` — Offline peer trust anchor cache (`PeerDirectHints`, `PeerTrustRecord`, `PeerTrustCache`) with dual `nodeId`/`peerPublicKey` indices, monotonic revocation epochs, and bounded per-subnet LAN address memory (`PLG-41`).

@@ -1,4 +1,11 @@
-part of 'hub_client_transport.dart';
+import 'dart:async';
+
+import 'host_turn_meta.dart';
+import 'hub_catalog_types.dart';
+import 'hub_client_transport.dart';
+import 'hub_page_scheduler.dart';
+import 'hub_protocol_types.dart';
+import 'hub_relay_client.dart';
 
 bool _isRetryableTransferError(Object err) {
   if (err is HubRelayCancelledException) return false;
@@ -79,14 +86,15 @@ extension HubClientTransportRpc on HubClientTransport {
         'fromSeq': ?fromSeq,
       },
     );
-    _pendingSubscribeTargets[envelope.id] = (
+    trackPendingSubscribeTarget(
+      envelope.id,
       nodeId: nodeId,
       sessionId: sessionId,
     );
     try {
-      _sendOutbound(conn, envelope, throwOnOversize: true);
+      sendOutboundFrame(conn, envelope, throwOnOversize: true);
     } catch (_) {
-      _pendingSubscribeTargets.remove(envelope.id);
+      untrackPendingSubscribeTarget(envelope.id);
       rethrow;
     }
   }
@@ -124,22 +132,23 @@ extension HubClientTransportRpc on HubClientTransport {
         deadline: deadline,
         onDispatch: (_) {
           final conn = requireConnection();
-          _pendingSubscribeTargets[envelope.id] = (
+          trackPendingSubscribeTarget(
+            envelope.id,
             nodeId: nodeId,
             sessionId: sessionId,
           );
           try {
-            _sendOutbound(conn, envelope, throwOnOversize: true);
+            sendOutboundFrame(conn, envelope, throwOnOversize: true);
           } catch (_) {
-            _pendingSubscribeTargets.remove(envelope.id);
+            untrackPendingSubscribeTarget(envelope.id);
             rethrow;
           }
         },
       );
     } catch (err) {
-      _pendingSubscribeTargets.remove(envelope.id);
+      untrackPendingSubscribeTarget(envelope.id);
       if (err is HubPageTimeoutException || err is HubPageCancelledException) {
-        _recordExpiredPageRequestId(envelope.id);
+        recordExpiredPageRequestId(envelope.id);
       }
       rethrow;
     }
@@ -188,8 +197,9 @@ extension HubClientTransportRpc on HubClientTransport {
     }
     final deviceName = (senderDeviceName != null && senderDeviceName.isNotEmpty)
         ? senderDeviceName
-        : (_resolveConfig()?.localDeviceName ?? '');
-    final pending = _promptIdempotency.register(
+        : (resolveConfig()?.localDeviceName ?? '');
+    dispatchIdempotentPrompt(
+      connection: conn,
       nodeId: nodeId,
       sessionId: sessionId,
       prompt: trimmed,
@@ -203,15 +213,6 @@ extension HubClientTransportRpc on HubClientTransport {
       explicitClientMessageId: clientMessageId,
       turnMeta: turnMeta,
     );
-    final env = _buildPromptSendEnvelope(pending);
-    _promptEnvelopeToCmid[env.id] = pending.clientMessageId;
-    try {
-      _sendOutbound(conn, env, throwOnOversize: true);
-    } catch (_) {
-      _promptEnvelopeToCmid.remove(env.id);
-      _promptIdempotency.acknowledge(pending.clientMessageId);
-      rethrow;
-    }
   }
 
   /// Cancels the active turn on a remote session.
@@ -286,7 +287,7 @@ extension HubClientTransportRpc on HubClientTransport {
     String? sessionId,
   }) {
     final conn = requireConnection();
-    _sendOutbound(
+    sendOutboundFrame(
       conn,
       HubEnvelope(
         type: HubMessageType.approvalDecide,
@@ -528,13 +529,13 @@ extension HubClientTransportRpc on HubClientTransport {
         deadline: deadline,
         onDispatch: (_) {
           final conn = requireConnection();
-          _sendOutbound(conn, env, throwOnOversize: true);
+          sendOutboundFrame(conn, env, throwOnOversize: true);
         },
       );
       return SessionEntriesPageResult.fromJson(payload);
     } catch (err) {
       if (err is HubPageTimeoutException || err is HubPageCancelledException) {
-        _recordExpiredPageRequestId(env.id);
+        recordExpiredPageRequestId(env.id);
       }
       rethrow;
     }
@@ -582,13 +583,13 @@ extension HubClientTransportRpc on HubClientTransport {
         deadline: deadline,
         onDispatch: (_) {
           final conn = requireConnection();
-          _sendOutbound(conn, env, throwOnOversize: true);
+          sendOutboundFrame(conn, env, throwOnOversize: true);
         },
       );
       return SessionEntryDetailResult.fromJson(payload);
     } catch (err) {
       if (err is HubPageTimeoutException || err is HubPageCancelledException) {
-        _recordExpiredPageRequestId(env.id);
+        recordExpiredPageRequestId(env.id);
       }
       rethrow;
     } finally {
@@ -649,7 +650,7 @@ extension HubClientTransportRpc on HubClientTransport {
       throw const HubRelayCancelledException();
     }
     requireConnection();
-    final effectiveConfig = config ?? _resolveConfig();
+    final effectiveConfig = config ?? resolveConfig();
     if (effectiveConfig == null || !effectiveConfig.hasPairing) {
       throw const HubRelayException('Relay Hub is not paired yet.');
     }
@@ -720,7 +721,7 @@ extension HubClientTransportRpc on HubClientTransport {
       late HubFileTransferChunkResult chunkAck;
       while (true) {
         try {
-          chunkAck = await _client.uploadFileTransferChunk(
+          chunkAck = await relayClient.uploadFileTransferChunk(
             baseUri: baseUri,
             token: token,
             nodeId: nodeId,
@@ -905,9 +906,8 @@ extension HubClientTransportRpc on HubClientTransport {
   }) async {
     final cacheKey = _remoteFileCacheKey(nodeId, path, workspacePath);
     if (!forceRefresh) {
-      final cached = _remoteFileCache.remove(cacheKey);
+      final cached = getCachedRemoteFile(cacheKey);
       if (cached != null) {
-        _remoteFileCache[cacheKey] = cached;
         return cached;
       }
     }
@@ -937,11 +937,7 @@ extension HubClientTransportRpc on HubClientTransport {
       rawFile.map((k, v) => MapEntry(k.toString(), v)),
     );
     if (result.exists && result.error == null) {
-      _remoteFileCache.remove(cacheKey);
-      _remoteFileCache[cacheKey] = result;
-      while (_remoteFileCache.length > maxRemoteFileCacheEntries) {
-        _remoteFileCache.remove(_remoteFileCache.keys.first);
-      }
+      putCachedRemoteFile(cacheKey, result);
     }
     return result;
   }
@@ -963,12 +959,12 @@ extension HubClientTransportRpc on HubClientTransport {
     HubRelayCancellationToken? cancelToken,
     HubClientConnectionConfig? config,
   }) async {
-    final effectiveConfig = config ?? _resolveConfig();
+    final effectiveConfig = config ?? resolveConfig();
     if (effectiveConfig == null || !effectiveConfig.hasPairing) {
       throw const HubRelayException('Relay Hub is not paired yet.');
     }
     final baseUri = parseHubBaseUri(effectiveConfig.serverUrl);
-    return _client.fetchRemoteFileBytes(
+    return relayClient.fetchRemoteFileBytes(
       baseUri: baseUri,
       token: effectiveConfig.token,
       nodeId: nodeId,
@@ -997,12 +993,12 @@ extension HubClientTransportRpc on HubClientTransport {
     HubRelayCancellationToken? cancelToken,
     HubClientConnectionConfig? config,
   }) async {
-    final effectiveConfig = config ?? _resolveConfig();
+    final effectiveConfig = config ?? resolveConfig();
     if (effectiveConfig == null || !effectiveConfig.hasPairing) {
       throw const HubRelayException('Relay Hub is not paired yet.');
     }
     final baseUri = parseHubBaseUri(effectiveConfig.serverUrl);
-    return _client.fetchRemoteEntryAssetBytes(
+    return relayClient.fetchRemoteEntryAssetBytes(
       baseUri: baseUri,
       token: effectiveConfig.token,
       nodeId: nodeId,
@@ -1030,12 +1026,12 @@ extension HubClientTransportRpc on HubClientTransport {
     Duration? timeout,
     HubClientConnectionConfig? config,
   }) async {
-    final effectiveConfig = config ?? _resolveConfig();
+    final effectiveConfig = config ?? resolveConfig();
     if (effectiveConfig == null || !effectiveConfig.hasPairing) {
       throw const HubRelayException('Relay Hub is not paired yet.');
     }
     final baseUri = parseHubBaseUri(effectiveConfig.serverUrl);
-    await _client.uploadNodeFileStream(
+    await relayClient.uploadNodeFileStream(
       baseUri: baseUri,
       token: effectiveConfig.token,
       nodeId: nodeId,
@@ -1072,7 +1068,9 @@ extension HubClientTransportRpc on HubClientTransport {
       timeout: const Duration(seconds: 15),
       timeoutMessage: 'Timed out saving remote file: $path',
     );
-    _remoteFileCache.remove(_remoteFileCacheKey(nodeId, path, workspacePath));
+    invalidateCachedRemoteFile(
+      _remoteFileCacheKey(nodeId, path, workspacePath),
+    );
   }
 
   /// Sends a cross-device `orchestration.send_to_session` request to
@@ -1095,7 +1093,7 @@ extension HubClientTransportRpc on HubClientTransport {
   }) async {
     final effectiveCaller = (callerNodeId != null && callerNodeId.isNotEmpty)
         ? callerNodeId
-        : (_resolveConfig()?.localNodeId ?? '');
+        : (resolveConfig()?.localNodeId ?? '');
     final cleanCallerSessionId = callerSessionId?.trim();
     final cleanDispatchId = dispatchId?.trim();
     final env = HubEnvelope(

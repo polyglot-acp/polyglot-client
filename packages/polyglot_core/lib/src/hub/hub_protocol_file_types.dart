@@ -1,4 +1,26 @@
-part of 'hub_protocol_types.dart';
+import 'dart:typed_data';
+
+import 'package:meta/meta.dart';
+
+Map<String, Object?> _asJsonMap(Object? raw) {
+  if (raw is Map<String, Object?>) return raw;
+  if (raw is Map) {
+    return raw.map((key, value) => MapEntry(key.toString(), value));
+  }
+  return const <String, Object?>{};
+}
+
+int _asInt(Object? raw, {int fallback = 0}) =>
+    raw is num ? raw.toInt() : fallback;
+
+bool _asBool(Object? raw, {bool fallback = false}) =>
+    raw is bool ? raw : fallback;
+
+String _asString(Object? raw, {String fallback = ''}) =>
+    raw is String ? raw : fallback;
+
+String? _asNullableString(Object? raw) =>
+    raw is String && raw.isNotEmpty ? raw : null;
 
 /// File metadata and UTF-8 text payload returned by `node.file.read`.
 ///
@@ -244,3 +266,29 @@ final class HubFileTransferChunkResult {
   final String transferId;
   final int receivedOffset;
 }
+
+/// Generates a unique `xfer_...` transfer identifier for resumable uploads.
+String generateHubTransferId() {
+  final micros = DateTime.now().microsecondsSinceEpoch.toRadixString(16);
+  final hash = Object().hashCode.toRadixString(16);
+  final raw = '$micros$hash';
+  final suffix = raw.length > 16 ? raw.substring(raw.length - 16) : raw;
+  return 'xfer_$suffix';
+}
+
+/// Callback that uploads local file/image bytes to the active remote Relay node.
+typedef RemoteFileUploader = Future<HubFileTransferResultFile> Function({
+  required String filename,
+  required List<int> bytes,
+  String? mimeType,
+  String? transferId,
+  void Function(int percent)? onProgress,
+  HubRelayCancellationToken? cancelToken,
+});
+
+/// Best-effort abort callback invoked when an in-flight remote upload is removed
+/// or cancelled by the user.
+typedef RemoteFileTransferAborter = Future<void> Function(
+  String transferId, {
+  String? reason,
+});

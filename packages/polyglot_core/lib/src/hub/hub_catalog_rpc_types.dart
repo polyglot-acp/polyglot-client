@@ -1,4 +1,8 @@
-part of 'hub_catalog_types.dart';
+import 'package:meta/meta.dart';
+
+import 'hub_catalog_entry_types.dart';
+import 'hub_catalog_json_codec.dart' as wire;
+import 'hub_catalog_primitives.dart';
 
 // ---------------------------------------------------------------------------
 // Wire Payloads: Snapshot, Entries Page, Detail Get/Result, Delta, Approvals, Diffs
@@ -41,7 +45,7 @@ final class CatalogSessionSnapshot {
   });
 
   factory CatalogSessionSnapshot.fromJson(Map<String, Object?> json) {
-    _forbidKeys(
+    wire.forbidKeys(
       json,
       const <String>[
         'consolidatedDiffs',
@@ -51,44 +55,44 @@ final class CatalogSessionSnapshot {
       ],
       'session.snapshot',
     );
-    final header = _reqMap(json, 'header');
-    final seq = _reqInt(json, 'seq', min: 0);
-    final entries = _parseMapList(
-      _reqList(json, 'entries'),
+    final header = wire.reqMap(json, 'header');
+    final seq = wire.reqInt(json, 'seq', min: 0);
+    final entries = wire.parseMapList(
+      wire.reqList(json, 'entries'),
       'session.snapshot.entries',
     ).map(CatalogEntry.fromJson).toList(growable: false);
-    final totalEntryCount = _reqInt(json, 'totalEntryCount', min: 0);
-    final hasMoreBefore = _reqBool(json, 'hasMoreBefore');
-    final rawCursor = _reqNullableMap(json, 'nextBeforeCursor');
+    final totalEntryCount = wire.reqInt(json, 'totalEntryCount', min: 0);
+    final hasMoreBefore = wire.reqBool(json, 'hasMoreBefore');
+    final rawCursor = wire.reqNullableMap(json, 'nextBeforeCursor');
     final nextBeforeCursor =
         rawCursor == null ? null : CatalogPageCursor.fromJson(rawCursor);
-    final pendingApprovalIds = _parseStringList(
-      _reqList(json, 'pendingApprovalIds'),
+    final pendingApprovalIds = wire.parseStringList(
+      wire.reqList(json, 'pendingApprovalIds'),
       'session.snapshot.pendingApprovalIds',
     );
 
-    final queuedPrompts = _optList(json, 'queuedPrompts') == null
+    final queuedPrompts = wire.optList(json, 'queuedPrompts') == null
         ? const <Map<String, Object?>>[]
-        : _parseMapList(_optList(json, 'queuedPrompts')!, 'queuedPrompts');
+        : wire.parseMapList(wire.optList(json, 'queuedPrompts')!, 'queuedPrompts');
     for (final q in queuedPrompts) {
-      final atts = _optList(q, 'attachments');
+      final atts = wire.optList(q, 'attachments');
       if (atts != null) {
-        _validateNoInlineAttachmentBytes(_parseMapList(atts, 'queued.attachments'));
+        wire.validateNoInlineAttachmentBytes(wire.parseMapList(atts, 'queued.attachments'));
       }
     }
-    final steerBuffer = _optList(json, 'steerBuffer') == null
+    final steerBuffer = wire.optList(json, 'steerBuffer') == null
         ? const <Map<String, Object?>>[]
-        : _parseMapList(_optList(json, 'steerBuffer')!, 'steerBuffer');
+        : wire.parseMapList(wire.optList(json, 'steerBuffer')!, 'steerBuffer');
     for (final s in steerBuffer) {
-      final atts = _optList(s, 'attachments');
+      final atts = wire.optList(s, 'attachments');
       if (atts != null) {
-        _validateNoInlineAttachmentBytes(_parseMapList(atts, 'steer.attachments'));
+        wire.validateNoInlineAttachmentBytes(wire.parseMapList(atts, 'steer.attachments'));
       }
     }
-    final rawTouched = _optList(json, 'touchedFiles');
+    final rawTouched = wire.optList(json, 'touchedFiles');
     final touchedFiles = rawTouched == null
         ? const <ToolFileChangeSummary>[]
-        : _parseMapList(rawTouched, 'touchedFiles')
+        : wire.parseMapList(rawTouched, 'touchedFiles')
               .map(ToolFileChangeSummary.fromJson)
               .toList(growable: false);
 
@@ -100,54 +104,54 @@ final class CatalogSessionSnapshot {
       hasMoreBefore: hasMoreBefore,
       nextBeforeCursor: nextBeforeCursor,
       pendingApprovalIds: pendingApprovalIds,
-      acpSessionId: _optString(json, 'acpSessionId'),
+      acpSessionId: wire.optString(json, 'acpSessionId'),
       providerSessions:
-          _optMap(json, 'providerSessions') ?? const <String, Object?>{},
-      mainlineEpoch: _optInt(json, 'mainlineEpoch', min: 0) ?? 0,
-      sideBranches: _optList(json, 'sideBranches') == null
+          wire.optMap(json, 'providerSessions') ?? const <String, Object?>{},
+      mainlineEpoch: wire.optInt(json, 'mainlineEpoch', min: 0) ?? 0,
+      sideBranches: wire.optList(json, 'sideBranches') == null
           ? const <Map<String, Object?>>[]
-          : _parseMapList(_optList(json, 'sideBranches')!, 'sideBranches'),
-      branchHandles: _optList(json, 'branchHandles') == null
+          : wire.parseMapList(wire.optList(json, 'sideBranches')!, 'sideBranches'),
+      branchHandles: wire.optList(json, 'branchHandles') == null
           ? const <Map<String, Object?>>[]
-          : _parseMapList(_optList(json, 'branchHandles')!, 'branchHandles'),
-      subagents: _optList(json, 'subagents') == null
+          : wire.parseMapList(wire.optList(json, 'branchHandles')!, 'branchHandles'),
+      subagents: wire.optList(json, 'subagents') == null
           ? const <SubagentRecord>[]
           : List<SubagentRecord>.unmodifiable(
-              _parseMapList(_optList(json, 'subagents')!, 'subagents')
+              wire.parseMapList(wire.optList(json, 'subagents')!, 'subagents')
                   .map(SubagentRecord.fromJson),
             ),
-      bypassPermissions: _optBool(json, 'bypassPermissions') ?? false,
-      configOptions: _optList(json, 'configOptions') == null
+      bypassPermissions: wire.optBool(json, 'bypassPermissions') ?? false,
+      configOptions: wire.optList(json, 'configOptions') == null
           ? const <Map<String, Object?>>[]
-          : _parseMapList(_optList(json, 'configOptions')!, 'configOptions'),
-      availableCommands: _optList(json, 'availableCommands') == null
+          : wire.parseMapList(wire.optList(json, 'configOptions')!, 'configOptions'),
+      availableCommands: wire.optList(json, 'availableCommands') == null
           ? const <Map<String, Object?>>[]
-          : _parseMapList(
-              _optList(json, 'availableCommands')!,
+          : wire.parseMapList(
+              wire.optList(json, 'availableCommands')!,
               'availableCommands',
             ),
-      plan: _optList(json, 'plan') == null
+      plan: wire.optList(json, 'plan') == null
           ? const <Map<String, Object?>>[]
-          : _parseMapList(_optList(json, 'plan')!, 'plan'),
-      activeGoal: _optMap(json, 'activeGoal'),
-      usage: _optMap(json, 'usage'),
-      lastStopReason: _optString(json, 'lastStopReason'),
-      error: _optMap(json, 'error'),
-      recoveryNotice: _optString(json, 'recoveryNotice'),
-      deletedFilePaths: _optList(json, 'deletedFilePaths') == null
+          : wire.parseMapList(wire.optList(json, 'plan')!, 'plan'),
+      activeGoal: wire.optMap(json, 'activeGoal'),
+      usage: wire.optMap(json, 'usage'),
+      lastStopReason: wire.optString(json, 'lastStopReason'),
+      error: wire.optMap(json, 'error'),
+      recoveryNotice: wire.optString(json, 'recoveryNotice'),
+      deletedFilePaths: wire.optList(json, 'deletedFilePaths') == null
           ? const <String>[]
-          : _parseStringList(
-              _optList(json, 'deletedFilePaths')!,
+          : wire.parseStringList(
+              wire.optList(json, 'deletedFilePaths')!,
               'deletedFilePaths',
             ),
       queuedPrompts: queuedPrompts,
-      isQueuePaused: _optBool(json, 'isQueuePaused') ?? false,
-      queuePauseReason: _optString(json, 'queuePauseReason'),
-      steerPhase: _optString(json, 'steerPhase'),
+      isQueuePaused: wire.optBool(json, 'isQueuePaused') ?? false,
+      queuePauseReason: wire.optString(json, 'queuePauseReason'),
+      steerPhase: wire.optString(json, 'steerPhase'),
       steerBuffer: steerBuffer,
-      backgroundTasks: _optList(json, 'backgroundTasks') == null
+      backgroundTasks: wire.optList(json, 'backgroundTasks') == null
           ? const <Map<String, Object?>>[]
-          : _parseMapList(_optList(json, 'backgroundTasks')!, 'backgroundTasks'),
+          : wire.parseMapList(wire.optList(json, 'backgroundTasks')!, 'backgroundTasks'),
       touchedFiles: List<ToolFileChangeSummary>.unmodifiable(touchedFiles),
     );
   }
@@ -273,18 +277,18 @@ final class SessionEntriesPageRequest {
   });
 
   factory SessionEntriesPageRequest.fromJson(Map<String, Object?> json) {
-    _forbidKeys(
+    wire.forbidKeys(
       json,
       const <String>['beforeSeq', 'limit'],
       'session.entries.page (legacy fields forbidden)',
     );
-    final rawCursor = _reqNullableMap(json, 'beforeCursor');
+    final rawCursor = wire.reqNullableMap(json, 'beforeCursor');
     return SessionEntriesPageRequest(
-      nodeId: _reqString(json, 'nodeId', nonEmpty: true),
-      sessionId: _reqString(json, 'sessionId', nonEmpty: true),
+      nodeId: wire.reqString(json, 'nodeId', nonEmpty: true),
+      sessionId: wire.reqString(json, 'sessionId', nonEmpty: true),
       beforeCursor:
           rawCursor == null ? null : CatalogPageCursor.fromJson(rawCursor),
-      maxEntries: _optInt(json, 'maxEntries', min: 1),
+      maxEntries: wire.optInt(json, 'maxEntries', min: 1),
     );
   }
 
@@ -313,15 +317,15 @@ final class SessionEntriesPageResult {
   });
 
   factory SessionEntriesPageResult.fromJson(Map<String, Object?> json) {
-    final rawCursor = _reqNullableMap(json, 'nextBeforeCursor');
+    final rawCursor = wire.reqNullableMap(json, 'nextBeforeCursor');
     return SessionEntriesPageResult(
-      sessionId: _reqString(json, 'sessionId', nonEmpty: true),
-      entries: _parseMapList(
-        _reqList(json, 'entries'),
+      sessionId: wire.reqString(json, 'sessionId', nonEmpty: true),
+      entries: wire.parseMapList(
+        wire.reqList(json, 'entries'),
         'session.entries.page.result.entries',
       ).map(CatalogEntry.fromJson).toList(growable: false),
-      totalEntryCount: _reqInt(json, 'totalEntryCount', min: 0),
-      hasMoreBefore: _reqBool(json, 'hasMoreBefore'),
+      totalEntryCount: wire.reqInt(json, 'totalEntryCount', min: 0),
+      hasMoreBefore: wire.reqBool(json, 'hasMoreBefore'),
       nextBeforeCursor:
           rawCursor == null ? null : CatalogPageCursor.fromJson(rawCursor),
     );
@@ -355,16 +359,16 @@ final class SessionEntryDetailGetRequest {
   });
 
   factory SessionEntryDetailGetRequest.fromJson(Map<String, Object?> json) {
-    final rawKinds = _optList(json, 'kinds');
+    final rawKinds = wire.optList(json, 'kinds');
     final kinds = rawKinds?.map((k) => DetailKind.parseStrict(k, 'kinds[]')).toList(growable: false);
-    final rawCursor = _reqNullableMap(json, 'cursor');
+    final rawCursor = wire.reqNullableMap(json, 'cursor');
     return SessionEntryDetailGetRequest(
-      nodeId: _reqString(json, 'nodeId', nonEmpty: true),
-      sessionId: _reqString(json, 'sessionId', nonEmpty: true),
-      target: DetailTarget.fromJson(_reqMap(json, 'target')),
+      nodeId: wire.reqString(json, 'nodeId', nonEmpty: true),
+      sessionId: wire.reqString(json, 'sessionId', nonEmpty: true),
+      target: DetailTarget.fromJson(wire.reqMap(json, 'target')),
       kinds: kinds == null ? null : List<DetailKind>.unmodifiable(kinds),
       cursor: rawCursor == null ? null : DetailPageCursor.fromJson(rawCursor),
-      ifNoneMatchTag: _optString(json, 'ifNoneMatchTag'),
+      ifNoneMatchTag: wire.optString(json, 'ifNoneMatchTag'),
     );
   }
 
@@ -401,18 +405,18 @@ final class SessionEntryDetailResult {
   });
 
   factory SessionEntryDetailResult.fromJson(Map<String, Object?> json) {
-    final rawCursor = _reqNullableMap(json, 'nextCursor');
+    final rawCursor = wire.reqNullableMap(json, 'nextCursor');
     return SessionEntryDetailResult(
-      sessionId: _reqString(json, 'sessionId', nonEmpty: true),
-      target: DetailTarget.fromJson(_reqMap(json, 'target')),
-      detailTag: _reqString(json, 'detailTag', nonEmpty: true),
-      notModified: _reqBool(json, 'notModified'),
-      resetToStart: _reqBool(json, 'resetToStart'),
-      items: _parseMapList(
-        _reqList(json, 'items'),
+      sessionId: wire.reqString(json, 'sessionId', nonEmpty: true),
+      target: DetailTarget.fromJson(wire.reqMap(json, 'target')),
+      detailTag: wire.reqString(json, 'detailTag', nonEmpty: true),
+      notModified: wire.reqBool(json, 'notModified'),
+      resetToStart: wire.reqBool(json, 'resetToStart'),
+      items: wire.parseMapList(
+        wire.reqList(json, 'items'),
         'session.entry.detail.result.items',
       ).map(DetailPageItem.fromJson).toList(growable: false),
-      hasMore: _reqBool(json, 'hasMore'),
+      hasMore: wire.reqBool(json, 'hasMore'),
       nextCursor:
           rawCursor == null ? null : DetailPageCursor.fromJson(rawCursor),
     );
@@ -450,10 +454,10 @@ final class CatalogSessionDelta {
   });
 
   factory CatalogSessionDelta.fromJson(Map<String, Object?> json) {
-    final sessionId = _reqString(json, 'sessionId', nonEmpty: true);
-    final seq = _reqInt(json, 'seq', min: 1);
-    final coalesceWindowMs = _optInt(json, 'coalesceWindowMs', min: 0) ?? 16;
-    final rawOps = _parseMapList(_reqList(json, 'ops'), 'session.delta.ops');
+    final sessionId = wire.reqString(json, 'sessionId', nonEmpty: true);
+    final seq = wire.reqInt(json, 'seq', min: 1);
+    final coalesceWindowMs = wire.optInt(json, 'coalesceWindowMs', min: 0) ?? 16;
+    final rawOps = wire.parseMapList(wire.reqList(json, 'ops'), 'session.delta.ops');
     if (rawOps.isEmpty) {
       throw const FormatException('session.delta.ops must be non-empty.');
     }
@@ -483,26 +487,26 @@ final class CatalogSessionDelta {
   /// Strictly validates one catalog `session.delta` operation, rejecting
   /// missing required catalog fields or forbidden legacy heavy fields.
   static void validateCatalogDeltaOp(Map<String, Object?> op) {
-    final kind = _reqString(op, 'op', nonEmpty: true);
+    final kind = wire.reqString(op, 'op', nonEmpty: true);
     switch (kind) {
       case 'entry_append':
-        CatalogEntry.fromJson(_reqMap(op, 'entry'));
+        CatalogEntry.fromJson(wire.reqMap(op, 'entry'));
       case 'entry_update':
-        _reqString(op, 'entryId', nonEmpty: true);
-        CatalogEntry.fromJson(_reqMap(op, 'entry'));
+        wire.reqString(op, 'entryId', nonEmpty: true);
+        CatalogEntry.fromJson(wire.reqMap(op, 'entry'));
       case 'text_append':
-        _reqString(op, 'entryId', nonEmpty: true);
-        final field = _reqString(op, 'field');
+        wire.reqString(op, 'entryId', nonEmpty: true);
+        final field = wire.reqString(op, 'field');
         if (field != 'text') {
           throw FormatException(
             'Catalog text_append only allows field="text" (got "$field").',
           );
         }
-        _reqString(op, 'delta');
+        wire.reqString(op, 'delta');
       case 'entry_finalize':
-        _reqString(op, 'entryId', nonEmpty: true);
+        wire.reqString(op, 'entryId', nonEmpty: true);
       case 'tool_call_patch':
-        _forbidKeys(
+        wire.forbidKeys(
           op,
           const <String>[
             'rawInput',
@@ -514,114 +518,114 @@ final class CatalogSessionDelta {
           ],
           'CatalogDeltaOp.tool_call_patch',
         );
-        _reqString(op, 'entryId', nonEmpty: true);
-        _reqString(op, 'toolCallId', nonEmpty: true);
-        _reqString(op, 'detailTag', nonEmpty: true);
+        wire.reqString(op, 'entryId', nonEmpty: true);
+        wire.reqString(op, 'toolCallId', nonEmpty: true);
+        wire.reqString(op, 'detailTag', nonEmpty: true);
         if (op['kind'] != null) {
           ToolCallKind.parseStrict(op['kind'], 'tool_call_patch.kind');
         }
         if (op['changedFiles'] != null) {
-          for (final f in _parseMapList(
-            _reqList(op, 'changedFiles'),
+          for (final f in wire.parseMapList(
+            wire.reqList(op, 'changedFiles'),
             'tool_call_patch.changedFiles',
           )) {
             ToolFileChangeSummary.fromJson(f);
           }
         }
         if (op['details'] != null) {
-          for (final d in _parseMapList(
-            _reqList(op, 'details'),
+          for (final d in wire.parseMapList(
+            wire.reqList(op, 'details'),
             'tool_call_patch.details',
           )) {
             DetailPartSummary.fromJson(d);
           }
         }
         if (op['portal'] != null) {
-          SessionPortalMeta.fromJson(_reqMap(op, 'portal'));
+          SessionPortalMeta.fromJson(wire.reqMap(op, 'portal'));
         }
       case 'thought_patch':
-        _forbidKeys(op, const <String>['text', 'delta'], 'thought_patch');
-        _reqString(op, 'entryId', nonEmpty: true);
-        for (final d in _parseMapList(
-          _reqList(op, 'details'),
+        wire.forbidKeys(op, const <String>['text', 'delta'], 'thought_patch');
+        wire.reqString(op, 'entryId', nonEmpty: true);
+        for (final d in wire.parseMapList(
+          wire.reqList(op, 'details'),
           'thought_patch.details',
         )) {
           DetailPartSummary.fromJson(d);
         }
-        _reqString(op, 'detailTag', nonEmpty: true);
+        wire.reqString(op, 'detailTag', nonEmpty: true);
       case 'local_shell_patch':
-        _forbidKeys(op, const <String>['stdout', 'stderr'], 'local_shell_patch');
-        _reqString(op, 'entryId', nonEmpty: true);
-        for (final d in _parseMapList(
-          _reqList(op, 'details'),
+        wire.forbidKeys(op, const <String>['stdout', 'stderr'], 'local_shell_patch');
+        wire.reqString(op, 'entryId', nonEmpty: true);
+        for (final d in wire.parseMapList(
+          wire.reqList(op, 'details'),
           'local_shell_patch.details',
         )) {
           DetailPartSummary.fromJson(d);
         }
-        _reqString(op, 'detailTag', nonEmpty: true);
+        wire.reqString(op, 'detailTag', nonEmpty: true);
       case 'queue_replace':
-        for (final q in _parseMapList(
-          _reqList(op, 'queuedPrompts'),
+        for (final q in wire.parseMapList(
+          wire.reqList(op, 'queuedPrompts'),
           'queue_replace.queuedPrompts',
         )) {
-          final atts = _optList(q, 'attachments');
+          final atts = wire.optList(q, 'attachments');
           if (atts != null) {
-            _validateNoInlineAttachmentBytes(
-              _parseMapList(atts, 'queue_replace.attachments'),
+            wire.validateNoInlineAttachmentBytes(
+              wire.parseMapList(atts, 'queue_replace.attachments'),
             );
           }
         }
-        _reqBool(op, 'isPaused');
+        wire.reqBool(op, 'isPaused');
       case 'steer_state_update':
-        _reqString(op, 'phase', nonEmpty: true);
-        final buf = _optList(op, 'bufferedPrompts');
+        wire.reqString(op, 'phase', nonEmpty: true);
+        final buf = wire.optList(op, 'bufferedPrompts');
         if (buf != null) {
-          for (final q in _parseMapList(buf, 'steer_state_update.bufferedPrompts')) {
-            final atts = _optList(q, 'attachments');
+          for (final q in wire.parseMapList(buf, 'steer_state_update.bufferedPrompts')) {
+            final atts = wire.optList(q, 'attachments');
             if (atts != null) {
-              _validateNoInlineAttachmentBytes(
-                _parseMapList(atts, 'steer_state_update.attachments'),
+              wire.validateNoInlineAttachmentBytes(
+                wire.parseMapList(atts, 'steer_state_update.attachments'),
               );
             }
           }
         }
       case 'plan_replace':
-        _reqList(op, 'entries');
+        wire.reqList(op, 'entries');
       case 'goal_update':
         if (!op.containsKey('goal')) {
           throw const FormatException('goal_update requires "goal".');
         }
       case 'usage_update':
-        _reqMap(op, 'usage');
+        wire.reqMap(op, 'usage');
       case 'config_options_replace':
-        _reqList(op, 'configOptions');
+        wire.reqList(op, 'configOptions');
       case 'commands_replace':
-        _reqList(op, 'commands');
+        wire.reqList(op, 'commands');
       case 'status_update':
-        _reqString(op, 'status', nonEmpty: true);
-        _reqString(op, 'activityState', nonEmpty: true);
+        wire.reqString(op, 'status', nonEmpty: true);
+        wire.reqString(op, 'activityState', nonEmpty: true);
       case 'session_meta_update':
         break;
       case 'background_tasks_replace':
-        _reqList(op, 'tasks');
+        wire.reqList(op, 'tasks');
       case 'mainline_reset':
-        _reqString(op, 'anchorEntryId', nonEmpty: true);
-        _reqInt(op, 'previousEpoch', min: 0);
-        _reqInt(op, 'mainlineEpoch', min: 0);
-        _reqList(op, 'detachedEntryIds');
-        _reqList(op, 'detachedBranchIds');
+        wire.reqString(op, 'anchorEntryId', nonEmpty: true);
+        wire.reqInt(op, 'previousEpoch', min: 0);
+        wire.reqInt(op, 'mainlineEpoch', min: 0);
+        wire.reqList(op, 'detachedEntryIds');
+        wire.reqList(op, 'detachedBranchIds');
       case 'mainline_undo_reset':
-        _reqInt(op, 'restoredEpoch', min: 0);
-        _reqInt(op, 'mainlineEpoch', min: 0);
-        _reqList(op, 'restoredEntryIds');
-        _reqList(op, 'restoredBranchIds');
+        wire.reqInt(op, 'restoredEpoch', min: 0);
+        wire.reqInt(op, 'mainlineEpoch', min: 0);
+        wire.reqList(op, 'restoredEntryIds');
+        wire.reqList(op, 'restoredBranchIds');
       case 'side_branches_replace':
-        _reqList(op, 'sideBranches');
+        wire.reqList(op, 'sideBranches');
       case 'branch_handles_replace':
-        _reqList(op, 'branchHandles');
+        wire.reqList(op, 'branchHandles');
       case 'subagents_replace':
-        for (final s in _parseMapList(
-          _reqList(op, 'subagents'),
+        for (final s in wire.parseMapList(
+          wire.reqList(op, 'subagents'),
           'subagents_replace.subagents',
         )) {
           SubagentRecord.fromJson(s);
@@ -649,21 +653,21 @@ final class CatalogSessionBranchPeekResult {
   });
 
   factory CatalogSessionBranchPeekResult.fromJson(Map<String, Object?> json) {
-    final rawPeer = _optList(json, 'peerEntries');
+    final rawPeer = wire.optList(json, 'peerEntries');
     return CatalogSessionBranchPeekResult(
-      sessionId: _reqString(json, 'sessionId', nonEmpty: true),
-      mainlineEpoch: _reqInt(json, 'mainlineEpoch', min: 0),
-      mainlineDelta: _parseMapList(
-        _reqList(json, 'mainlineDelta'),
+      sessionId: wire.reqString(json, 'sessionId', nonEmpty: true),
+      mainlineEpoch: wire.reqInt(json, 'mainlineEpoch', min: 0),
+      mainlineDelta: wire.parseMapList(
+        wire.reqList(json, 'mainlineDelta'),
         'mainlineDelta',
       ).map(CatalogEntry.fromJson).toList(growable: false),
-      siblingSummaries: _parseMapList(
-        _reqList(json, 'siblingSummaries'),
+      siblingSummaries: wire.parseMapList(
+        wire.reqList(json, 'siblingSummaries'),
         'siblingSummaries',
       ),
       peerEntries: rawPeer == null
           ? null
-          : _parseMapList(rawPeer, 'peerEntries')
+          : wire.parseMapList(rawPeer, 'peerEntries')
                 .map(CatalogEntry.fromJson)
                 .toList(growable: false),
     );
@@ -701,10 +705,10 @@ final class WireUserQuestionOption {
 
   factory WireUserQuestionOption.fromJson(Map<String, Object?> json) =>
       WireUserQuestionOption(
-        value: _reqString(json, 'value', nonEmpty: true),
-        label: _reqString(json, 'label', nonEmpty: true),
-        description: _optString(json, 'description'),
-        isRecommended: _optBool(json, 'isRecommended') ?? false,
+        value: wire.reqString(json, 'value', nonEmpty: true),
+        label: wire.reqString(json, 'label', nonEmpty: true),
+        description: wire.optString(json, 'description'),
+        isRecommended: wire.optBool(json, 'isRecommended') ?? false,
       );
 
   final String value;
@@ -739,25 +743,25 @@ final class WireUserQuestionItem {
   });
 
   factory WireUserQuestionItem.fromJson(Map<String, Object?> json) {
-    final rawOpts = _optList(json, 'options');
+    final rawOpts = wire.optList(json, 'options');
     final options = rawOpts == null
         ? const <WireUserQuestionOption>[]
-        : _parseMapList(rawOpts, 'question.options')
+        : wire.parseMapList(rawOpts, 'question.options')
               .map(WireUserQuestionOption.fromJson)
               .toList(growable: false);
     return WireUserQuestionItem(
-      id: _reqString(json, 'id', nonEmpty: true),
-      question: _reqString(json, 'question', nonEmpty: true),
-      header: _optString(json, 'header'),
+      id: wire.reqString(json, 'id', nonEmpty: true),
+      question: wire.reqString(json, 'question', nonEmpty: true),
+      header: wire.optString(json, 'header'),
       options: List<WireUserQuestionOption>.unmodifiable(options),
-      isMultiSelect: _optBool(json, 'isMultiSelect') ?? false,
-      allowOther: _optBool(json, 'allowOther') ?? true,
-      customPlaceholder: _optString(json, 'customPlaceholder'),
-      isSecret: _optBool(json, 'isSecret') ?? false,
-      isBoolean: _optBool(json, 'isBoolean') ?? false,
-      isNumeric: _optBool(json, 'isNumeric') ?? false,
-      noteFieldId: _optString(json, 'noteFieldId'),
-      otherSentinelValue: _optString(json, 'otherSentinelValue'),
+      isMultiSelect: wire.optBool(json, 'isMultiSelect') ?? false,
+      allowOther: wire.optBool(json, 'allowOther') ?? true,
+      customPlaceholder: wire.optString(json, 'customPlaceholder'),
+      isSecret: wire.optBool(json, 'isSecret') ?? false,
+      isBoolean: wire.optBool(json, 'isBoolean') ?? false,
+      isNumeric: wire.optBool(json, 'isNumeric') ?? false,
+      noteFieldId: wire.optString(json, 'noteFieldId'),
+      otherSentinelValue: wire.optString(json, 'otherSentinelValue'),
     );
   }
 
@@ -804,21 +808,21 @@ final class PendingQuestionPayload {
   });
 
   factory PendingQuestionPayload.fromJson(Map<String, Object?> json) {
-    _forbidKeys(
+    wire.forbidKeys(
       json,
       const <String>['requestedSchema'],
       'PendingQuestionPayload (raw ElicitationRequest forbidden on wire)',
     );
     return PendingQuestionPayload(
-      id: _reqString(json, 'id', nonEmpty: true),
+      id: wire.reqString(json, 'id', nonEmpty: true),
       mode: PendingQuestionMode.parseStrict(
         json['mode'],
         'PendingQuestionPayload.mode',
       ),
-      message: _optString(json, 'message'),
-      url: _optString(json, 'url'),
-      questions: _parseMapList(
-        _reqList(json, 'questions'),
+      message: wire.optString(json, 'message'),
+      url: wire.optString(json, 'url'),
+      questions: wire.parseMapList(
+        wire.reqList(json, 'questions'),
         'PendingQuestionPayload.questions',
       ).map(WireUserQuestionItem.fromJson).toList(growable: false),
     );
@@ -860,35 +864,35 @@ final class PaginatedPendingPermissionPayload {
   factory PaginatedPendingPermissionPayload.fromJson(
     Map<String, Object?> json,
   ) {
-    _forbidKeys(
+    wire.forbidKeys(
       json,
       const <String>['toolCall'],
       'PaginatedPendingPermissionPayload (legacy raw toolCall forbidden)',
     );
-    final rawCursor = _reqNullableMap(json, 'nextDetailCursor');
+    final rawCursor = wire.reqNullableMap(json, 'nextDetailCursor');
     return PaginatedPendingPermissionPayload(
-      toolCallId: _optString(json, 'toolCallId'),
-      toolName: _optString(json, 'toolName'),
-      title: _optString(json, 'title'),
-      kind: _optString(json, 'kind'),
-      commandPreview: _optString(json, 'commandPreview'),
-      options: _parseMapList(_reqList(json, 'options'), 'permission.options'),
-      changedFiles: _parseMapList(
-        _reqList(json, 'changedFiles'),
+      toolCallId: wire.optString(json, 'toolCallId'),
+      toolName: wire.optString(json, 'toolName'),
+      title: wire.optString(json, 'title'),
+      kind: wire.optString(json, 'kind'),
+      commandPreview: wire.optString(json, 'commandPreview'),
+      options: wire.parseMapList(wire.reqList(json, 'options'), 'permission.options'),
+      changedFiles: wire.parseMapList(
+        wire.reqList(json, 'changedFiles'),
         'permission.changedFiles',
       ).map(ToolFileChangeSummary.fromJson).toList(growable: false),
-      details: _parseMapList(
-        _reqList(json, 'details'),
+      details: wire.parseMapList(
+        wire.reqList(json, 'details'),
         'permission.details',
       ).map(DetailPartSummary.fromJson).toList(growable: false),
-      inlineDetail: _parseMapList(
-        _reqList(json, 'inlineDetail'),
+      inlineDetail: wire.parseMapList(
+        wire.reqList(json, 'inlineDetail'),
         'permission.inlineDetail',
       ).map(DetailPageItem.fromJson).toList(growable: false),
-      hasMoreDetail: _reqBool(json, 'hasMoreDetail'),
+      hasMoreDetail: wire.reqBool(json, 'hasMoreDetail'),
       nextDetailCursor:
           rawCursor == null ? null : DetailPageCursor.fromJson(rawCursor),
-      totalDetailBytes: _reqInt(json, 'totalDetailBytes', min: 0),
+      totalDetailBytes: wire.reqInt(json, 'totalDetailBytes', min: 0),
     );
   }
 
@@ -947,29 +951,29 @@ final class PaginatedPendingCrossSessionDispatch {
   factory PaginatedPendingCrossSessionDispatch.fromJson(
     Map<String, Object?> json,
   ) {
-    final rawCursor = _reqNullableMap(json, 'nextDetailCursor');
+    final rawCursor = wire.reqNullableMap(json, 'nextDetailCursor');
     return PaginatedPendingCrossSessionDispatch(
-      id: _reqString(json, 'id', nonEmpty: true),
-      callerSessionId: _optString(json, 'callerSessionId'),
-      callerSessionTitle: _optString(json, 'callerSessionTitle'),
-      targetSessionId: _optString(json, 'targetSessionId'),
-      targetSessionTitle: _reqString(json, 'targetSessionTitle'),
-      targetWorkspacePath: _optString(json, 'targetWorkspacePath'),
-      targetProjectName: _optString(json, 'targetProjectName'),
-      prompt: _reqString(json, 'prompt'),
-      promptSlice: TextByteSlice.fromJson(_reqMap(json, 'promptSlice')),
-      delegationChain: _parseStringList(
-        _reqList(json, 'delegationChain'),
+      id: wire.reqString(json, 'id', nonEmpty: true),
+      callerSessionId: wire.optString(json, 'callerSessionId'),
+      callerSessionTitle: wire.optString(json, 'callerSessionTitle'),
+      targetSessionId: wire.optString(json, 'targetSessionId'),
+      targetSessionTitle: wire.reqString(json, 'targetSessionTitle'),
+      targetWorkspacePath: wire.optString(json, 'targetWorkspacePath'),
+      targetProjectName: wire.optString(json, 'targetProjectName'),
+      prompt: wire.reqString(json, 'prompt'),
+      promptSlice: TextByteSlice.fromJson(wire.reqMap(json, 'promptSlice')),
+      delegationChain: wire.parseStringList(
+        wire.reqList(json, 'delegationChain'),
         'delegationChain',
       ),
-      delegationDepth: _reqInt(json, 'delegationDepth', min: 1),
-      maxDelegationDepth: _reqInt(json, 'maxDelegationDepth', min: 1),
-      isSameProject: _reqBool(json, 'isSameProject'),
-      willCreateSession: _reqBool(json, 'willCreateSession'),
-      hasMoreDetail: _reqBool(json, 'hasMoreDetail'),
+      delegationDepth: wire.reqInt(json, 'delegationDepth', min: 1),
+      maxDelegationDepth: wire.reqInt(json, 'maxDelegationDepth', min: 1),
+      isSameProject: wire.reqBool(json, 'isSameProject'),
+      willCreateSession: wire.reqBool(json, 'willCreateSession'),
+      hasMoreDetail: wire.reqBool(json, 'hasMoreDetail'),
       nextDetailCursor:
           rawCursor == null ? null : DetailPageCursor.fromJson(rawCursor),
-      totalDetailBytes: _reqInt(json, 'totalDetailBytes', min: 0),
+      totalDetailBytes: wire.reqInt(json, 'totalDetailBytes', min: 0),
     );
   }
 
@@ -1029,32 +1033,32 @@ final class PaginatedApprovalRequestedEvent {
   });
 
   factory PaginatedApprovalRequestedEvent.fromJson(Map<String, Object?> json) {
-    final kind = _reqString(json, 'kind', nonEmpty: true);
+    final kind = wire.reqString(json, 'kind', nonEmpty: true);
     PaginatedPendingPermissionPayload? permission;
     PendingQuestionPayload? question;
     PaginatedPendingCrossSessionDispatch? crossSessionDispatch;
     switch (kind) {
       case 'permission':
         permission = PaginatedPendingPermissionPayload.fromJson(
-          _reqMap(json, 'permission'),
+          wire.reqMap(json, 'permission'),
         );
       case 'question':
-        question = PendingQuestionPayload.fromJson(_reqMap(json, 'question'));
+        question = PendingQuestionPayload.fromJson(wire.reqMap(json, 'question'));
       case 'cross_session_dispatch':
         crossSessionDispatch = PaginatedPendingCrossSessionDispatch.fromJson(
-          _reqMap(json, 'crossSessionDispatch'),
+          wire.reqMap(json, 'crossSessionDispatch'),
         );
       default:
         throw FormatException('Unknown approval.requested kind: "$kind".');
     }
     return PaginatedApprovalRequestedEvent(
-      approvalId: _reqString(json, 'approvalId', nonEmpty: true),
-      nodeId: _optString(json, 'nodeId'),
-      sessionId: _reqString(json, 'sessionId', nonEmpty: true),
-      branchId: _optString(json, 'branchId'),
+      approvalId: wire.reqString(json, 'approvalId', nonEmpty: true),
+      nodeId: wire.optString(json, 'nodeId'),
+      sessionId: wire.reqString(json, 'sessionId', nonEmpty: true),
+      branchId: wire.optString(json, 'branchId'),
       kind: kind,
-      receivedAt: _reqString(json, 'receivedAt', nonEmpty: true),
-      expiresAt: _optString(json, 'expiresAt'),
+      receivedAt: wire.reqString(json, 'receivedAt', nonEmpty: true),
+      expiresAt: wire.optString(json, 'expiresAt'),
       permission: permission,
       question: question,
       crossSessionDispatch: crossSessionDispatch,
@@ -1102,9 +1106,9 @@ final class SessionDiffsReadRequest {
 
   factory SessionDiffsReadRequest.fromJson(Map<String, Object?> json) =>
       SessionDiffsReadRequest(
-        sessionId: _reqString(json, 'sessionId', nonEmpty: true),
-        includeContent: _optBool(json, 'includeContent') ?? false,
-        maxCharsPerDiff: _optInt(json, 'maxCharsPerDiff', min: 256),
+        sessionId: wire.reqString(json, 'sessionId', nonEmpty: true),
+        includeContent: wire.optBool(json, 'includeContent') ?? false,
+        maxCharsPerDiff: wire.optInt(json, 'maxCharsPerDiff', min: 256),
       );
 
   final String sessionId;
@@ -1138,18 +1142,18 @@ final class SessionDiffEntry {
 
   factory SessionDiffEntry.fromJson(Map<String, Object?> json) =>
       SessionDiffEntry(
-        id: _reqString(json, 'id', nonEmpty: true),
-        toolCallId: _reqString(json, 'toolCallId'),
-        path: _reqString(json, 'path', nonEmpty: true),
-        displayPath: _reqString(json, 'displayPath', nonEmpty: true),
-        oldText: _optString(json, 'oldText'),
-        newText: _reqString(json, 'newText'),
-        status: _reqString(json, 'status', nonEmpty: true),
-        addedLines: _reqInt(json, 'addedLines', min: 0),
-        removedLines: _reqInt(json, 'removedLines', min: 0),
-        timestamp: _optString(json, 'timestamp'),
-        truncated: _optBool(json, 'truncated') ?? false,
-        totalChars: _optInt(json, 'totalChars', min: 0),
+        id: wire.reqString(json, 'id', nonEmpty: true),
+        toolCallId: wire.reqString(json, 'toolCallId'),
+        path: wire.reqString(json, 'path', nonEmpty: true),
+        displayPath: wire.reqString(json, 'displayPath', nonEmpty: true),
+        oldText: wire.optString(json, 'oldText'),
+        newText: wire.reqString(json, 'newText'),
+        status: wire.reqString(json, 'status', nonEmpty: true),
+        addedLines: wire.reqInt(json, 'addedLines', min: 0),
+        removedLines: wire.reqInt(json, 'removedLines', min: 0),
+        timestamp: wire.optString(json, 'timestamp'),
+        truncated: wire.optBool(json, 'truncated') ?? false,
+        totalChars: wire.optInt(json, 'totalChars', min: 0),
       );
 
   final String id;
@@ -1194,12 +1198,12 @@ final class SessionDiffsResult {
 
   factory SessionDiffsResult.fromJson(Map<String, Object?> json) =>
       SessionDiffsResult(
-        sessionId: _reqString(json, 'sessionId'),
-        sessionTitle: _reqString(json, 'sessionTitle'),
-        workspacePath: _reqString(json, 'workspacePath'),
-        diffCount: _reqInt(json, 'diffCount', min: 0),
-        diffs: _parseMapList(
-          _reqList(json, 'diffs'),
+        sessionId: wire.reqString(json, 'sessionId'),
+        sessionTitle: wire.reqString(json, 'sessionTitle'),
+        workspacePath: wire.reqString(json, 'workspacePath'),
+        diffCount: wire.reqInt(json, 'diffCount', min: 0),
+        diffs: wire.parseMapList(
+          wire.reqList(json, 'diffs'),
           'session.diffs.result.diffs',
         ).map(SessionDiffEntry.fromJson).toList(growable: false),
       );
