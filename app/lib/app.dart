@@ -12,6 +12,7 @@ import 'infra/app_paths.dart';
 import 'infra/desktop_peer_identity_store.dart';
 import 'infra/host_memory_governance.dart';
 import 'infra/json_store.dart';
+import 'infra/keyring/keyring_sidecar_service.dart';
 import 'infra/log_buffer.dart';
 import 'infra/polyglot_browser_mcp_server.dart';
 import 'infra/polyglot_cu_mcp_server.dart';
@@ -32,6 +33,7 @@ import 'services/command_registry.dart';
 import 'services/composer_history_service.dart';
 import 'services/computer_use_service.dart';
 import 'services/desktop_knowledge_distillation_adapter.dart';
+import 'services/external_mcp_service.dart';
 import 'services/hooks_config_service.dart';
 import 'services/hub_relay_service.dart';
 import 'services/local_api_service.dart';
@@ -92,6 +94,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final PolyglotComputerUseMcpServer _computerUseMcpServer;
   late final PolyglotLocalApiService _localApiService;
   late final PolyglotLocalApiServer _localApiServer;
+  late final KeyringSidecarService _keyringSidecarService;
+  late final ExternalMcpService _externalMcpService;
   late final KnowledgeService _knowledgeService;
   late final KnowledgeMcpHandler _knowledgeMcpHandler;
   late final DesktopKnowledgeDistillationAdapter _knowledgeDistillationAdapter;
@@ -259,6 +263,17 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       discoveryFilePath: attachRollingLogs
           ? _paths.localApiDiscoveryFilePath
           : null,
+    );
+    _keyringSidecarService = KeyringSidecarService(
+      dataDirPath: _paths.keyringDataDirPath,
+      logBuffer: _logBuffer,
+    );
+    _externalMcpService = ExternalMcpService(
+      sidecar: _keyringSidecarService,
+      getSessionManager: () => _sessionManager,
+    );
+    _localApiServer.attachExternalMcpBridge(
+      _externalMcpService.buildLocalApiBridgeBinding(),
     );
     _knowledgeService = _openKnowledgeService(attachRollingLogs);
     _settingsService.addListener(_syncKnowledgeTenant);
@@ -428,9 +443,13 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       unawaited(_petRuntimeService.start());
     }
     if (attachRollingLogs) {
+      unawaited(_externalMcpService.startInBackground());
+    }
+    if (attachRollingLogs) {
       _appLifecycleListener = AppLifecycleListener(
         onExitRequested: () async {
           await _petRuntimeService.stop();
+          await _keyringSidecarService.stop();
           _acpdEngineBridge.dispose();
           _acpdFfiService.dispose();
           return ui.AppExitResponse.exit;
@@ -604,6 +623,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     unawaited(_browserMcpServer.close());
     unawaited(_computerUseMcpServer.close());
     unawaited(_localApiServer.close());
+    _externalMcpService.dispose();
+    _keyringSidecarService.dispose();
     _localApiService.dispose();
     unawaited(_browserService.closeWindow());
     _webChipLiveService.dispose();
@@ -683,6 +704,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           webChipYamlPluginManager: _webChipYamlPluginManager,
           computerUseService: _computerUseService,
           petRuntimeService: _petRuntimeService,
+          externalMcpService: _externalMcpService,
           hubRelayService: _hubRelayService,
           localApiService: _localApiService,
           knowledgeService: _knowledgeService,

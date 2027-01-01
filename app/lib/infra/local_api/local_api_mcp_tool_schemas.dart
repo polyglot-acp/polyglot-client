@@ -1,4 +1,5 @@
 import 'package:acp/acp.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 
 import '../local_mcp_extension.dart';
 
@@ -68,6 +69,7 @@ List<Map<String, Object?>> buildLocalApiMcpToolDefinitions(
   AcpdMcpProtocolSpec? spec, {
   List<LocalMcpExtensionProvider> extensions =
       const <LocalMcpExtensionProvider>[],
+  bool includeExternalMcpTools = false,
 }) {
   final nodeIdSchema = _resolveCanonicalNodeIdSchema(spec);
   final out = <Map<String, Object?>>[];
@@ -87,6 +89,17 @@ List<Map<String, Object?>> buildLocalApiMcpToolDefinitions(
     if (uiModeTool != null && seenNames.add(_kDesktopUiModeExtensionToolName)) {
       _ensureNodeIdProperty(uiModeTool, nodeIdSchema);
       out.add(uiModeTool);
+    }
+  }
+
+  if (includeExternalMcpTools) {
+    // Preserve exact PLG-8 schemas (`additionalProperties: false`, zero
+    // `nodeId`/`bypassPermissions`/`approvalToken` fields).
+    for (final fallbackTool in buildExternalMcpToolDefinitions()) {
+      final name = fallbackTool['name']! as String;
+      if (!seenNames.add(name)) continue;
+      final canonical = spec?.standardExtensionTool(name) ?? fallbackTool;
+      out.add(_deepCopyJsonMap(canonical));
     }
   }
 

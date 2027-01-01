@@ -46,6 +46,7 @@ final class PolyglotLocalApiServer {
       resolveLocalNodeIdentity: _resolveLocalNodeIdentity,
       getRemoteMcpForwarder: () => _remoteMcpForwarder,
       getRemoteNodesProvider: () => _remoteNodesProvider,
+      getExternalMcpBridge: () => _externalMcpBridge,
       loadMcpProtocolSpec:
           mcpProtocolSpecProvider ??
           AcpdFfiService.tryLoadSharedMcpProtocolSpec,
@@ -74,6 +75,7 @@ final class PolyglotLocalApiServer {
   bool _wroteDiscoveryFile = false;
   RemoteMcpToolForwarder? _remoteMcpForwarder;
   RemoteNodesSummaryProvider? _remoteNodesProvider;
+  ExternalMcpBridgeBinding? _externalMcpBridge;
   String Function()? _localNodeIdProvider;
   LocalNodeIdentity Function()? _localNodeIdentityProvider;
   final List<LocalMcpExtensionProvider> _mcpExtensions =
@@ -82,6 +84,13 @@ final class PolyglotLocalApiServer {
   /// Registers an opt-in MCP extension tool provider (e.g. ADR 0016 taxonomy tools).
   void registerMcpExtension(LocalMcpExtensionProvider extension) =>
       _mcpExtensions.add(extension);
+
+  /// Attaches the local `polyglot-keyring` external MCP bridge (`PLG-9`) so
+  /// `polyglot_external_mcp_search` and `polyglot_external_mcp_call` are
+  /// exposed with exact `PLG-8` schemas and host-verified `CallerContext`.
+  void attachExternalMcpBridge(ExternalMcpBridgeBinding bridge) {
+    _externalMcpBridge = bridge;
+  }
 
   /// Attaches optional cross-device Relay Hub callbacks so agents can discover
   /// online peer nodes via `polyglot_list_nodes` and target any remote desktop

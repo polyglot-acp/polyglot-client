@@ -3458,5 +3458,7 @@
     "placeholders": {
       "title": { "type": "String" }
     }
-  }
+  },
+  "settingsTabExternalMcp": "External MCP",
+  "settingsSubtitleExternalMcp": "Local keyring-isolated external MCP connectors, OAuth 2.1 / API keys, and tool policies"
 }

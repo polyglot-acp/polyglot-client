@@ -78,6 +78,11 @@ final class AppPaths {
   String get peerTrustCacheFilePath =>
       p.join(appDataDir, 'peer_trust_cache.json');
 
+  /// Dedicated vault and runtime directory passed to the local
+  /// `polyglot-keyring` sidecar (`--data-dir`) storing encrypted credentials,
+  /// `.daemon.lock`, UDS sockets, and owner-only `loopback.token` (`PLG-9`).
+  String get keyringDataDirPath => p.join(appDataDir, 'keyring');
+
   /// Ensures [appDataDir] exists on disk.
   Future<Directory> ensureAppDataDir() =>
       Directory(appDataDir).create(recursive: true);

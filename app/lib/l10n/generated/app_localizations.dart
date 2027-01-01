@@ -9401,6 +9401,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Child update · {title}'**
   String promptQueueChildWakeupLabel(String title);
+
+  /// No description provided for @settingsTabExternalMcp.
+  ///
+  /// In en, this message translates to:
+  /// **'External MCP'**
+  String get settingsTabExternalMcp;
+
+  /// No description provided for @settingsSubtitleExternalMcp.
+  ///
+  /// In en, this message translates to:
+  /// **'Local keyring-isolated external MCP connectors, OAuth 2.1 / API keys, and tool policies'**
+  String get settingsSubtitleExternalMcp;
 }
 
 class _AppLocalizationsDelegate
