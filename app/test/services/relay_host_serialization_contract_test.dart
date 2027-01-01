@@ -220,7 +220,7 @@ void main() {
           createIfMissing: true,
         );
 
-        final t0 = DateTime.utc(2026, 12, 20, 10, 0);
+        final t0 = DateTime.utc(2024, 1, 1, 10, 0);
         final t1 = t0.add(const Duration(minutes: 1));
         final t2 = t0.add(const Duration(minutes: 2));
         final t3 = t0.add(const Duration(minutes: 3));
