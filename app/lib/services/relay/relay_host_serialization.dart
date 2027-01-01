@@ -1,75 +1,106 @@
-part of 'relay_host_handler.dart';
+import 'dart:io';
 
-String _detectLocalShellName() {
-  if (Platform.isWindows) {
-    final comspec = (Platform.environment['COMSPEC'] ?? 'cmd.exe')
-        .toLowerCase();
-    return comspec.contains('powershell') || comspec.contains('pwsh')
-        ? 'powershell'
-        : 'cmd';
-  }
-  final rawShell = (Platform.environment['SHELL'] ?? '/bin/sh').trim();
-  if (rawShell.endsWith('zsh')) return 'zsh';
-  if (rawShell.endsWith('bash')) return 'bash';
-  if (rawShell.endsWith('fish')) return 'fish';
-  return 'sh';
-}
+import 'package:acp/acp.dart';
 
-/// Inventory, session, and agent wire serialization helpers aligned with
-/// `polyglot-server/internal/protocol/models.go`.
-extension _RelayHostSerialization on RelayHostHandler {
+import '../../agents/agent_registry.dart';
+import '../../session/session_controller.dart';
+import '../../session/transcript_models.dart';
+import '../workspace_service.dart';
 
-  List<Map<String, Object?>> _serializeLocalProjects() {
-    final sessions = getSessionManager().sessions;
-    return workspaceService.projects.map((project) {
-      final workspaces = workspaceService.workspacesForProject(project.id);
-      final totalSessions = sessions.where((s) {
-        if (!s.state.hasWorkspace) return false;
-        final owner = workspaceService.resolveProjectForWorkspace(
-          s.state.workspacePath,
-        );
-        return owner?.id == project.id;
-      }).length;
-      return <String, Object?>{
-        'id': project.id,
-        'rootPath': project.rootPath,
-        'path': project.rootPath,
-        if (project.name != null) 'name': project.name,
-        'displayName': project.displayName,
-        if (project.gitCommonDir != null) 'gitCommonDir': project.gitCommonDir,
-        'isGitRepo': project.isGitRepo,
-        'pinned': project.pinned,
-        'exists': true,
-        'sessionCount': totalSessions,
-        'workspaces': workspaces
-            .map(
-              (ws) => ws.toJson(
-                sessionCount: sessions
-                    .where(
-                      (s) =>
-                          s.state.hasWorkspace &&
-                          WorkspaceService.samePath(
-                            s.state.workspacePath,
-                            ws.path,
-                          ),
-                    )
-                    .length,
-              ),
-            )
-            .toList(growable: false),
-        'createdAtMs': project.createdAtMs,
-      };
-    }).toList(growable: false);
+/// Stateless Desktop Host inventory, session, project, and agent wire
+/// serialization helpers aligned with `polyglot-server/internal/protocol/models.go`
+/// (`ADR 0010` acyclic decomposition of `RelayHostHandler`).
+///
+/// All methods accept explicit inputs and never reference `RelayHostHandler`
+/// so the `relay_host_handler.dart -> relay_host_serialization.dart` edge stays
+/// strictly one-way and acyclic.
+abstract final class RelayHostSerialization {
+  /// Detects the canonical short shell name advertised in `shell.highlight`
+  /// responses (`powershell`/`cmd` on Windows, `zsh`/`bash`/`fish`/`sh` on
+  /// POSIX). Optional [isWindows] and [environment] overrides exist for
+  /// deterministic cross-platform unit tests.
+  static String detectLocalShellName({
+    bool? isWindows,
+    Map<String, String>? environment,
+  }) {
+    final env = environment ?? Platform.environment;
+    if (isWindows ?? Platform.isWindows) {
+      final comspec = (env['COMSPEC'] ?? 'cmd.exe').toLowerCase();
+      return comspec.contains('powershell') || comspec.contains('pwsh')
+          ? 'powershell'
+          : 'cmd';
+    }
+    final rawShell = (env['SHELL'] ?? '/bin/sh').trim();
+    if (rawShell.endsWith('zsh')) return 'zsh';
+    if (rawShell.endsWith('bash')) return 'bash';
+    if (rawShell.endsWith('fish')) return 'fish';
+    return 'sh';
   }
 
-  List<SessionController> _orderedSessionsForInventory(SessionManager mgr) {
-    final activeId = mgr.activeSessionId;
-    final list = List<SessionController>.of(mgr.sessions);
+  /// Serializes registered local projects and nested workspace session counts
+  /// for `node.register` and `node.inventory` frames.
+  static List<Map<String, Object?>> serializeLocalProjects({
+    required WorkspaceService workspaceService,
+    required List<SessionController> sessions,
+  }) {
+    return workspaceService.projects
+        .map((project) {
+          final workspaces = workspaceService.workspacesForProject(project.id);
+          final totalSessions = sessions.where((s) {
+            if (!s.state.hasWorkspace) return false;
+            final owner = workspaceService.resolveProjectForWorkspace(
+              s.state.workspacePath,
+            );
+            return owner?.id == project.id;
+          }).length;
+          return <String, Object?>{
+            'id': project.id,
+            'rootPath': project.rootPath,
+            'path': project.rootPath,
+            if (project.name != null) 'name': project.name,
+            'displayName': project.displayName,
+            if (project.gitCommonDir != null)
+              'gitCommonDir': project.gitCommonDir,
+            'isGitRepo': project.isGitRepo,
+            'pinned': project.pinned,
+            'exists': true,
+            'sessionCount': totalSessions,
+            'workspaces': workspaces
+                .map(
+                  (ws) => ws.toJson(
+                    sessionCount: sessions
+                        .where(
+                          (s) =>
+                              s.state.hasWorkspace &&
+                              WorkspaceService.samePath(
+                                s.state.workspacePath,
+                                ws.path,
+                              ),
+                        )
+                        .length,
+                  ),
+                )
+                .toList(growable: false),
+            'createdAtMs': project.createdAtMs,
+          };
+        })
+        .toList(growable: false);
+  }
+
+  /// Returns a freshly sorted inventory list ordered by urgency:
+  /// active session (0) > pending permission/question (1) >
+  /// running/connecting (2) > pinned (3) > idle (4), breaking ties by
+  /// descending `updatedAt ?? createdAt`.
+  static List<SessionController> orderedSessionsForInventory({
+    required Iterable<SessionController> sessions,
+    required String? activeSessionId,
+  }) {
+    final list = List<SessionController>.of(sessions);
     list.sort((a, b) {
       final sa = a.state;
       final sb = b.state;
       int priority(SessionSnapshot s) {
-        if (s.id == activeId) return 0;
+        if (s.id == activeSessionId) return 0;
         if (s.pendingPermission != null || s.pendingQuestion != null) return 1;
         if (s.status == SessionStatus.running ||
             s.status == SessionStatus.connecting) {
@@ -95,23 +126,42 @@ extension _RelayHostSerialization on RelayHostHandler {
     return list;
   }
 
-  List<Map<String, Object?>> _serializeLocalSessions({int? maxCount}) {
-    final mgr = getSessionManager();
-    final activeId = mgr.activeSessionId;
-    final ordered = _orderedSessionsForInventory(mgr);
+  /// Serializes up to [maxCount] prioritized local session headers for
+  /// `node.register` and `node.inventory` frames.
+  static List<Map<String, Object?>> serializeLocalSessions({
+    required Iterable<SessionController> sessions,
+    required String? activeSessionId,
+    required String localNodeId,
+    required WorkspaceService workspaceService,
+    int? maxCount,
+  }) {
+    final ordered = orderedSessionsForInventory(
+      sessions: sessions,
+      activeSessionId: activeSessionId,
+    );
     final slice = (maxCount != null && ordered.length > maxCount)
         ? ordered.sublist(0, maxCount)
         : ordered;
     return slice
-        .map((c) => _serializeSession(c, activeSessionId: activeId))
+        .map(
+          (c) => serializeSession(
+            c,
+            activeSessionId: activeSessionId,
+            localNodeId: localNodeId,
+            workspaceService: workspaceService,
+          ),
+        )
         .toList(growable: false);
   }
 
-  Map<String, Object?> _serializeSession(
+  /// Serializes a single [SessionController] header into the canonical Hub
+  /// Protocol v1 remote session JSON map.
+  static Map<String, Object?> serializeSession(
     SessionController controller, {
     required String? activeSessionId,
+    required String localNodeId,
+    required WorkspaceService workspaceService,
   }) {
-    final localNodeId = getLocalNodeId();
     final st = controller.state;
     final ownerProject = st.hasWorkspace
         ? workspaceService.resolveProjectForWorkspace(st.workspacePath)
@@ -156,7 +206,12 @@ extension _RelayHostSerialization on RelayHostHandler {
     };
   }
 
-  List<Map<String, Object?>> _serializeLocalAgents() {
+  /// Serializes registered local agent profiles, probe status, subscription
+  /// tier labels, and cached ACP capabilities for `node.register` and
+  /// `node.inventory` frames.
+  static List<Map<String, Object?>> serializeLocalAgents({
+    required AgentRegistry agentRegistry,
+  }) {
     return agentRegistry.adapters
         .map((adapter) {
           final detection = agentRegistry.detectionFor(adapter.profile.id);

@@ -11,11 +11,10 @@ import '../agents/agent_profile.dart';
 import '../agents/agent_quota.dart';
 import '../infra/storage_models.dart';
 import 'agent_state_event.dart';
+import 'polyglot_db_entry_codec.dart';
 import 'transcript_models.dart';
 
 export '../infra/storage_models.dart';
-
-part 'polyglot_db_entry_codec.dart';
 
 /// Indexed reverse-chronological page of persisted transcript entries returned
 /// by [PolyglotDatabase.loadSessionEntriesPage].
@@ -512,7 +511,7 @@ INSERT OR REPLACE INTO transcript_entries (
             try {
               for (var i = 0; i < currEntries.length; i++) {
                 final entry = currEntries[i];
-                final serialized = _serializeEntry(entry);
+                final serialized = serializeDbEntry(entry);
                 insertEntry.execute([
                   entry.id,
                   snapshot.id,
@@ -613,7 +612,7 @@ INSERT OR REPLACE INTO transcript_entries (
             try {
               for (final i in changedIndices) {
                 final entry = currEntries[i];
-                final serialized = _serializeEntry(entry);
+                final serialized = serializeDbEntry(entry);
                 upsertEntry.execute([
                   entry.id,
                   snapshot.id,
@@ -720,7 +719,7 @@ INSERT OR REPLACE INTO transcript_entries (
           for (final entry in snapshot.entries) {
             final seq = seqById[entry.id] ?? (++maxSeq);
             seqById[entry.id] = seq;
-            final serialized = _serializeEntry(entry);
+            final serialized = serializeDbEntry(entry);
             upsertEntry.execute([
               entry.id,
               snapshot.id,
@@ -1049,7 +1048,7 @@ INNER JOIN (
     );
     final entries = <TranscriptEntry>[];
     for (final er in entryRows) {
-      final parsed = _deserializeEntry(er);
+      final parsed = deserializeDbEntry(er);
       if (parsed != null) entries.add(parsed);
     }
     final unmodifiable = List<TranscriptEntry>.unmodifiable(entries);
@@ -1153,7 +1152,7 @@ INNER JOIN (
 
     final desc = <({int seq, TranscriptEntry entry})>[];
     for (final er in rows) {
-      final parsed = _deserializeEntry(er);
+      final parsed = deserializeDbEntry(er);
       if (parsed != null) {
         desc.add((seq: (er['seq'] as int?) ?? 0, entry: parsed));
       }
@@ -1193,7 +1192,7 @@ INNER JOIN (
       [sessionId, entryId],
     );
     if (rows.isEmpty) return null;
-    final parsed = _deserializeEntry(rows.first);
+    final parsed = deserializeDbEntry(rows.first);
     if (parsed == null) return null;
     return (entry: parsed, seq: (rows.first['seq'] as int?) ?? 0);
   }
@@ -1211,7 +1210,7 @@ INNER JOIN (
     );
     final out = <ToolCallEntry>[];
     for (final row in rows) {
-      final parsed = _deserializeEntry(row);
+      final parsed = deserializeDbEntry(row);
       if (parsed is ToolCallEntry) {
         out.add(parsed);
       }
@@ -1237,7 +1236,7 @@ INNER JOIN (
       );
       final entries = <TranscriptEntry>[];
       for (final er in entryRows) {
-        final parsed = _deserializeEntry(er);
+        final parsed = deserializeDbEntry(er);
         if (parsed != null) entries.add(parsed);
       }
       final snap = _buildSessionSnapshotFromRow(

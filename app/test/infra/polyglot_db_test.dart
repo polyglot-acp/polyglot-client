@@ -314,5 +314,285 @@ void main() {
         );
       },
     );
+
+    test(
+      'round-trips all 8 TranscriptEntry variants, landedTrace, cold-restore settling, and non-JSON-safe raw tool payloads',
+      () {
+        final t0 = DateTime.utc(2026, 12, 15, 8, 0, 0);
+        const hostMeta = HostTurnMeta(
+          origin: TurnOrigin.host,
+          presentation: TurnPresentation.pill,
+          touchActivityTimestamp: false,
+          hostTurnId: 'ht-codec-1',
+          pillMeta: HostTurnPillMeta(
+            label: 'Automated check',
+            icon: 'sparkle',
+          ),
+        );
+
+        final entries = <TranscriptEntry>[
+          UserPromptEntry(
+            id: 'e-user',
+            timestamp: t0,
+            text: 'Run full check',
+            invokedSkillLabel: '/verify',
+            compatNotice: 'compat-fallback',
+            isSteered: true,
+            sourceSessionId: 'sess-origin-1',
+            sourceSessionTitle: 'Origin Session',
+            delegationDepth: 2,
+            senderDeviceName: 'Test-Mobile',
+            branchId: 'branch-a',
+            detached: true,
+            detachedAtEpoch: 3,
+            turnMeta: hostMeta,
+          ),
+          ThoughtEntry(
+            id: 'e-thought',
+            timestamp: t0.add(const Duration(seconds: 1)),
+            text: 'Checking invariants',
+            startedAt: t0.add(const Duration(seconds: 1)),
+            completedAt: t0.add(const Duration(seconds: 4)),
+            agentId: 'agy',
+            modelId: 'gemini-4-neon',
+            modelLabel: 'Gemini 4 Neon',
+            branchId: 'branch-a',
+            subagentId: 'sub-1',
+            turnMeta: hostMeta,
+          ),
+          AssistantMessageEntry(
+            id: 'e-assistant',
+            timestamp: t0.add(const Duration(seconds: 5)),
+            text: 'Merged branch result.',
+            isStreaming: true,
+            messageId: 'msg-42',
+            agentId: 'codex',
+            modelId: 'codex-1',
+            modelLabel: 'Codex 1',
+            turnUsage: const TokenUsage(
+              inputTokens: 300,
+              outputTokens: 120,
+              totalTokens: 420,
+            ),
+            turnDurationMs: 1850,
+            summaryOfBranchId: 'branch-a',
+            landedBy: BranchLandedBy.agent,
+            mergeGroupId: '  mg-7  ',
+            subagentId: '   ',
+            landedTrace: <TranscriptEntry>[
+              ThoughtEntry(
+                id: 'lt-1',
+                timestamp: t0.add(const Duration(seconds: 2)),
+                text: 'Branch thought',
+                startedAt: t0.add(const Duration(seconds: 2)),
+                completedAt: t0.add(const Duration(seconds: 3)),
+                modelId: 'codex-1',
+                modelLabel: 'Codex 1',
+              ),
+              ToolCallEntry(
+                id: 'lt-2',
+                timestamp: t0.add(const Duration(seconds: 3)),
+                toolCallId: 'call-branch-1',
+                title: 'Read file',
+                kind: 'read',
+                status: ToolCallStatus.completed,
+                locations: const [
+                  ToolCallLocation(
+                    path: '/workspace/demo-app/README.md',
+                    line: 10,
+                  ),
+                ],
+                content: const [
+                  ToolCallDiffContent(
+                    path: '/workspace/demo-app/README.md',
+                    oldText: 'a',
+                    newText: 'b',
+                  ),
+                ],
+                rawInput: const {'path': 'README.md'},
+                rawOutput: const {'ok': true},
+              ),
+            ],
+            turnMeta: hostMeta,
+          ),
+          ToolCallEntry(
+            id: 'e-tool',
+            timestamp: t0.add(const Duration(seconds: 6)),
+            toolCallId: 'call-safe-1',
+            title: 'Inspect payload',
+            kind: 'execute',
+            status: ToolCallStatus.failed,
+            rawInput: const {'cmd': 'status', 'retries': 1},
+            // Non-JSON-encodable object must be stripped safely rather than throwing.
+            rawOutput: Object(),
+            agentId: 'codex',
+            subagentId: 'sub-tool-1',
+            turnMeta: hostMeta,
+          ),
+          ProviderHandoffEntry(
+            id: 'e-handoff',
+            timestamp: t0.add(const Duration(seconds: 7)),
+            fromAgentId: 'agy',
+            toAgentId: 'codex',
+            toAgentName: 'Codex',
+            toModelLabel: 'Codex 1',
+            summaryNote: 'Handed off after audit',
+            branchId: 'branch-a',
+            detached: true,
+            detachedAtEpoch: 4,
+          ),
+          LocalShellEntry(
+            id: 'e-shell',
+            timestamp: t0.add(const Duration(seconds: 8)),
+            command: 'git status',
+            workingDirectory: '/workspace/demo-app',
+            stdout: 'On branch main',
+            stderr: '',
+            exitCode: 0,
+            isRunning: true,
+            sharedWithAgent: false,
+            contextDelivered: true,
+            durationMs: 45,
+          ),
+          CompactionEntry(
+            id: 'e-compact-orphan',
+            timestamp: t0.add(const Duration(seconds: 9)),
+            status: CompactionStatus.inProgress,
+            trigger: CompactionTrigger.auto,
+            summary: 'Partial summary',
+            tokensBefore: 120000,
+            tokensAfter: 32000,
+          ),
+          CompactionEntry(
+            id: 'e-compact-done',
+            timestamp: t0.add(const Duration(seconds: 10)),
+            status: CompactionStatus.completed,
+            trigger: CompactionTrigger.manual,
+            summary: 'Compacted cleanly',
+            tokensBefore: 90000,
+            tokensAfter: 18000,
+            error: 'minor warning',
+          ),
+          ChildCompletionEntry(
+            id: 'e-child',
+            timestamp: t0.add(const Duration(seconds: 11)),
+            childSessionId: 'sess-child-1',
+            childTitle: 'Audit Worker',
+            sourceNodeId: 'node-1',
+            status: ChildCompletionStatus.completed,
+            summary: 'All green',
+          ),
+        ];
+
+        db.saveSession(
+          SessionSnapshot(
+            id: 'sess-codec-contract',
+            agentProfileId: 'codex',
+            workspacePath: '/workspace/demo-app',
+            title: 'Codec Contract Session',
+            entries: entries,
+            createdAt: t0,
+            updatedAt: t0.add(const Duration(seconds: 12)),
+          ),
+        );
+
+        final loaded = db.loadSessionEntries('sess-codec-contract');
+        expect(loaded, hasLength(9));
+
+        final user = loaded[0] as UserPromptEntry;
+        expect(user.invokedSkillLabel, equals('/verify'));
+        expect(user.compatNotice, equals('compat-fallback'));
+        expect(user.isSteered, isTrue);
+        expect(user.sourceSessionId, equals('sess-origin-1'));
+        expect(user.sourceSessionTitle, equals('Origin Session'));
+        expect(user.delegationDepth, equals(2));
+        expect(user.senderDeviceName, equals('Test-Mobile'));
+        expect(user.branchId, equals('branch-a'));
+        expect(user.detached, isTrue);
+        expect(user.detachedAtEpoch, equals(3));
+        expect(user.turnMeta, equals(hostMeta));
+
+        final thought = loaded[1] as ThoughtEntry;
+        expect(
+          thought.startedAt.millisecondsSinceEpoch,
+          equals(t0.add(const Duration(seconds: 1)).millisecondsSinceEpoch),
+        );
+        expect(
+          thought.completedAt?.millisecondsSinceEpoch,
+          equals(t0.add(const Duration(seconds: 4)).millisecondsSinceEpoch),
+        );
+        expect(thought.agentId, equals('agy'));
+        expect(thought.modelId, equals('gemini-4-neon'));
+        expect(thought.subagentId, equals('sub-1'));
+        expect(thought.turnMeta, equals(hostMeta));
+
+        final assistant = loaded[2] as AssistantMessageEntry;
+        expect(assistant.isStreaming, isFalse);
+        expect(assistant.messageId, equals('msg-42'));
+        expect(assistant.turnUsage?.totalTokens, equals(420));
+        expect(assistant.turnDurationMs, equals(1850));
+        expect(assistant.summaryOfBranchId, equals('branch-a'));
+        expect(assistant.landedBy, equals(BranchLandedBy.agent));
+        expect(assistant.mergeGroupId, equals('mg-7'));
+        expect(assistant.subagentId, isNull);
+        expect(assistant.landedTrace, hasLength(2));
+        final landedThought = assistant.landedTrace[0] as ThoughtEntry;
+        expect(landedThought.text, equals('Branch thought'));
+        expect(landedThought.agentId, equals('codex'));
+        final landedTool = assistant.landedTrace[1] as ToolCallEntry;
+        expect(landedTool.toolCallId, equals('call-branch-1'));
+        expect(landedTool.rawInput, equals({'path': 'README.md'}));
+        expect(landedTool.rawOutput, equals({'ok': true}));
+
+        final tool = loaded[3] as ToolCallEntry;
+        expect(tool.status, equals(ToolCallStatus.failed));
+        expect(tool.rawInput, equals({'cmd': 'status', 'retries': 1}));
+        expect(tool.rawOutput, isNull);
+        expect(tool.subagentId, equals('sub-tool-1'));
+
+        final handoff = loaded[4] as ProviderHandoffEntry;
+        expect(handoff.summaryNote, equals('Handed off after audit'));
+        expect(handoff.detached, isTrue);
+        expect(handoff.detachedAtEpoch, equals(4));
+
+        final shell = loaded[5] as LocalShellEntry;
+        expect(shell.command, equals('git status'));
+        expect(shell.workingDirectory, equals('/workspace/demo-app'));
+        expect(shell.stdout, equals('On branch main'));
+        expect(shell.exitCode, equals(0));
+        expect(shell.isRunning, isFalse);
+        expect(shell.sharedWithAgent, isFalse);
+        expect(shell.contextDelivered, isTrue);
+        expect(shell.durationMs, equals(45));
+
+        final orphanCompaction = loaded[6] as CompactionEntry;
+        expect(orphanCompaction.status, equals(CompactionStatus.cancelled));
+        expect(orphanCompaction.trigger, equals(CompactionTrigger.auto));
+        expect(orphanCompaction.tokensBefore, equals(120000));
+        expect(orphanCompaction.tokensAfter, equals(32000));
+
+        final doneCompaction = loaded[7] as CompactionEntry;
+        expect(doneCompaction.status, equals(CompactionStatus.completed));
+        expect(doneCompaction.trigger, equals(CompactionTrigger.manual));
+        expect(doneCompaction.summary, equals('Compacted cleanly'));
+        expect(doneCompaction.error, equals('minor warning'));
+
+        final child = loaded[8] as ChildCompletionEntry;
+        expect(child.childSessionId, equals('sess-child-1'));
+        expect(child.childTitle, equals('Audit Worker'));
+        expect(child.sourceNodeId, equals('node-1'));
+        expect(child.status, equals(ChildCompletionStatus.completed));
+        expect(child.summary, equals('All green'));
+
+        final byId = db.loadSessionEntryById('sess-codec-contract', 'e-shell');
+        expect(byId, isNotNull);
+        expect(byId!.seq, equals(5));
+        expect((byId.entry as LocalShellEntry).command, equals('git status'));
+
+        final toolsOnly = db.loadSessionToolCallEntries('sess-codec-contract');
+        expect(toolsOnly, hasLength(1));
+        expect(toolsOnly.single.id, equals('e-tool'));
+      },
+    );
   });
 }

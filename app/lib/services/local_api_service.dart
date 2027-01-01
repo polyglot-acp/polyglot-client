@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:acp/acp.dart' show ToolCallStatus;
 import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
@@ -16,9 +15,8 @@ import '../session/session_controller.dart';
 import '../session/transcript_models.dart';
 import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
+import 'local_api_branch_helpers.dart';
 import 'workspace_service.dart';
-
-part 'local_api_branch_helpers.dart';
 
 /// User decision for a pending cross-session prompt dispatch request.
 enum CrossSessionApprovalDecision {
@@ -744,7 +742,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       if (!includeThoughts && entry is ThoughtEntry) continue;
       if (entry is LocalShellEntry && !entry.sharedWithAgent) continue;
       serializedEntries.add(
-        _serializeTranscriptEntry(
+        LocalApiBranchHelpers.serializeTranscriptEntry(
           entry,
           index: i,
           turnIndex: turnIndices[i],
@@ -930,8 +928,14 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         'status': d.status.name,
       };
       if (includeContent) {
-        final (oldText, oldTrunc) = _truncate(d.oldText ?? '', effectiveMaxChars);
-        final (newText, newTrunc) = _truncate(d.newText, effectiveMaxChars);
+        final (oldText, oldTrunc) = LocalApiBranchHelpers.truncate(
+          d.oldText ?? '',
+          effectiveMaxChars,
+        );
+        final (newText, newTrunc) = LocalApiBranchHelpers.truncate(
+          d.newText,
+          effectiveMaxChars,
+        );
         map['oldText'] = d.oldText == null ? null : oldText;
         map['newText'] = newText;
         if (oldTrunc || newTrunc) {
@@ -1658,7 +1662,10 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
             entry.subagentId == null &&
             entry is AssistantMessageEntry &&
             entry.text.trim().isNotEmpty) {
-          final (text, truncated) = _truncate(entry.text.trim(), 8000);
+          final (text, truncated) = LocalApiBranchHelpers.truncate(
+            entry.text.trim(),
+            8000,
+          );
           assistantReply = text;
           replyTruncated = truncated;
           break;
@@ -1879,7 +1886,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           Duration(seconds: effectiveTimeoutSec),
         );
       }
-      final projectedBranches = _projectFanoutBranches(
+      final projectedBranches = LocalApiBranchHelpers.projectFanoutBranches(
         controller,
         branches,
         waitForCompletion: waitForCompletion,
@@ -1908,7 +1915,11 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     SessionController controller,
     Set<String> branchIds,
     Duration timeout,
-  ) => _waitForBranchesSettledImpl(controller, branchIds, timeout);
+  ) => LocalApiBranchHelpers.waitForBranchesSettled(
+    controller,
+    branchIds,
+    timeout,
+  );
 
   @override
   Future<LocalApiResponse> branchReturn({
@@ -1981,14 +1992,14 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       'sessionId': sessionId,
       'mainlineEpoch': result.mainlineEpoch,
       'mainlineDelta': result.mainlineDelta
-          .map(_projectBranchPeekEntry)
+          .map(LocalApiBranchHelpers.projectBranchPeekEntry)
           .toList(growable: false),
       'siblingSummaries': result.siblingSummaries
           .map((SideBranchSummaryIndex s) => s.toJson())
           .toList(growable: false),
       if (result.peerEntries.isNotEmpty)
         'peerEntries': result.peerEntries
-            .map(_projectBranchPeekEntry)
+            .map(LocalApiBranchHelpers.projectBranchPeekEntry)
             .toList(growable: false),
     });
   }

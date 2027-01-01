@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
+// ignore: depend_on_referenced_packages
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_adapter.dart';
@@ -13,6 +15,7 @@ import 'package:polyglot/infra/git_worktree_inspector.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_local_api_server.dart';
 import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/services/acpd_engine_bridge.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/local_api_service.dart';
 import 'package:polyglot/services/workspace_service.dart';
@@ -1642,6 +1645,678 @@ branch refs/heads/main
           ),
           reason: 'atomic initialPrompt dispatched to engine',
         );
+      },
+    );
+
+    test(
+      'branchPeek projects mainlineDelta, siblingSummaries, and peerEntries across all supported entry types',
+      () async {
+        const sessionId = 'sess-branch-peek-contract';
+        final t0 = DateTime.utc(2026, 6, 1, 10, 0, 0);
+        final seeded = SessionSnapshot(
+          id: sessionId,
+          agentProfileId: AgentPresets.agy().id,
+          workspacePath: tempRoot.path,
+          title: 'Branch Peek Contract',
+          mainlineEpoch: 2,
+          status: SessionStatus.idle,
+          activityState: AgentActivityState.done,
+          sideBranches: <SideBranch>[
+            SideBranch(
+              branchId: 'br-caller',
+              anchorEntryId: 'u-anchor',
+              agentProfileId: AgentPresets.agy().id,
+              status: SideBranchStatus.active,
+              turnStatus: BranchTurnStatus.idle,
+              createdAt: t0,
+            ),
+            SideBranch(
+              branchId: 'br-peer',
+              anchorEntryId: 'u-anchor',
+              agentProfileId: AgentPresets.agy().id,
+              status: SideBranchStatus.landed,
+              summaryEntryId: 'a-landed',
+              landedBy: BranchLandedBy.agent,
+              turnStatus: BranchTurnStatus.idle,
+              createdAt: t0,
+            ),
+          ],
+          entries: <TranscriptEntry>[
+            UserPromptEntry(
+              id: 'u-anchor',
+              timestamp: t0,
+              text: 'Anchor prompt',
+            ),
+            UserPromptEntry(
+              id: 'u-delta',
+              timestamp: t0.add(const Duration(seconds: 1)),
+              text: 'Follow-up mainline prompt',
+            ),
+            AssistantMessageEntry(
+              id: 'a-landed',
+              timestamp: t0.add(const Duration(seconds: 2)),
+              text: 'Peer branch landed summary',
+              isStreaming: false,
+              agentId: AgentPresets.agy().id,
+              summaryOfBranchId: 'br-peer',
+              landedBy: BranchLandedBy.agent,
+            ),
+            ToolCallEntry(
+              id: 'tc-delta',
+              timestamp: t0.add(const Duration(seconds: 3)),
+              toolCallId: 'tc-1',
+              title: 'Edit service.dart',
+              kind: 'edit',
+              status: ToolCallStatus.completed,
+              content: const <ToolCallContent>[
+                ToolCallDiffContent(
+                  path: 'lib/service.dart',
+                  oldText: 'old',
+                  newText: 'new',
+                ),
+              ],
+            ),
+            ChildCompletionEntry(
+              id: 'cc-delta',
+              timestamp: t0.add(const Duration(seconds: 4)),
+              childSessionId: 'sess-child-1',
+              childTitle: 'Sub Worker',
+              sourceNodeId: 'node-local',
+              status: ChildCompletionStatus.completed,
+              summary: 'Sub-task finished cleanly',
+            ),
+            AssistantMessageEntry(
+              id: 'a-peer-1',
+              timestamp: t0.add(const Duration(seconds: 5)),
+              text: 'Peer branch detail reply',
+              isStreaming: false,
+              agentId: AgentPresets.agy().id,
+              branchId: 'br-peer',
+            ),
+          ],
+          createdAt: t0,
+          updatedAt: t0,
+        );
+        database.saveSession(seeded);
+        sessionManager.restoreFromDatabase();
+
+        final resp = await apiService.branchPeek(
+          sessionId: sessionId,
+          branchId: 'br-caller',
+          readBranchId: 'br-peer',
+        );
+        expect(resp.statusCode, HttpStatus.ok);
+        expect(resp.body['ok'], isTrue);
+        expect(resp.body['mainlineEpoch'], 2);
+
+        final delta = (resp.body['mainlineDelta']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(delta.map((e) => e['id']).toList(), <String>[
+          'u-delta',
+          'a-landed',
+          'tc-delta',
+          'cc-delta',
+        ]);
+        expect(delta[0]['text'], 'Follow-up mainline prompt');
+        expect(delta[1]['summaryOfBranchId'], 'br-peer');
+        expect(delta[1]['landedBy'], 'agent');
+        expect(delta[1]['isStreaming'], isFalse);
+        expect(delta[2]['toolCallId'], 'tc-1');
+        expect(delta[2]['kind'], 'edit');
+        expect(delta[2]['status'], 'completed');
+        expect(delta[2]['diffFiles'], <String>['lib/service.dart']);
+        expect(delta[3]['childSessionId'], 'sess-child-1');
+        expect(delta[3]['childTitle'], 'Sub Worker');
+        expect(delta[3]['sourceNodeId'], 'node-local');
+        expect(delta[3]['status'], 'completed');
+        expect(delta[3]['summary'], 'Sub-task finished cleanly');
+
+        final siblings = (resp.body['siblingSummaries']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(siblings.length, 1);
+        expect(siblings.single['branchId'], 'br-peer');
+
+        final peers = (resp.body['peerEntries']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(peers.length, 1);
+        expect(peers.single['id'], 'a-peer-1');
+        expect(peers.single['branchId'], 'br-peer');
+        expect(peers.single['text'], 'Peer branch detail reply');
+      },
+    );
+
+    test(
+      'branchFanout projects latestReplyPreview with 500-char cap and summaryEntryId fallback when waitForCompletion is true',
+      () async {
+        final t0 = DateTime.utc(2026, 6, 1, 11, 0, 0);
+        final longReply = ' ${'x' * 520} ';
+        final events = StreamController<Map<String, Object?>>.broadcast();
+        addTearDown(events.close);
+
+        String? activeSessionId;
+        final brDirect = SideBranch(
+          branchId: 'br-direct',
+          anchorEntryId: 'u-root',
+          agentProfileId: AgentPresets.agy().id,
+          status: SideBranchStatus.active,
+          turnStatus: BranchTurnStatus.idle,
+          createdAt: t0,
+        );
+        final brSummary = SideBranch(
+          branchId: 'br-summary',
+          anchorEntryId: 'u-root',
+          agentProfileId: AgentPresets.agy().id,
+          status: SideBranchStatus.landed,
+          summaryEntryId: 'sum-br-2',
+          turnStatus: BranchTurnStatus.idle,
+          createdAt: t0,
+        );
+
+        final bridge = AcpdEngineBridge.custom(
+          events: events.stream,
+          sendEnvelope: (env) {
+            final id = env['id'] as String?;
+            final type = env['type'] as String? ?? '';
+            final payload = (env['payload'] as Map<Object?, Object?>?) ??
+                const <Object?, Object?>{};
+            unawaited(
+              Future<void>.microtask(() {
+                if (type == 'session.hydrate') {
+                  final sid = (payload['sessionId'] as String?) ??
+                      activeSessionId ??
+                      'sess-fanout';
+                  events.add(<String, Object?>{
+                    'type': 'session.snapshot',
+                    'payload': <String, Object?>{
+                      'seq': 1,
+                      'header': <String, Object?>{
+                        'id': sid,
+                        'agentId': AgentPresets.agy().id,
+                        'workspacePath': tempRoot.path,
+                        'status': 'idle',
+                      },
+                      'entries': <Map<String, Object?>>[
+                        <String, Object?>{
+                          'id': 'u-root',
+                          'type': 'user_prompt',
+                          'timestamp': t0.toIso8601String(),
+                          'text': 'Root prompt',
+                        },
+                      ],
+                    },
+                  });
+                  events.add(<String, Object?>{
+                    'type': 'ack',
+                    'correlationId': id,
+                    'payload': const <String, Object?>{'ok': true},
+                  });
+                } else if (type == 'session.branch.broadcast') {
+                  final sid = (payload['sessionId'] as String?) ??
+                      activeSessionId ??
+                      'sess-fanout';
+                  events.add(<String, Object?>{
+                    'type': 'session.snapshot',
+                    'payload': <String, Object?>{
+                      'seq': 2,
+                      'header': <String, Object?>{
+                        'id': sid,
+                        'agentId': AgentPresets.agy().id,
+                        'workspacePath': tempRoot.path,
+                        'status': 'idle',
+                      },
+                      'sideBranches': <Map<String, Object?>>[
+                        brDirect.toJson(),
+                        brSummary.toJson(),
+                      ],
+                      'entries': <Map<String, Object?>>[
+                        <String, Object?>{
+                          'id': 'u-root',
+                          'type': 'user_prompt',
+                          'timestamp': t0.toIso8601String(),
+                          'text': 'Root prompt',
+                        },
+                        <String, Object?>{
+                          'id': 'a-direct',
+                          'type': 'assistant_message',
+                          'timestamp': t0.toIso8601String(),
+                          'text': longReply,
+                          'isStreaming': false,
+                          'branchId': 'br-direct',
+                        },
+                        <String, Object?>{
+                          'id': 'sum-br-2',
+                          'type': 'assistant_message',
+                          'timestamp': t0.toIso8601String(),
+                          'text': '  Landed summary fallback  ',
+                          'isStreaming': false,
+                        },
+                      ],
+                    },
+                  });
+                  events.add(<String, Object?>{
+                    'type': 'session.branch.broadcast.result',
+                    'correlationId': id,
+                    'payload': <String, Object?>{
+                      'branches': <Map<String, Object?>>[
+                        brDirect.toJson(),
+                        brSummary.toJson(),
+                      ],
+                    },
+                  });
+                } else if (id != null) {
+                  events.add(<String, Object?>{
+                    'type': 'ack',
+                    'correlationId': id,
+                    'payload': const <String, Object?>{'ok': true},
+                  });
+                }
+              }),
+            );
+            return true;
+          },
+        );
+        addTearDown(bridge.dispose);
+
+        final wiredRegistry = AgentRegistry(
+          processRunner: const NoopProcessRunner(),
+          settingsService: settingsService,
+          database: database,
+        )..attachAcpdEngineBridge(bridge);
+        addTearDown(wiredRegistry.dispose);
+
+        late final SessionManager wiredManager;
+        final wiredApi = PolyglotLocalApiService(
+          workspaceService: workspaceService,
+          settingsService: settingsService,
+          agentRegistry: wiredRegistry,
+          getSessionManager: () => wiredManager,
+        );
+        addTearDown(wiredApi.dispose);
+
+        wiredManager = SessionManager(
+          processRunner: const NoopProcessRunner(),
+          eventBus: eventBus,
+          database: database,
+          agentRegistry: wiredRegistry,
+          acpdEngineBridge: bridge,
+        );
+        addTearDown(() async {
+          await wiredManager.closeAll();
+          wiredManager.dispose();
+        });
+
+        final ctrl = wiredManager.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: tempRoot.path,
+        );
+        activeSessionId = ctrl.state.id;
+
+        final waitedResp = await wiredApi.branchFanout(
+          sessionId: ctrl.state.id,
+          prompt: 'Compare approaches',
+          targets: <Map<String, Object?>>[
+            <String, Object?>{'agentProfileId': AgentPresets.agy().id},
+            <String, Object?>{'agentProfileId': AgentPresets.agy().id},
+          ],
+          waitForCompletion: true,
+        );
+        expect(waitedResp.statusCode, HttpStatus.ok);
+        expect(waitedResp.body['waitedForCompletion'], isTrue);
+        expect(waitedResp.body.containsKey('timedOut'), isFalse);
+        final projected = (waitedResp.body['branches']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(projected.length, 2);
+        expect(projected[0]['branchId'], 'br-direct');
+        expect(projected[0]['latestReplyPreview'], '${'x' * 500}…');
+        expect(projected[1]['branchId'], 'br-summary');
+        expect(projected[1]['latestReplyPreview'], 'Landed summary fallback');
+
+        final asyncResp = await wiredApi.branchFanout(
+          sessionId: ctrl.state.id,
+          prompt: 'Fire and forget',
+          targets: <Map<String, Object?>>[
+            <String, Object?>{'agentProfileId': AgentPresets.agy().id},
+          ],
+          waitForCompletion: false,
+        );
+        expect(asyncResp.statusCode, HttpStatus.ok);
+        final asyncBranches = (asyncResp.body['branches']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(asyncBranches.first.containsKey('latestReplyPreview'), isFalse);
+      },
+    );
+
+    test(
+      'waitForBranchesSettled deterministically handles streaming, thoughts, tool calls, null turnStatus, detached branches, and timeouts via FakeAsync',
+      () {
+        FakeAsync().run((async) {
+          final t0 = DateTime.utc(2026, 6, 1, 12, 0, 0);
+          final initial = SessionSnapshot(
+            id: 'sess-wait-fake-async',
+            agentProfileId: AgentPresets.agy().id,
+            workspacePath: tempRoot.path,
+            entries: <TranscriptEntry>[
+              UserPromptEntry(id: 'u1', timestamp: t0, text: 'Fanout'),
+            ],
+            entriesLoaded: true,
+            createdAt: t0,
+            updatedAt: t0,
+          );
+          final ctrl = SessionController.remote(
+            snapshot: initial,
+            profile: AgentPresets.agy(),
+            eventBus: eventBus,
+            remoteDelegate: RemoteSessionDelegate(
+              nodeId: 'node-test',
+              remoteSessionId: 'sess-wait-fake-async',
+              onSendPrompt: (
+                _, {
+                dispatchMode = 'normal',
+                attachments = const <ComposerAttachment>[],
+                workflowModeName,
+                configOverrides,
+                restoreConfigAfterTurn,
+                forceInterrupt = false,
+                Object? turnMeta,
+              }) async {},
+              onCancelTurn: () {},
+              onRespondToPermission: (_) {},
+              onSetConfigOption: ({configId, value, modelId, modeId}) async =>
+                  true,
+            ),
+          );
+          addTearDown(ctrl.dispose);
+
+          bool? settledTimedOut;
+          unawaited(
+            apiService
+                .waitForBranchesSettled(
+                  ctrl,
+                  const <String>{'br-a', 'br-b'},
+                  const Duration(seconds: 10),
+                )
+                .then((v) => settledTimedOut = v),
+          );
+
+          // 1. Branches absent -> still waiting.
+          async.elapse(const Duration(seconds: 1));
+          expect(settledTimedOut, isNull);
+
+          // 2. br-a active with null turnStatus and no assistant reply;
+          //    br-b active with incomplete ThoughtEntry.
+          ctrl.applyRemoteState(
+            initial.copyWith(
+              sideBranches: <SideBranch>[
+                SideBranch(
+                  branchId: 'br-a',
+                  anchorEntryId: 'u1',
+                  agentProfileId: AgentPresets.agy().id,
+                  status: SideBranchStatus.active,
+                  createdAt: t0,
+                ),
+                SideBranch(
+                  branchId: 'br-b',
+                  anchorEntryId: 'u1',
+                  agentProfileId: AgentPresets.agy().id,
+                  status: SideBranchStatus.active,
+                  turnStatus: BranchTurnStatus.idle,
+                  createdAt: t0,
+                ),
+              ],
+              entries: <TranscriptEntry>[
+                ...initial.entries,
+                ThoughtEntry(
+                  id: 'th-b',
+                  timestamp: t0,
+                  text: 'Thinking...',
+                  startedAt: t0,
+                  branchId: 'br-b',
+                ),
+              ],
+            ),
+          );
+          async.flushMicrotasks();
+          expect(settledTimedOut, isNull);
+
+          // 3. br-a has streaming assistant; br-b thought done but tool call inProgress.
+          ctrl.applyRemoteState(
+            ctrl.state.copyWith(
+              entries: <TranscriptEntry>[
+                initial.entries.single,
+                AssistantMessageEntry(
+                  id: 'a-a',
+                  timestamp: t0,
+                  text: 'Streaming...',
+                  isStreaming: true,
+                  branchId: 'br-a',
+                ),
+                ThoughtEntry(
+                  id: 'th-b',
+                  timestamp: t0,
+                  text: 'Done thinking',
+                  startedAt: t0,
+                  completedAt: t0.add(const Duration(seconds: 1)),
+                  branchId: 'br-b',
+                ),
+                ToolCallEntry(
+                  id: 'tc-b',
+                  timestamp: t0,
+                  toolCallId: 'tc-b-1',
+                  title: 'Running tool',
+                  status: ToolCallStatus.inProgress,
+                  branchId: 'br-b',
+                ),
+              ],
+            ),
+          );
+          async.flushMicrotasks();
+          expect(settledTimedOut, isNull);
+
+          // 4. br-a finishes streaming (even with null turnStatus, assistant entry present);
+          //    br-b transitions to detached -> settles immediately with timedOut == false.
+          ctrl.applyRemoteState(
+            ctrl.state.copyWith(
+              sideBranches: <SideBranch>[
+                ctrl.state.sideBranches[0],
+                ctrl.state.sideBranches[1].copyWith(
+                  status: SideBranchStatus.detached,
+                ),
+              ],
+              entries: <TranscriptEntry>[
+                initial.entries.single,
+                AssistantMessageEntry(
+                  id: 'a-a',
+                  timestamp: t0,
+                  text: 'Complete reply',
+                  isStreaming: false,
+                  branchId: 'br-a',
+                ),
+              ],
+            ),
+          );
+          async.flushMicrotasks();
+          expect(settledTimedOut, isFalse);
+
+          // 5. Missing branch expires cleanly at exact timeout boundary.
+          bool? missingTimedOut;
+          unawaited(
+            apiService
+                .waitForBranchesSettled(
+                  ctrl,
+                  const <String>{'br-never-appears'},
+                  const Duration(seconds: 5),
+                )
+                .then((v) => missingTimedOut = v),
+          );
+          async.elapse(const Duration(seconds: 4));
+          expect(missingTimedOut, isNull);
+          async.elapse(const Duration(seconds: 1));
+          expect(missingTimedOut, isTrue);
+        });
+      },
+    );
+
+    test(
+      'readSession serializes all transcript entry variants and applies deterministic truncation',
+      () async {
+        const sessionId = 'sess-transcript-serialize-contract';
+        final t0 = DateTime.utc(2026, 6, 1, 13, 0, 0);
+        final longText = 'z' * 400;
+        final seeded = SessionSnapshot(
+          id: sessionId,
+          agentProfileId: AgentPresets.agy().id,
+          workspacePath: tempRoot.path,
+          title: 'Serialization Contract',
+          status: SessionStatus.idle,
+          activityState: AgentActivityState.done,
+          entries: <TranscriptEntry>[
+            UserPromptEntry(
+              id: 'e-user',
+              timestamp: t0,
+              text: longText,
+              isSteered: true,
+              sourceSessionId: 'sess-parent',
+              sourceSessionTitle: 'Parent Session',
+              delegationDepth: 2,
+            ),
+            ThoughtEntry(
+              id: 'e-thought',
+              timestamp: t0.add(const Duration(seconds: 1)),
+              text: longText,
+              startedAt: t0.add(const Duration(seconds: 1)),
+              completedAt: t0.add(const Duration(seconds: 2)),
+              agentId: AgentPresets.agy().id,
+            ),
+            ProviderHandoffEntry(
+              id: 'e-handoff',
+              timestamp: t0.add(const Duration(seconds: 3)),
+              fromAgentId: 'codex',
+              toAgentId: AgentPresets.agy().id,
+              toAgentName: 'Antigravity',
+              toModelLabel: 'Gemini 4 Neon',
+              summaryNote: 'Switching for deep analysis',
+            ),
+            CompactionEntry(
+              id: 'e-compact',
+              timestamp: t0.add(const Duration(seconds: 4)),
+              status: CompactionStatus.completed,
+              trigger: CompactionTrigger.auto,
+              summary: 'Compacted earlier turns',
+              tokensBefore: 120000,
+              tokensAfter: 35000,
+            ),
+            ChildCompletionEntry(
+              id: 'e-child',
+              timestamp: t0.add(const Duration(seconds: 5)),
+              childSessionId: 'sess-child-9',
+              childTitle: 'Audit Worker',
+              sourceNodeId: 'node-a',
+              status: ChildCompletionStatus.failed,
+              error: 'Exit code 1',
+            ),
+            LocalShellEntry(
+              id: 'e-shell-private',
+              timestamp: t0.add(const Duration(seconds: 6)),
+              command: 'secret-cmd',
+              workingDirectory: tempRoot.path,
+              stdout: 'hidden',
+              exitCode: 0,
+              sharedWithAgent: false,
+            ),
+            LocalShellEntry(
+              id: 'e-shell-shared',
+              timestamp: t0.add(const Duration(seconds: 7)),
+              command: 'echo hi',
+              workingDirectory: tempRoot.path,
+              stdout: longText,
+              exitCode: 0,
+              sharedWithAgent: true,
+            ),
+            ToolCallEntry(
+              id: 'e-tool',
+              timestamp: t0.add(const Duration(seconds: 8)),
+              toolCallId: 'tc-9',
+              title: 'Run tests',
+              kind: 'execute',
+              status: ToolCallStatus.completed,
+              rawOutput: longText,
+            ),
+            AssistantMessageEntry(
+              id: 'e-asst',
+              timestamp: t0.add(const Duration(seconds: 9)),
+              text: longText,
+              isStreaming: false,
+              agentId: AgentPresets.agy().id,
+              modelLabel: 'Gemini 4 Neon',
+            ),
+          ],
+          createdAt: t0,
+          updatedAt: t0,
+        );
+        database.saveSession(seeded);
+        sessionManager.restoreFromDatabase();
+
+        final resp = await apiService.readSession(
+          sessionId: sessionId,
+          includeThoughts: true,
+          includeToolOutput: true,
+          maxCharsPerEntry: 300,
+        );
+        expect(resp.statusCode, HttpStatus.ok);
+        final entries = (resp.body['entries']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+
+        // Private LocalShellEntry must be omitted; remaining 8 entries serialized.
+        expect(entries.map((e) => e['id']).toList(), <String>[
+          'e-user',
+          'e-thought',
+          'e-handoff',
+          'e-compact',
+          'e-child',
+          'e-shell-shared',
+          'e-tool',
+          'e-asst',
+        ]);
+
+        final expectedTruncated = '${'z' * 300}\n…[truncated]';
+        expect(entries[0]['type'], 'user_prompt');
+        expect(entries[0]['text'], expectedTruncated);
+        expect(entries[0]['truncated'], isTrue);
+        expect(entries[0]['isSteered'], isTrue);
+        expect(entries[0]['sourceSessionId'], 'sess-parent');
+        expect(entries[0]['delegationDepth'], 2);
+
+        expect(entries[1]['type'], 'thought');
+        expect(entries[1]['text'], expectedTruncated);
+        expect(entries[1]['truncated'], isTrue);
+
+        expect(entries[2]['type'], 'provider_handoff');
+        expect(entries[2]['fromAgentId'], 'codex');
+        expect(entries[2]['toAgentName'], 'Antigravity');
+        expect(entries[2]['summaryNote'], 'Switching for deep analysis');
+
+        expect(entries[3]['type'], 'compaction');
+        expect(entries[3]['status'], 'completed');
+        expect(entries[3]['trigger'], 'auto');
+        expect(entries[3]['tokensBefore'], 120000);
+        expect(entries[3]['tokensAfter'], 35000);
+
+        expect(entries[4]['type'], 'child_completion');
+        expect(entries[4]['status'], 'failed');
+        expect(entries[4]['error'], 'Exit code 1');
+
+        expect(entries[5]['type'], 'local_shell');
+        expect(entries[5]['command'], 'echo hi');
+        expect(entries[5]['output'], expectedTruncated);
+        expect(entries[5]['outputTruncated'], isTrue);
+
+        expect(entries[6]['type'], 'tool_call');
+        expect(entries[6]['output'], expectedTruncated);
+        expect(entries[6]['truncated'], isTrue);
+
+        expect(entries[7]['type'], 'assistant_message');
+        expect(entries[7]['text'], expectedTruncated);
+        expect(entries[7]['truncated'], isTrue);
       },
     );
   });
