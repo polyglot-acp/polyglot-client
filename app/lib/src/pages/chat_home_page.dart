@@ -1,0 +1,320 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:yingzao_ui/yingzao_ui.dart';
+
+import '../shell/chat_shell_controller.dart';
+
+/// Thin Desktop chat page: binds [ChatShellController] view models into
+/// `yingzao_ui` widgets and handles Desktop keyboard submit (`Enter` / `Shift+Enter`).
+class ChatHomePage extends StatefulWidget {
+  const ChatHomePage({super.key, required this.controller});
+
+  final ChatShellController controller;
+
+  @override
+  State<ChatHomePage> createState() => _ChatHomePageState();
+}
+
+class _ChatHomePageState extends State<ChatHomePage> {
+  final TextEditingController _promptController = TextEditingController();
+  late final TextEditingController _workspaceController;
+  late final FocusNode _promptFocusNode;
+  String _selectedNewProvider = 'agy';
+
+  @override
+  void initState() {
+    super.initState();
+    _workspaceController = TextEditingController(
+      text: widget.controller.state.workspacePath,
+    );
+    _promptFocusNode = FocusNode(onKeyEvent: _handleComposerKey);
+    widget.controller.addListener(_syncWorkspaceField);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncWorkspaceField);
+    _promptController.dispose();
+    _workspaceController.dispose();
+    _promptFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _syncWorkspaceField() {
+    final path = widget.controller.state.workspacePath;
+    if (path.isNotEmpty && _workspaceController.text.isEmpty) {
+      _workspaceController.text = path;
+    }
+  }
+
+  KeyEventResult _handleComposerKey(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.enter &&
+        !HardwareKeyboard.instance.isShiftPressed) {
+      _submitPrompt();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _submitPrompt() {
+    final text = _promptController.text;
+    if (text.trim().isEmpty) return;
+    _promptController.clear();
+    widget.controller.sendPrompt(text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final state = widget.controller.state;
+        final scheme = Theme.of(context).colorScheme;
+        final canSend =
+            state.engineConnected &&
+            state.status != ChatSessionStatus.opening &&
+            state.status != ChatSessionStatus.running &&
+            state.status != ChatSessionStatus.awaitingHook;
+
+        return Scaffold(
+          body: Row(
+            children: [
+              _SessionSidebar(
+                state: state,
+                selectedProvider: _selectedNewProvider,
+                workspaceController: _workspaceController,
+                onProviderChanged: (id) {
+                  setState(() => _selectedNewProvider = id);
+                  widget.controller.setDraftProvider(id);
+                },
+                onWorkspaceChanged: widget.controller.setDraftWorkspace,
+                onNewChat: () => widget.controller.createNewSession(
+                  providerId: _selectedNewProvider,
+                  workspacePath: _workspaceController.text,
+                ),
+                onSelectSession: widget.controller.selectSession,
+              ),
+              VerticalDivider(
+                width: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.35),
+              ),
+              Expanded(
+                child: Column(
+                  children: [
+                    _TopHeaderBar(state: state),
+                    if (state.statusNotice != null &&
+                        state.statusNotice!.isNotEmpty)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 8,
+                        ),
+                        color: scheme.errorContainer.withValues(alpha: 0.45),
+                        child: Text(
+                          state.statusNotice!,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: scheme.onErrorContainer,
+                          ),
+                        ),
+                      ),
+                    Expanded(
+                      child: ChatTranscriptView(
+                        completedBlocks: state.completedBlocks,
+                        liveTailText: state.liveTailText,
+                        pendingHooks: state.pendingHooks,
+                        status: state.status,
+                        onResolveHook: widget.controller.resolveHook,
+                      ),
+                    ),
+                    ChatComposer(
+                      controller: _promptController,
+                      focusNode: _promptFocusNode,
+                      enabled: canSend,
+                      canCancel: state.canCancel,
+                      onSend: _submitPrompt,
+                      onCancel: widget.controller.cancelActiveTurn,
+                      hintText: state.engineConnected
+                          ? 'Message ${state.activeProviderId} (Enter to send, Shift+Enter for newline)...'
+                          : 'Waiting for yingzao-acpd...',
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _SessionSidebar extends StatelessWidget {
+  const _SessionSidebar({
+    required this.state,
+    required this.selectedProvider,
+    required this.workspaceController,
+    required this.onProviderChanged,
+    required this.onWorkspaceChanged,
+    required this.onNewChat,
+    required this.onSelectSession,
+  });
+
+  final ChatViewState state;
+  final String selectedProvider;
+  final TextEditingController workspaceController;
+  final ValueChanged<String> onProviderChanged;
+  final ValueChanged<String> onWorkspaceChanged;
+  final VoidCallback onNewChat;
+  final ValueChanged<String> onSelectSession;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      width: 248,
+      child: ColoredBox(
+        color: scheme.surfaceContainerLow,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 16, 14, 10),
+              child: Text(
+                'Polyglot Yingzao',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: scheme.onSurface,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: SegmentedButton<String>(
+                segments: const <ButtonSegment<String>>[
+                  ButtonSegment<String>(value: 'agy', label: Text('agy')),
+                  ButtonSegment<String>(value: 'codex', label: Text('codex')),
+                ],
+                selected: <String>{selectedProvider},
+                onSelectionChanged: (s) => onProviderChanged(s.first),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+              child: TextField(
+                controller: workspaceController,
+                onChanged: onWorkspaceChanged,
+                style: const TextStyle(fontSize: 11.5),
+                decoration: const InputDecoration(
+                  labelText: 'Workspace CWD',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: FilledButton.tonal(
+                onPressed:
+                    state.engineConnected &&
+                        state.status != ChatSessionStatus.opening &&
+                        state.status != ChatSessionStatus.running &&
+                        state.status != ChatSessionStatus.awaitingHook
+                    ? onNewChat
+                    : null,
+                child: const Text('+ New Chat'),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Divider(height: 1, color: scheme.outlineVariant.withValues(alpha: 0.3)),
+            Expanded(
+              child: ListView.builder(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                itemCount: state.sessions.length,
+                itemBuilder: (context, index) {
+                  final item = state.sessions[index];
+                  final selected = item.sessionId == state.activeSessionId;
+                  return ListTile(
+                    dense: true,
+                    selected: selected,
+                    selectedTileColor: scheme.primaryContainer.withValues(alpha: 0.35),
+                    title: Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    subtitle: Text(
+                      '${item.providerId} · ${item.status.name}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurface.withValues(alpha: 0.55),
+                      ),
+                    ),
+                    onTap: () => onSelectSession(item.sessionId),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TopHeaderBar extends StatelessWidget {
+  const _TopHeaderBar({required this.state});
+
+  final ChatViewState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      height: 48,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.35)),
+        ),
+      ),
+      child: Row(
+        children: [
+          Text(
+            state.activeTitle,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(width: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: scheme.secondaryContainer.withValues(alpha: 0.5),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              '${state.activeProviderId} · ${state.status.name}',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: scheme.onSecondaryContainer,
+              ),
+            ),
+          ),
+          const Spacer(),
+          Text(
+            state.workspacePath,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: scheme.onSurface.withValues(alpha: 0.5),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
