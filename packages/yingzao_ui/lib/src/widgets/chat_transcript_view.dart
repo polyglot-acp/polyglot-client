@@ -5,6 +5,7 @@ import '../model/chat_view_models.dart';
 import 'link_inspector_overlay.dart';
 import 'markdown/markdown_document.dart';
 import 'theme/yingzao_theme.dart';
+import 'uniform_selection_text.dart';
 
 typedef ScrollOffsetChangedCallback = void Function(double offset);
 
@@ -363,14 +364,16 @@ class _UserPromptCard extends StatelessWidget {
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 11, 14, 11),
-                child: Text(
-                  text,
-                  strutStyle: const StrutStyle(height: 1.62),
-                  style: palette.proseStyle(
-                    fontSize: 14.5,
-                    color: palette.textPrimary,
-                    height: 1.62,
+                child: UniformSelectionRichText(
+                  TextSpan(
+                    text: text,
+                    style: palette.proseStyle(
+                      fontSize: 14.5,
+                      color: palette.textPrimary,
+                      height: 1.62,
+                    ),
                   ),
+                  strutStyle: const StrutStyle(height: 1.62),
                 ),
               ),
             ),
@@ -423,85 +426,93 @@ class _AssistantDocumentBlockState extends State<_AssistantDocumentBlock> {
         children: <Widget>[
           MarkdownDocument(markdown: widget.block.text),
           const SizedBox(height: 10),
-          // Quiet K01 telemetry footer (real measured data only; zero fake tokens).
-          AnimatedOpacity(
-            opacity: _hovered || _copied ? 0.95 : 0.58,
-            duration: const Duration(milliseconds: 120),
-            child: Container(
-              padding: const EdgeInsets.only(top: 6),
-              decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: palette.hairline, width: 0.7)),
-              ),
-              child: Row(
-                children: <Widget>[
-                  if (providerId != null && providerId.isNotEmpty) ...<Widget>[
-                    YingzaoProviderMark(providerId: providerId, size: 12),
-                    const SizedBox(width: 6),
-                    Text(
-                      switch (providerId.toLowerCase()) {
-                        'agy' || 'antigravity' => 'Antigravity',
-                        'codex' => 'Codex',
-                        _ => providerId,
-                      },
-                      style: palette.monoStyle(
-                        fontSize: 11,
-                        color: palette.textMuted,
-                        height: 1.15,
-                      ),
-                    ),
-                  ],
-                  if (durationLabel != null) ...<Widget>[
-                    if (providerId != null && providerId.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 7),
-                        child: Text(
-                          '·',
-                          style: palette.monoStyle(
-                            fontSize: 11,
-                            color: palette.textMuted,
-                          ),
+          // Quiet K01 telemetry footer (real measured data only; excluded from
+          // transcript text selection so copy grabs prose cleanly).
+          SelectionContainer.disabled(
+            child: AnimatedOpacity(
+              opacity: _hovered || _copied ? 0.95 : 0.58,
+              duration: const Duration(milliseconds: 120),
+              child: Container(
+                padding: const EdgeInsets.only(top: 6),
+                decoration: BoxDecoration(
+                  border: Border(
+                    top: BorderSide(color: palette.hairline, width: 0.7),
+                  ),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    if (providerId != null &&
+                        providerId.isNotEmpty) ...<Widget>[
+                      YingzaoProviderMark(providerId: providerId, size: 12),
+                      const SizedBox(width: 6),
+                      Text(
+                        switch (providerId.toLowerCase()) {
+                          'agy' || 'antigravity' => 'Antigravity',
+                          'codex' => 'Codex',
+                          _ => providerId,
+                        },
+                        style: palette.monoStyle(
+                          fontSize: 11,
+                          color: palette.textMuted,
+                          height: 1.15,
                         ),
                       ),
-                    Text(
-                      durationLabel,
-                      style: palette.monoStyle(
-                        fontSize: 11,
-                        color: palette.textMuted,
+                    ],
+                    if (durationLabel != null) ...<Widget>[
+                      if (providerId != null && providerId.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 7),
+                          child: Text(
+                            '·',
+                            style: palette.monoStyle(
+                              fontSize: 11,
+                              color: palette.textMuted,
+                            ),
+                          ),
+                        ),
+                      Text(
+                        durationLabel,
+                        style: palette.monoStyle(
+                          fontSize: 11,
+                          color: palette.textMuted,
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    InkWell(
+                      onTap: _copyMarkdown,
+                      borderRadius: BorderRadius.circular(4),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              _copied
+                                  ? Icons.check_rounded
+                                  : Icons.copy_rounded,
+                              size: 12.5,
+                              color: _copied ? palette.ok : palette.textMuted,
+                            ),
+                            if (_copied) ...<Widget>[
+                              const SizedBox(width: 4),
+                              Text(
+                                'Copied',
+                                style: palette.monoStyle(
+                                  fontSize: 10.5,
+                                  color: palette.ok,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
                     ),
                   ],
-                  const Spacer(),
-                  InkWell(
-                    onTap: _copyMarkdown,
-                    borderRadius: BorderRadius.circular(4),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 2,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(
-                            _copied ? Icons.check_rounded : Icons.copy_rounded,
-                            size: 12.5,
-                            color: _copied ? palette.ok : palette.textMuted,
-                          ),
-                          if (_copied) ...<Widget>[
-                            const SizedBox(width: 4),
-                            Text(
-                              'Copied',
-                              style: palette.monoStyle(
-                                fontSize: 10.5,
-                                color: palette.ok,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -529,14 +540,16 @@ class _LiveTailBlock extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  text,
-                  strutStyle: const StrutStyle(height: 1.68),
-                  style: palette.proseStyle(
-                    fontSize: 14.5,
-                    color: palette.textPrimary,
-                    height: 1.68,
+                UniformSelectionRichText(
+                  TextSpan(
+                    text: text,
+                    style: palette.proseStyle(
+                      fontSize: 14.5,
+                      color: palette.textPrimary,
+                      height: 1.68,
+                    ),
                   ),
+                  strutStyle: const StrutStyle(height: 1.68),
                 ),
                 const SizedBox(height: 8),
                 Row(
