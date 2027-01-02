@@ -11,12 +11,12 @@ Mandatory engineering charter for contributors and coding agents working on **Po
 ## 2. Architecture Gate & Anti-Inertia Discipline (Seek Truth)
 
 - **CI-Enforced Boundaries (`tool/check_arch.dart` + `.github/workflows/yingzao-ci.yml`)**:
-  - **`packages/yingzao_ui`**: Pure shared presentation layer — ZERO `polyglot_core`, `sqlite3`, `dart:io`, or unapproved dependencies; one-way `src/model/` (no widget imports) ← `src/widgets/`; `export`-only barrel `lib/yingzao_ui.dart` with no internal back-imports.
+  - **`packages/yingzao_ui`**: Shared presentation layer under an approved closed dependency budget (`flutter`, `material_ui`, `flutter_test`, `flutter_lints`; zero `path`/`git` deps, zero `dart:io`); one-way `src/model/` (only `foundation.dart`) ← `src/widgets/`; declaration-free `export`-only barrels (`lib/yingzao_ui.dart` and model-only `lib/models.dart`) with no internal back-imports.
   - **`app` (`polyglot_yingzao_desktop`)**:
-    - `app/lib/src/shell/`: Owns `LedgerStore` + `LocalEngineClient` + view-model projection; ZERO Flutter widget libraries (`material_ui`, `material.dart`, `widgets.dart`, `cupertino.dart`) and ZERO `src/pages/` imports.
-    - `app/lib/src/pages/`: Thin Desktop UI & keyboard/window gestures; ZERO `polyglot_core`, `sqlite3`, or `dart:io` imports.
+    - `app/lib/src/shell/`: Owns `LedgerStore` + `LocalEngineClient` + view-model projection; may import `package:yingzao_ui/models.dart` and `package:flutter/foundation.dart` only — ZERO Flutter widget libraries (`material_ui`, `material.dart`, `widgets.dart`, `cupertino.dart`), ZERO `yingzao_ui.dart` widget barrel, and ZERO `src/pages/` imports.
+    - `app/lib/src/pages/`: Thin Desktop UI & keyboard/window gestures; ZERO `polyglot_core`, `sqlite3`, `dart:io`, or `yingzao_ui/src/` imports.
     - Zero direct `sqlite3` dependency in `app/pubspec.yaml` or `app/lib/`.
-  - **Zero handwritten `part` / `part of`**, **zero cycles**, and **zero external `package:` re-exports** from `lib/src/` in both packages.
+  - **Zero handwritten `part` / `part of`**, **zero cycles**, and **zero external `package:` or `dart:*` SDK re-exports** in both packages.
 - **Review-Enforced Boundaries**:
   - `packages/yingzao_ui` owns mechanisms only (block rendering, frozen completed blocks via `RepaintBoundary`, live tail block, approval cards). Platform gestures, shortcuts, and window controls stay in `app/lib/src/pages/`. Never branch on platform inside `yingzao_ui`.
   - Approval UI MUST submit the provider's exact `optionId` verbatim (never substitute `kind`).

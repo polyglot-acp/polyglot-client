@@ -2,7 +2,7 @@
 
 Ground-up, zero-compatibility Flutter Desktop thin shell and shared presentation layer for **Polyglot Yingzao (*营造*)**.
 
-> **Branch & Isolation Notice (`yingzao/main`)**: This branch is a clean orphan mainline isolated from legacy `main`. It installs and runs side-by-side as **Polyglot Yingzao** with an isolated local data directory (`%LOCALAPPDATA%\PolyglotYingzao`), leaving legacy Desktop clients and their data completely untouched.
+> **Branch & Isolation Notice (`yingzao/main`)**: This branch is a clean orphan mainline separated from legacy `main` (Git blocks default merges across unrelated histories). It builds as **Polyglot Yingzao** (`polyglot_yingzao_desktop.exe`) and is designed to store local state in an isolated directory (`%LOCALAPPDATA%\PolyglotYingzao`), leaving legacy Desktop installs and data untouched.
 
 ## Ecosystem Panorama
 
@@ -25,18 +25,18 @@ flowchart TB
 
 To guarantee true UI/state decoupling ("dual-unplug") and prevent Desktop UI from turning back into a second state machine, [`tool/check_arch.dart`](tool/check_arch.dart) parses `pubspec.yaml` (via `package:yaml`) and every Dart AST under `packages/yingzao_ui/lib/` and `app/lib/` (via `package:analyzer`) in [`.github/workflows/yingzao-ci.yml`](.github/workflows/yingzao-ci.yml):
 
-1. **Dual-Unplug Isolation (`packages/yingzao_ui`)**:
-   - **Purpose**: The shared presentation layer MUST compile and render standalone against synthetic streaming data with `polyglot_core` completely absent.
-   - CI blocks `polyglot_core`, `sqlite3`, platform plugins, `dart:io`, and app imports from `packages/yingzao_ui` (both `pubspec.yaml` and Dart AST).
-   - Inside `packages/yingzao_ui/lib/src/`, `model/` holds pure immutable view models (only `package:flutter/foundation.dart`, zero widget imports) and `widgets/` holds presentation mechanisms (`model/` ← `widgets/`).
+1. **Static Dual-Unplug Isolation (`packages/yingzao_ui`)**:
+   - **Purpose**: Keeps the shared presentation layer statically decoupled from `polyglot_core` and OS I/O so it can render standalone against synthetic streams (live dual-unplug rendering is verified separately on real builds).
+   - CI enforces a closed presentation dependency budget (`flutter`, `material_ui`, `flutter_test`, `flutter_lints`; zero `path`/`git` deps) and blocks `dart:io` from `packages/yingzao_ui`.
+   - Public barrels (`lib/yingzao_ui.dart` and `lib/models.dart`) must contain only `library;` and `export` directives with zero top-level declarations; `lib/models.dart` may only export from `lib/src/model/` (zero widget imports).
 2. **UI Pages Never Touch Core or OS I/O (`app/lib/src/pages/`)**:
-   - **Purpose**: Forces Desktop pages to stay pure projections + intent dispatchers — pages read view models from `app/lib/src/shell/` and call intent methods (`sendPrompt`, `resolveHook`, `cancelTurn`), never importing `polyglot_core`, `sqlite3`, or `dart:io`.
+   - **Purpose**: Forces Desktop pages to stay pure projections + intent dispatchers — pages read view models from `app/lib/src/shell/` and call intent methods (`sendPrompt`, `resolveHook`, `cancelTurn`), never importing `polyglot_core`, `sqlite3`, `dart:io`, or `yingzao_ui/src/` internals.
 3. **Shell Controller Never Imports Widget Trees (`app/lib/src/shell/`)**:
-   - **Purpose**: Keeps `LedgerStore` / `LocalEngineClient` orchestration cleanly separated from Flutter widgets (`app/lib/src/shell/` may only import `package:flutter/foundation.dart`, never `material.dart` / `widgets.dart` / `pages/`).
+   - **Purpose**: Keeps `LedgerStore` / `LocalEngineClient` orchestration cleanly separated from Flutter widgets (`app/lib/src/shell/` may only import `package:flutter/foundation.dart` and `package:yingzao_ui/models.dart`, never `material_ui`, widget libraries, `yingzao_ui.dart`, or `pages/`).
 4. **Zero Direct `sqlite3` in Desktop Shell**:
    - **Purpose**: All persistence flows strictly through `polyglot_core`'s single-writer `LedgerStore`.
-5. **Zero Handwritten `part`/`part of`, Zero Cycles, Zero External Re-Exports**:
-   - **Purpose**: Preserves Dart's per-library `_private` boundary so split files cannot share mutable private fields or smuggle forbidden packages past layer walls.
+5. **Zero Handwritten `part`/`part of`, Zero Cycles, Zero External/SDK Re-Exports**:
+   - **Purpose**: Preserves Dart's per-library `_private` boundary and bans re-exporting external packages or `dart:*` SDK libraries (preventing `shell` from smuggling `dart:io` into `pages`).
 
 > **Review-enforced boundaries**: Keeping `packages/yingzao_ui` strictly focused on rendering mechanisms (no platform gestures or `Platform.is*` branching) and forwarding raw ACP approval `optionId` values verbatim are verified in independent code review.
 
