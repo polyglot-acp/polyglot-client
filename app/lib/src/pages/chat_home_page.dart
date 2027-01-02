@@ -51,17 +51,26 @@ class _ChatHomePageState extends State<ChatHomePage> {
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.enter &&
         !HardwareKeyboard.instance.isShiftPressed) {
+      // Let active IME composition (e.g. Chinese/Japanese input) consume Enter.
+      final composing = _promptController.value.composing;
+      if (composing.isValid && !composing.isCollapsed) {
+        return KeyEventResult.ignored;
+      }
       _submitPrompt();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
 
-  void _submitPrompt() {
-    final text = _promptController.text;
-    if (text.trim().isEmpty) return;
-    _promptController.clear();
-    widget.controller.sendPrompt(text);
+  Future<void> _submitPrompt() async {
+    final draft = _promptController.text;
+    if (draft.trim().isEmpty) return;
+    final sent = await widget.controller.sendPrompt(draft);
+    if (!mounted) return;
+    // Preserve draft on any validation, launch, or cold-resume failure.
+    if (sent && _promptController.text == draft) {
+      _promptController.clear();
+    }
   }
 
   @override

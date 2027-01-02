@@ -44,9 +44,13 @@ List<ProviderLaunchConfig> builtInProviders() {
 
 ProviderLaunchConfig resolveProvider(String providerId) {
   final all = builtInProviders();
-  return all.firstWhere(
-    (p) => p.id == providerId,
-    orElse: () => all.first,
+  for (final provider in all) {
+    if (provider.id == providerId) return provider;
+  }
+  throw ArgumentError.value(
+    providerId,
+    'providerId',
+    'Unsupported ACP provider',
   );
 }
 
