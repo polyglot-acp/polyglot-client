@@ -37,6 +37,14 @@ class _ChatTranscriptViewState extends State<ChatTranscriptView> {
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
+    if (widget.completedBlocks.isNotEmpty ||
+        widget.liveTailText.isNotEmpty ||
+        widget.pendingHooks.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_scrollController.hasClients) return;
+        _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+      });
+    }
   }
 
   @override

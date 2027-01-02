@@ -19,7 +19,12 @@ class _ChatHomePageState extends State<ChatHomePage> {
   final TextEditingController _promptController = TextEditingController();
   late final TextEditingController _workspaceController;
   late final FocusNode _promptFocusNode;
+  final Map<String, String> _draftsBySession = <String, String>{};
+  String? _lastTrackedSessionKey;
+  bool _preserveBlankDraftOnCreate = false;
   String _selectedNewProvider = 'agy';
+
+  String _sessionDraftKey(String? sessionId) => sessionId ?? '__new__';
 
   @override
   void initState() {
@@ -27,23 +32,55 @@ class _ChatHomePageState extends State<ChatHomePage> {
     _workspaceController = TextEditingController(
       text: widget.controller.state.workspacePath,
     );
+    _lastTrackedSessionKey = _sessionDraftKey(
+      widget.controller.state.activeSessionId,
+    );
     _promptFocusNode = FocusNode(onKeyEvent: _handleComposerKey);
-    widget.controller.addListener(_syncWorkspaceField);
+    widget.controller.addListener(_onControllerChanged);
   }
 
   @override
   void dispose() {
-    widget.controller.removeListener(_syncWorkspaceField);
+    widget.controller.removeListener(_onControllerChanged);
     _promptController.dispose();
     _workspaceController.dispose();
     _promptFocusNode.dispose();
     super.dispose();
   }
 
-  void _syncWorkspaceField() {
+  void _onControllerChanged() {
     final path = widget.controller.state.workspacePath;
     if (path.isNotEmpty && _workspaceController.text.isEmpty) {
       _workspaceController.text = path;
+    }
+    final nextKey = _sessionDraftKey(widget.controller.state.activeSessionId);
+    if (nextKey != _lastTrackedSessionKey) {
+      final prevKey = _lastTrackedSessionKey;
+      _lastTrackedSessionKey = nextKey;
+      // When transitioning from the blank landing screen (`__new__`) into a
+      // newly created session (via Send or New Chat), keep the current composer
+      // text so `_submitPrompt` can clear on success or preserve on failure,
+      // and New Chat does not strand a blank-page draft in an unreachable key.
+      if (_preserveBlankDraftOnCreate && prevKey == '__new__') {
+        return;
+      }
+      // Single writer for per-session drafts: persist the outgoing session's
+      // unsent text (skipping unreachable `__new__`) and restore the target's.
+      if (prevKey != null && prevKey != '__new__') {
+        final outgoing = _promptController.text;
+        if (outgoing.isEmpty) {
+          _draftsBySession.remove(prevKey);
+        } else {
+          _draftsBySession[prevKey] = outgoing;
+        }
+      }
+      final restored = _draftsBySession[nextKey] ?? '';
+      if (_promptController.text != restored) {
+        _promptController.value = TextEditingValue(
+          text: restored,
+          selection: TextSelection.collapsed(offset: restored.length),
+        );
+      }
     }
   }
 
@@ -65,11 +102,36 @@ class _ChatHomePageState extends State<ChatHomePage> {
   Future<void> _submitPrompt() async {
     final draft = _promptController.text;
     if (draft.trim().isEmpty) return;
-    final sent = await widget.controller.sendPrompt(draft);
+    final keyBefore = _sessionDraftKey(widget.controller.state.activeSessionId);
+    _preserveBlankDraftOnCreate = true;
+    final bool sent;
+    try {
+      sent = await widget.controller.sendPrompt(draft);
+    } finally {
+      _preserveBlankDraftOnCreate = false;
+    }
     if (!mounted) return;
     // Preserve draft on any validation, launch, or cold-resume failure.
-    if (sent && _promptController.text == draft) {
-      _promptController.clear();
+    if (sent) {
+      _draftsBySession.remove(keyBefore);
+      final keyAfter = _sessionDraftKey(widget.controller.state.activeSessionId);
+      _draftsBySession.remove(keyAfter);
+      if (_promptController.text == draft) {
+        _promptController.clear();
+      }
+    }
+  }
+
+  Future<void> _createNewChat() async {
+    final fromBlank = widget.controller.state.activeSessionId == null;
+    if (fromBlank) _preserveBlankDraftOnCreate = true;
+    try {
+      await widget.controller.createNewSession(
+        providerId: _selectedNewProvider,
+        workspacePath: _workspaceController.text,
+      );
+    } finally {
+      if (fromBlank) _preserveBlankDraftOnCreate = false;
     }
   }
 
@@ -98,11 +160,9 @@ class _ChatHomePageState extends State<ChatHomePage> {
                   widget.controller.setDraftProvider(id);
                 },
                 onWorkspaceChanged: widget.controller.setDraftWorkspace,
-                onNewChat: () => widget.controller.createNewSession(
-                  providerId: _selectedNewProvider,
-                  workspacePath: _workspaceController.text,
-                ),
+                onNewChat: _createNewChat,
                 onSelectSession: widget.controller.selectSession,
+                onLoadMoreSessions: widget.controller.loadMoreSessions,
               ),
               VerticalDivider(
                 width: 1,
@@ -131,6 +191,9 @@ class _ChatHomePageState extends State<ChatHomePage> {
                       ),
                     Expanded(
                       child: ChatTranscriptView(
+                        key: ValueKey<String>(
+                          state.activeSessionId ?? '__empty__',
+                        ),
                         completedBlocks: state.completedBlocks,
                         liveTailText: state.liveTailText,
                         pendingHooks: state.pendingHooks,
@@ -169,6 +232,7 @@ class _SessionSidebar extends StatelessWidget {
     required this.onWorkspaceChanged,
     required this.onNewChat,
     required this.onSelectSession,
+    required this.onLoadMoreSessions,
   });
 
   final ChatViewState state;
@@ -178,6 +242,7 @@ class _SessionSidebar extends StatelessWidget {
   final ValueChanged<String> onWorkspaceChanged;
   final VoidCallback onNewChat;
   final ValueChanged<String> onSelectSession;
+  final VoidCallback onLoadMoreSessions;
 
   @override
   Widget build(BuildContext context) {
@@ -218,7 +283,7 @@ class _SessionSidebar extends StatelessWidget {
                 onChanged: onWorkspaceChanged,
                 style: const TextStyle(fontSize: 11.5),
                 decoration: const InputDecoration(
-                  labelText: 'Workspace CWD',
+                  labelText: 'New chat workspace CWD',
                   isDense: true,
                   border: OutlineInputBorder(),
                 ),
@@ -242,8 +307,21 @@ class _SessionSidebar extends StatelessWidget {
             Expanded(
               child: ListView.builder(
                 padding: const EdgeInsets.symmetric(vertical: 6),
-                itemCount: state.sessions.length,
+                itemCount:
+                    state.sessions.length + (state.hasMoreSessions ? 1 : 0),
                 itemBuilder: (context, index) {
+                  if (index >= state.sessions.length) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: OutlinedButton(
+                        onPressed: onLoadMoreSessions,
+                        child: const Text('Load more'),
+                      ),
+                    );
+                  }
                   final item = state.sessions[index];
                   final selected = item.sessionId == state.activeSessionId;
                   return ListTile(

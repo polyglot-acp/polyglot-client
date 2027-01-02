@@ -14,6 +14,9 @@ const Duration _kLiveCoalesceWindow = Duration(milliseconds: 16);
 
 const String _kLocalNodeId = 'desktop-local';
 
+/// Page size for sidebar session list pagination (`loadMoreSessions`).
+const int _kSessionPageSize = 50;
+
 /// Desktop shell controller owning `LedgerStore`, `LocalEngineClient`, and
 /// incremental read-only projection into [ChatViewState].
 final class ChatShellController extends ChangeNotifier {
@@ -28,6 +31,7 @@ final class ChatShellController extends ChangeNotifier {
   final Directory _dataDir;
   final String? acpdExecutablePath;
 
+  RandomAccessFile? _instanceLockFile;
   LedgerStore? _ledger;
   LocalEngineClient? _client;
   StreamSubscription<Envelope>? _liveSub;
@@ -37,10 +41,14 @@ final class ChatShellController extends ChangeNotifier {
   ChatViewState _state;
   ChatViewState get state => _state;
 
+  int _sessionListLimit = _kSessionPageSize;
+
   // Incremental active-session projection cache (avoids O(n^2) full-history replay).
   String? _projectedSessionId;
   String? _projectedLedgerGen;
   int _projectedLastSeq = 0;
+  int _projectedEngineBootEpoch = 0;
+  int _projectedMaxEngineSeq = 0;
   final List<ChatBlockView> _projectedBlocks = <ChatBlockView>[];
   final Map<String, PendingHookView> _projectedOpenHooks =
       <String, PendingHookView>{};
@@ -62,9 +70,42 @@ final class ChatShellController extends ChangeNotifier {
   bool _disposed = false;
 
   Future<void> initialize() async {
-    if (_disposed || _shuttingDown) return;
+    if (_disposed ||
+        _shuttingDown ||
+        _ledger != null ||
+        _instanceLockFile != null) {
+      return;
+    }
+
+    // Acquire an OS-level exclusive lock on `dataDir` BEFORE opening SQLite or
+    // running startup reconciliation so a second Desktop instance sharing the
+    // same `YINGZAO_DATA_DIR` can never flip live sessions to `unknown` or spawn
+    // a competing `yingzao-acpd` process.
+    final lockError = _acquireInstanceLock();
+    if (lockError != null) {
+      _emit(
+        _copyState(
+          status: ChatSessionStatus.error,
+          statusNotice: lockError,
+        ),
+      );
+      return;
+    }
+
     final dbPath = '${_dataDir.path}${Platform.pathSeparator}ledger.db';
-    final ledger = LedgerStore.open(dbPath);
+    final LedgerStore ledger;
+    try {
+      ledger = LedgerStore.open(dbPath);
+    } catch (e) {
+      _releaseInstanceLock();
+      _emit(
+        _copyState(
+          status: ChatSessionStatus.error,
+          statusNotice: 'Failed to open ledger database at $dbPath: $e',
+        ),
+      );
+      return;
+    }
     _ledger = ledger;
 
     final acpdPath = acpdExecutablePath ?? resolveAcpdExecutablePath();
@@ -94,7 +135,7 @@ final class ChatShellController extends ChangeNotifier {
         await shutdown();
         return;
       }
-      final sessions = ledger.listActiveSessions(limit: 50);
+      final sessions = ledger.listActiveSessions(limit: _sessionListLimit);
       final initialId = sessions.isNotEmpty ? sessions.first.sessionId : null;
       _refreshFromLedger(
         selectSessionId: initialId,
@@ -117,6 +158,12 @@ final class ChatShellController extends ChangeNotifier {
   void setDraftWorkspace(String path) {
     if (_state.activeSessionId != null) return;
     _emit(_copyState(workspacePath: path));
+  }
+
+  void loadMoreSessions() {
+    if (!_state.hasMoreSessions || _shuttingDown) return;
+    _sessionListLimit += _kSessionPageSize;
+    _refreshFromLedger();
   }
 
   bool get _isTurnOrHandshakeBusy =>
@@ -161,13 +208,19 @@ final class ChatShellController extends ChangeNotifier {
       return;
     }
 
-    final session = ledger.createSession(
-      authorityNodeId: _kLocalNodeId,
-      workspacePath: trimmedPath,
-      title: '${provider.id} chat',
-      providerId: provider.id,
-      nowMs: DateTime.now().millisecondsSinceEpoch,
-    );
+    final SessionRecord session;
+    try {
+      session = ledger.createSession(
+        authorityNodeId: _kLocalNodeId,
+        workspacePath: trimmedPath,
+        title: '${provider.id} chat',
+        providerId: provider.id,
+        nowMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (e) {
+      _emit(_copyState(statusNotice: 'Failed to create session: $e'));
+      return;
+    }
 
     _clearLiveTail();
     _refreshFromLedger(selectSessionId: session.sessionId, statusNotice: null);
@@ -185,7 +238,10 @@ final class ChatShellController extends ChangeNotifier {
       return;
     }
     _clearLiveTail();
-    _refreshFromLedger(selectSessionId: sessionId, statusNotice: null);
+    _refreshFromLedger(
+      selectSessionId: sessionId,
+      statusNotice: _state.engineConnected ? null : _state.statusNotice,
+    );
   }
 
   /// Sends [rawText] to the active (or newly created) session.
@@ -223,13 +279,19 @@ final class ChatShellController extends ChangeNotifier {
           _emit(_copyState(statusNotice: '$e'));
           return false;
         }
-        final created = ledger.createSession(
-          authorityNodeId: _kLocalNodeId,
-          workspacePath: path,
-          title: _titleFromPrompt(text),
-          providerId: provider.id,
-          nowMs: DateTime.now().millisecondsSinceEpoch,
-        );
+        final SessionRecord created;
+        try {
+          created = ledger.createSession(
+            authorityNodeId: _kLocalNodeId,
+            workspacePath: path,
+            title: _titleFromPrompt(text),
+            providerId: provider.id,
+            nowMs: DateTime.now().millisecondsSinceEpoch,
+          );
+        } catch (e) {
+          _emit(_copyState(statusNotice: 'Failed to create session: $e'));
+          return false;
+        }
         sessionId = created.sessionId;
         _refreshFromLedger(selectSessionId: sessionId, statusNotice: null);
       }
@@ -327,6 +389,44 @@ final class ChatShellController extends ChangeNotifier {
     final ledger = _ledger;
     _ledger = null;
     ledger?.close();
+    _releaseInstanceLock();
+  }
+
+  String? _acquireInstanceLock() {
+    if (_instanceLockFile != null) return null;
+    final lockPath = '${_dataDir.path}${Platform.pathSeparator}yingzao.lock';
+    final RandomAccessFile raf;
+    try {
+      _dataDir.createSync(recursive: true);
+      // Open in append mode so opening never truncates the lock file before
+      // `lockSync(FileLock.exclusive)` succeeds on POSIX/Windows.
+      raf = File(lockPath).openSync(mode: FileMode.append);
+    } on FileSystemException catch (e) {
+      return 'Failed to open lock file at $lockPath: $e';
+    }
+    try {
+      raf.lockSync(FileLock.exclusive);
+      _instanceLockFile = raf;
+      return null;
+    } on FileSystemException catch (e) {
+      try {
+        raf.closeSync();
+      } catch (_) {}
+      return 'Another Polyglot Yingzao instance is already using ${_dataDir.path} ($e). '
+          'Close the other window or set a separate YINGZAO_DATA_DIR.';
+    }
+  }
+
+  void _releaseInstanceLock() {
+    final raf = _instanceLockFile;
+    _instanceLockFile = null;
+    if (raf == null) return;
+    try {
+      raf.unlockSync();
+    } catch (_) {}
+    try {
+      raf.closeSync();
+    } catch (_) {}
   }
 
   @override
@@ -412,11 +512,21 @@ final class ChatShellController extends ChangeNotifier {
     if (env.header.type != 'text.delta') return;
 
     // Guard against late `evt.live` frames arriving from the separate live
-    // channel after `turn.ended` has already settled the active execution.
+    // channel AFTER either `turn.ended` OR an earlier `text.final` (e.g.
+    // `messageId=A` live deltas arriving after `messageId=A`'s `text.final`
+    // has already advanced `_projectedMaxEngineSeq`).
     final activeExec = _projectedActiveExecId;
     if (activeExec == null || env.header.execId != activeExec) return;
     if (_state.status != ChatSessionStatus.running &&
         _state.status != ChatSessionStatus.awaitingHook) {
+      return;
+    }
+    final liveEpoch = env.header.bootEpoch;
+    final liveAnchorSeq = env.header.seq;
+    if (liveEpoch == null ||
+        liveAnchorSeq == null ||
+        liveEpoch != _projectedEngineBootEpoch ||
+        liveAnchorSeq != _projectedMaxEngineSeq) {
       return;
     }
 
@@ -479,6 +589,7 @@ final class ChatShellController extends ChangeNotifier {
 
     if (sid == _state.activeSessionId) {
       if ((kind == EnvelopeKind.evtFact && type == 'text.final') ||
+          kind == EnvelopeKind.gap ||
           kind == EnvelopeKind.turnEnded) {
         _clearLiveTail();
       }
@@ -510,6 +621,8 @@ final class ChatShellController extends ChangeNotifier {
     _projectedSessionId = null;
     _projectedLedgerGen = null;
     _projectedLastSeq = 0;
+    _projectedEngineBootEpoch = 0;
+    _projectedMaxEngineSeq = 0;
     _projectedBlocks.clear();
     _projectedOpenHooks.clear();
     _projectedActiveExecId = null;
@@ -549,6 +662,16 @@ final class ChatShellController extends ChangeNotifier {
   }
 
   void _applyProjectedEvent(LedgerEventRecord ev) {
+    if (ev.engineSeq > 0) {
+      if (ev.bootEpoch > _projectedEngineBootEpoch) {
+        _projectedEngineBootEpoch = ev.bootEpoch;
+        _projectedMaxEngineSeq = ev.engineSeq;
+      } else if (ev.bootEpoch == _projectedEngineBootEpoch &&
+          ev.engineSeq > _projectedMaxEngineSeq) {
+        _projectedMaxEngineSeq = ev.engineSeq;
+      }
+    }
+
     switch (ev.kind) {
       case EnvelopeKind.cmd:
         if (ev.type == 'prompt.send') {
@@ -636,14 +759,20 @@ final class ChatShellController extends ChangeNotifier {
     final ledger = _ledger;
     if (ledger == null || _disposed || _shuttingDown) return;
 
-    final rawSessions = ledger.listActiveSessions(limit: 50);
+    final resolvedConnected = engineConnected ?? _state.engineConnected;
+
+    final fetched = ledger.listActiveSessions(limit: _sessionListLimit + 1);
+    final hasMoreSessions = fetched.length > _sessionListLimit;
+    final rawSessions = hasMoreSessions
+        ? fetched.sublist(0, _sessionListLimit)
+        : fetched;
     final summaries = rawSessions
         .map(
           (s) => ChatSessionSummary(
             sessionId: s.sessionId,
             title: s.title.isEmpty ? '${s.providerId} chat' : s.title,
             providerId: s.providerId,
-            status: _mapStatus(s.status),
+            status: _projectStatus(s.status, engineConnected: resolvedConnected),
             lastActiveMs: s.lastActiveMs,
           ),
         )
@@ -654,11 +783,11 @@ final class ChatShellController extends ChangeNotifier {
 
     _syncIncrementalProjection(ledger, activeSession);
 
-    // Only expose approval cards when the session is actively `awaiting_hook`
-    // for the current execution (never resurrect stale approvals after crash
-    // reconciliation sets status to `unknown`).
+    // Only expose actionable approval cards when the engine is connected AND
+    // the session is actively `awaiting_hook` for the current execution.
     final visibleHooks =
-        (activeSession != null &&
+        (resolvedConnected &&
+            activeSession != null &&
             activeSession.status == SessionStatus.awaitingHook &&
             _projectedActiveExecId != null)
         ? _projectedOpenHooks.values
@@ -667,9 +796,11 @@ final class ChatShellController extends ChangeNotifier {
         : const <PendingHookView>[];
 
     final isOpeningActive =
+        resolvedConnected &&
         _openingSessionId != null &&
         _openingSessionId == activeSession?.sessionId;
     final isPromptPendingActive =
+        resolvedConnected &&
         _pendingPromptReqId != null &&
         _pendingPromptSessionId == activeSession?.sessionId;
 
@@ -681,10 +812,14 @@ final class ChatShellController extends ChangeNotifier {
     } else if (activeSession == null) {
       resolvedStatus = ChatSessionStatus.idle;
     } else {
-      resolvedStatus = _mapStatus(activeSession.status);
+      resolvedStatus = _projectStatus(
+        activeSession.status,
+        engineConnected: resolvedConnected,
+      );
     }
 
     final canCancel =
+        resolvedConnected &&
         _projectedActiveExecId != null &&
         (resolvedStatus == ChatSessionStatus.running ||
             resolvedStatus == ChatSessionStatus.awaitingHook);
@@ -692,6 +827,7 @@ final class ChatShellController extends ChangeNotifier {
     _emit(
       ChatViewState(
         sessions: summaries,
+        hasMoreSessions: hasMoreSessions,
         activeSessionId: activeSession?.sessionId,
         activeTitle: activeSession == null
             ? 'Polyglot Yingzao'
@@ -705,10 +841,25 @@ final class ChatShellController extends ChangeNotifier {
         liveTailText: _liveBuffer.toString(),
         pendingHooks: visibleHooks,
         statusNotice: statusNotice,
-        engineConnected: engineConnected ?? _state.engineConnected,
+        engineConnected: resolvedConnected,
         canCancel: canCancel,
       ),
     );
+  }
+
+  ChatSessionStatus _projectStatus(
+    SessionStatus status, {
+    required bool engineConnected,
+  }) {
+    if (!engineConnected &&
+        (status == SessionStatus.running ||
+            status == SessionStatus.awaitingHook)) {
+      // View-only projection when the engine link is dead: keep the ledger
+      // untouched while letting the user browse history without being trapped
+      // in an unreachable active turn.
+      return ChatSessionStatus.unknown;
+    }
+    return _mapStatus(status);
   }
 
   ChatSessionStatus _mapStatus(SessionStatus s) => switch (s) {
@@ -797,7 +948,11 @@ final class ChatShellController extends ChangeNotifier {
 
   String _titleFromPrompt(String text) {
     final oneLine = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-    return oneLine.length <= 28 ? oneLine : '${oneLine.substring(0, 28)}…';
+    // Truncate by Unicode scalar values (`runes`) so multi-unit Emoji
+    // surrogate pairs are never split in half into lone surrogates / U+FFFD.
+    final runes = oneLine.runes;
+    if (runes.length <= 28) return oneLine;
+    return '${String.fromCharCodes(runes.take(28))}…';
   }
 
   ChatViewState _copyState({
@@ -809,6 +964,7 @@ final class ChatShellController extends ChangeNotifier {
   }) {
     return ChatViewState(
       sessions: _state.sessions,
+      hasMoreSessions: _state.hasMoreSessions,
       activeSessionId: _state.activeSessionId,
       activeTitle: _state.activeTitle,
       activeProviderId: activeProviderId ?? _state.activeProviderId,
