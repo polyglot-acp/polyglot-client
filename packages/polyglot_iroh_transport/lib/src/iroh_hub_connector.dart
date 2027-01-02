@@ -27,7 +27,7 @@ final class _ValidatedIrohTarget {
 ///    binds it 1:1 with `candidate.irohEndpointId`, and re-checks
 ///    [PeerTrustCache] across every async handshake boundary to prevent
 ///    revocation TOCTOU races.
-/// 2. Enforces a single hard Direct UDP upgrade window (default `3.0 s`)
+/// 2. Enforces a single hard Direct UDP upgrade window (default `8.0 s`)
 ///    spanning `dial()`, Direct path upgrade, and control `openBiStream()`: if
 ///    the connection remains Relay-only or stalls past budget, actively closes
 ///    the `iroh` connection (and any late streams) and throws
@@ -157,6 +157,7 @@ final class IrohHubTransportConnector implements HubTransportConnector {
       throw IrohDirectUpgradeTimeoutException(
         remoteEndpointId: target.irohEndpointId,
         budget: effectiveBudget,
+        stage: 'dial',
         message:
             'Refusing to dial ${target.irohEndpointId} with non-positive timeout budget (${effectiveBudget.inMilliseconds} ms).',
       );
@@ -311,10 +312,13 @@ final class IrohHubTransportConnector implements HubTransportConnector {
       return null;
     }
 
+    // Do NOT forward candidate.lanAddrs here: those endpoints are TCP TLS LAN
+    // Direct listeners (PLG-42), not iroh UDP QUIC sockets. Let iroh exchange
+    // real reflexive/LAN UDP addresses via relay CallMeMaybe signaling.
     return _ValidatedIrohTarget(
       nodeId: nodeId,
       irohEndpointId: effectiveEndpointId!,
-      directAddrs: candidate.lanAddrs,
+      directAddrs: const <String>[],
     );
   }
 
@@ -332,6 +336,7 @@ final class IrohHubTransportConnector implements HubTransportConnector {
         IrohDirectUpgradeTimeoutException(
           remoteEndpointId: target.irohEndpointId,
           budget: budget,
+          stage: 'dial',
         ),
       );
     });
@@ -387,6 +392,7 @@ final class IrohHubTransportConnector implements HubTransportConnector {
       throw IrohDirectUpgradeTimeoutException(
         remoteEndpointId: remoteEndpointId,
         budget: totalBudget,
+        stage: 'direct_upgrade',
         observedPaths: observed,
       );
     }
@@ -408,6 +414,7 @@ final class IrohHubTransportConnector implements HubTransportConnector {
           IrohDirectUpgradeTimeoutException(
             remoteEndpointId: remoteEndpointId,
             budget: totalBudget,
+            stage: 'direct_upgrade',
             observedPaths: latestPaths,
             message: detail,
           ),
@@ -475,9 +482,11 @@ final class IrohHubTransportConnector implements HubTransportConnector {
       throw IrohDirectUpgradeTimeoutException(
         remoteEndpointId: remoteEndpointId,
         budget: totalBudget,
+        stage: 'control_stream',
         observedPaths: observed,
         message:
-            'iroh connection to $remoteEndpointId ran out of Direct upgrade budget before opening control bi-stream.',
+            'iroh connection to $remoteEndpointId exhausted budget at stage=control_stream '
+            '(paths=${formatIrohObservedPaths(observed)}).',
       );
     }
 
@@ -487,6 +496,7 @@ final class IrohHubTransportConnector implements HubTransportConnector {
     final timer = Timer(remainingBudget, () {
       if (settled) return;
       settled = true;
+      final observed = List<IrohPathSnapshot>.unmodifiable(conn.paths);
       unawaited(
         _safeCloseConnection(conn, reason: 'direct_upgrade_timeout').then<void>(
           (_) {
@@ -495,9 +505,12 @@ final class IrohHubTransportConnector implements HubTransportConnector {
                 IrohDirectUpgradeTimeoutException(
                   remoteEndpointId: remoteEndpointId,
                   budget: totalBudget,
-                  observedPaths: List<IrohPathSnapshot>.unmodifiable(conn.paths),
+                  stage: 'control_stream',
+                  observedPaths: observed,
                   message:
-                      'Timed out opening iroh control bi-stream to $remoteEndpointId within ${totalBudget.inMilliseconds} ms.',
+                      'iroh connection to $remoteEndpointId timed out at stage=control_stream '
+                      'within ${totalBudget.inMilliseconds} ms '
+                      '(paths=${formatIrohObservedPaths(observed)}).',
                 ),
               );
             }

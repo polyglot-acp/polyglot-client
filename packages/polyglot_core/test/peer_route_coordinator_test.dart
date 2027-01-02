@@ -265,7 +265,7 @@ void main() {
       },
     );
 
-    test('upgrades to iroh P2P within 3000ms budget and falls back cleanly on 3000ms timeout', () {
+    test('upgrades to iroh P2P within 8000ms budget and gives connector 500ms grace before outer failsafe timeout', () {
       fakeAsync((FakeAsync async) {
         final lanConnector = _FakeConnector(
           HubTransportKind.lanDirect,
@@ -304,8 +304,8 @@ void main() {
               .then((link) => fastResult = link),
         );
 
-        // LAN fails immediately -> iroh succeeds at 1200 ms (< 3000 ms).
-        async.elapse(const Duration(milliseconds: 1200));
+        // LAN fails immediately -> iroh succeeds at 4500 ms (< 8000 ms).
+        async.elapse(const Duration(milliseconds: 4500));
         final fastIroh = _makeLink(
           id: 'iroh-fast-1',
           kind: HubTransportKind.irohP2p,
@@ -316,7 +316,7 @@ void main() {
         expect(fastResult?.channelId, equals('iroh-fast-1'));
         expect(coordinator.activeKindFor('node-fast'), equals(HubTransportKind.irohP2p));
 
-        // Slow node: iroh stalls past 3000 ms -> stays on Relay WS and closes late link.
+        // Slow node: iroh stalls past 8000 ms + 500 ms outer grace -> stays on Relay WS and closes late link.
         final slowCandidate = PeerRouteCandidate(
           nodeId: 'node-slow',
           directHints: PeerDirectHints(irohEndpointId: 'iroh-slow'),
@@ -331,7 +331,7 @@ void main() {
                 slowDone = true;
               }),
         );
-        async.elapse(const Duration(milliseconds: 2999));
+        async.elapse(const Duration(milliseconds: 8499));
         expect(slowDone, isFalse);
         async.elapse(const Duration(milliseconds: 1));
         expect(slowDone, isTrue);
