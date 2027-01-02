@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../link_inspector_overlay.dart';
 import '../theme/yingzao_theme.dart';
+import '../uniform_selection_text.dart';
 import 'markdown_code_block.dart';
 import 'markdown_table_block.dart';
 
@@ -661,6 +662,7 @@ class _InteractiveProseParagraphState
           return TextSpan(
             text: label,
             recognizer: recognizer,
+            mouseCursor: recognizer != null ? SystemMouseCursors.click : null,
             style: style.copyWith(
               color: palette.linkText,
               decoration: TextDecoration.underline,
@@ -691,7 +693,7 @@ class _InteractiveProseParagraphState
   @override
   Widget build(BuildContext context) {
     final palette = YingzaoPalette.of(context);
-    return Text.rich(
+    return UniformSelectionRichText(
       _getOrBuildSpan(palette),
       key: _textKey,
       strutStyle: StrutStyle(height: widget.baseStyle.height ?? 1.68),

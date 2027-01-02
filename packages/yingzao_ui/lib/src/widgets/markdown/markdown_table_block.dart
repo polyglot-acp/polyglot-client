@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/yingzao_theme.dart';
+import '../uniform_selection_text.dart';
 
 /// Parsed table cell content represented as pre-built inline [TextSpan]s.
 final class MarkdownTableData {
@@ -110,16 +111,18 @@ class MarkdownTableBlock extends StatelessWidget {
                 i < data.alignments.length ? data.alignments[i] : TextAlign.left;
             return Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              child: Text.rich(
-                data.headers[i],
+              child: UniformSelectionRichText(
+                TextSpan(
+                  style: palette.proseStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: palette.textPrimary,
+                    height: 1.45,
+                  ),
+                  children: <InlineSpan>[data.headers[i]],
+                ),
                 textAlign: align,
                 strutStyle: const StrutStyle(height: 1.45),
-                style: palette.proseStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: palette.textPrimary,
-                  height: 1.45,
-                ),
               ),
             );
           }),
@@ -134,15 +137,17 @@ class MarkdownTableBlock extends StatelessWidget {
                   i < row.length ? row[i] : const TextSpan(text: '');
               return Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                child: Text.rich(
-                  span,
+                child: UniformSelectionRichText(
+                  TextSpan(
+                    style: palette.proseStyle(
+                      fontSize: 13.5,
+                      color: palette.textPrimary,
+                      height: 1.5,
+                    ),
+                    children: <InlineSpan>[span],
+                  ),
                   textAlign: align,
                   strutStyle: const StrutStyle(height: 1.5),
-                  style: palette.proseStyle(
-                    fontSize: 13.5,
-                    color: palette.textPrimary,
-                    height: 1.5,
-                  ),
                 ),
               );
             }),
