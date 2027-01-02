@@ -228,6 +228,8 @@ String? _checkPubspecAndGetName({
           'flutter_test',
           'flutter_lints',
           'material_ui',
+          'markdown',
+          're_highlight',
         };
         if (!closedUiBudget.contains(dep)) {
           violations.add(
@@ -359,7 +361,13 @@ void _checkExternalImportAllowed({
   required List<String> violations,
 }) {
   if (isSharedUi) {
-    if (targetPkg != 'flutter' && targetPkg != 'material_ui') {
+    const allowedSharedUiPackages = {
+      'flutter',
+      'material_ui',
+      'markdown',
+      're_highlight',
+    };
+    if (!allowedSharedUiPackages.contains(targetPkg)) {
       violations.add(
         '$label/$sourceRel ($sourceLayer): external package "$targetPkg" is '
         'forbidden in shared presentation layer.',
@@ -369,7 +377,7 @@ void _checkExternalImportAllowed({
     if (sourceLayer == 'model' && rawUri != 'package:flutter/foundation.dart') {
       violations.add(
         '$label/$sourceRel (model): only `package:flutter/foundation.dart` is '
-        'allowed in view models, not widget libraries (`$rawUri`).',
+        'allowed in view models, not widget or rendering libraries (`$rawUri`).',
       );
     }
     return;
