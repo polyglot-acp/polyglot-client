@@ -146,7 +146,6 @@ class _ChatTranscriptViewState extends State<ChatTranscriptView> {
 
     return LinkInspectorHost(
       sessionKey: widget.sessionKey,
-      scrollController: _scrollController,
       onOpenExternalUrl: widget.onOpenExternalUrl,
       controller: widget.linkInspectorController,
       child: Stack(
@@ -329,31 +328,53 @@ class _UserPromptCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = YingzaoPalette.of(context);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        width: double.infinity,
-        decoration: BoxDecoration(
-          color: palette.userCardBg,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: palette.hairline, width: 0.8),
-        ),
-        child: Container(
-          decoration: BoxDecoration(
-            border: Border(
-              left: BorderSide(color: palette.accent, width: 2.5),
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: palette.userCardBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: palette.hairline, width: 1.0),
+        boxShadow: palette.isDark
+            ? null
+            : <BoxShadow>[
+                BoxShadow(
+                  color: const Color(0x0A181B22),
+                  blurRadius: 8,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+      ),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            // Inset accent pill drawn strictly inside the card padding so
+            // rounded outer borders never notch or clip the stripe.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(5, 9, 0, 9),
+              child: Container(
+                width: 2.5,
+                decoration: BoxDecoration(
+                  color: palette.accent,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
             ),
-          ),
-          padding: const EdgeInsets.fromLTRB(14, 11, 14, 11),
-          child: Text(
-            text,
-            strutStyle: const StrutStyle(height: 1.58),
-            style: palette.proseStyle(
-              fontSize: 14.5,
-              color: palette.textPrimary,
-              height: 1.58,
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 11, 14, 11),
+                child: Text(
+                  text,
+                  strutStyle: const StrutStyle(height: 1.62),
+                  style: palette.proseStyle(
+                    fontSize: 14.5,
+                    color: palette.textPrimary,
+                    height: 1.62,
+                  ),
+                ),
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -417,10 +438,15 @@ class _AssistantDocumentBlockState extends State<_AssistantDocumentBlock> {
                     YingzaoProviderMark(providerId: providerId, size: 12),
                     const SizedBox(width: 6),
                     Text(
-                      providerId,
+                      switch (providerId.toLowerCase()) {
+                        'agy' || 'antigravity' => 'Antigravity',
+                        'codex' => 'Codex',
+                        _ => providerId,
+                      },
                       style: palette.monoStyle(
                         fontSize: 11,
                         color: palette.textMuted,
+                        height: 1.15,
                       ),
                     ),
                   ],
@@ -496,43 +522,45 @@ class _LiveTailBlock extends StatelessWidget {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 740),
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                text,
-                strutStyle: const StrutStyle(height: 1.62),
-                style: palette.proseStyle(
-                  fontSize: 14.5,
-                  color: palette.textPrimary,
-                  height: 1.62,
+        child: SizedBox(
+          width: double.infinity,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  text,
+                  strutStyle: const StrutStyle(height: 1.68),
+                  style: palette.proseStyle(
+                    fontSize: 14.5,
+                    color: palette.textPrimary,
+                    height: 1.68,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 6),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
+                const SizedBox(height: 8),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    YingzaoStatusDot(
                       color: palette.accent,
-                      shape: BoxShape.circle,
+                      size: 6.5,
+                      pulsing: true,
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    'streaming',
-                    style: palette.monoStyle(
-                      fontSize: 11,
-                      color: palette.textMuted,
+                    const SizedBox(width: 8),
+                    Text(
+                      'Generating…',
+                      style: palette.uiLabelStyle(
+                        fontSize: 11.5,
+                        color: palette.textMuted,
+                        height: 1.15,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -551,27 +579,29 @@ class _ThinkingPulseRow extends StatelessWidget {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 740),
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 18),
-          child: Row(
-            children: <Widget>[
-              SizedBox(
-                width: 13,
-                height: 13,
-                child: CircularProgressIndicator(
-                  strokeWidth: 1.7,
+        child: SizedBox(
+          width: double.infinity,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 18),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                YingzaoStatusDot(
                   color: palette.accent,
+                  size: 6.5,
+                  pulsing: true,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                opening ? 'Launching agent session…' : 'Agent thinking…',
-                style: palette.monoStyle(
-                  fontSize: 12,
-                  color: palette.textMuted,
+                const SizedBox(width: 9),
+                Text(
+                  opening ? 'Launching agent session…' : 'Thinking…',
+                  style: palette.uiLabelStyle(
+                    fontSize: 12,
+                    color: palette.textMuted,
+                    height: 1.15,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

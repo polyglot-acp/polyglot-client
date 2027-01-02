@@ -53,6 +53,7 @@ class _MarkdownDocumentState extends State<MarkdownDocument> {
   static List<md.Node> _parse(String source) {
     final doc = md.Document(
       extensionSet: md.ExtensionSet.gitHubFlavored,
+      inlineSyntaxes: <md.InlineSyntax>[_CjkSafeAutolinkSyntax()],
       encodeHtml: false,
     );
     return doc.parseLines(source.replaceAll('\r\n', '\n').split('\n'));
@@ -263,17 +264,33 @@ class _MarkdownDocumentState extends State<MarkdownDocument> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              SizedBox(
-                width: ordered ? 26 : 18,
-                child: Text(
-                  marker,
-                  style: palette.monoStyle(
-                    fontSize: 12.5,
-                    color: palette.textMuted,
-                    height: 1.75,
+              if (ordered)
+                SizedBox(
+                  width: 26,
+                  child: Text(
+                    marker,
+                    style: palette.monoStyle(
+                      fontSize: 12.5,
+                      color: palette.textMuted,
+                      height: 1.68,
+                    ),
+                  ),
+                )
+              else
+                SizedBox(
+                  width: 18,
+                  height: 14.5 * 1.68,
+                  child: Center(
+                    child: Container(
+                      width: 4.5,
+                      height: 4.5,
+                      decoration: BoxDecoration(
+                        color: palette.accentSecondary.withValues(alpha: 0.85),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
                   ),
                 ),
-              ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -572,11 +589,18 @@ class _InteractiveProseParagraphState
                 .toList(growable: false),
           );
         case 'em':
-          // T07: Softened upright tone instead of synthetic oblique CJK slant.
+          // T07: Upright Kaiti / WenKai emphasis with softened warm tone instead
+          // of synthetic oblique CJK slant.
           return TextSpan(
             children: (node.children ?? const <md.Node>[])
                 .map(
-                  (c) => buildSpan(c, style.copyWith(color: palette.textSecondary)),
+                  (c) => buildSpan(
+                    c,
+                    palette.emphasisStyle(
+                      fontSize: style.fontSize ?? 14.5,
+                      height: style.height ?? 1.68,
+                    ),
+                  ),
                 )
                 .toList(growable: false),
           );
@@ -639,9 +663,9 @@ class _InteractiveProseParagraphState
             recognizer: recognizer,
             style: style.copyWith(
               color: palette.linkText,
-              backgroundColor: palette.linkBg,
               decoration: TextDecoration.underline,
-              decorationColor: palette.linkText.withValues(alpha: 0.45),
+              decorationThickness: 0.9,
+              decorationColor: palette.linkText.withValues(alpha: 0.42),
             ),
           );
         default:
@@ -670,7 +694,68 @@ class _InteractiveProseParagraphState
     return Text.rich(
       _getOrBuildSpan(palette),
       key: _textKey,
-      strutStyle: StrutStyle(height: widget.baseStyle.height ?? 1.62),
+      strutStyle: StrutStyle(height: widget.baseStyle.height ?? 1.68),
     );
   }
+}
+
+/// Bare `http(s)://` autolink syntax that respects CJK boundaries.
+///
+/// `ExtensionSet.gitHubFlavored`'s built-in `AutolinkExtensionSyntax` misses
+/// URLs immediately following CJK punctuation (`链接：https://...`) and absorbs
+/// trailing CJK punctuation (`https://...。`). Placing this syntax ahead of the
+/// default extension handles both cleanly while `CodeSyntax` and `LinkSyntax`
+/// still claim inline code and explicit `[label](url)` links first.
+final class _CjkSafeAutolinkSyntax extends md.InlineSyntax {
+  _CjkSafeAutolinkSyntax()
+      : super(
+          'https?://[^\\s<>"\'\\u3000-\\u303F\\uFF00-\\uFFEF\\u4E00-\\u9FFF\\u3400-\\u4DBF]+',
+          caseSensitive: false,
+        );
+
+  static final RegExp _kAsciiWord = RegExp(r'[A-Za-z0-9_]');
+  static const String _kTrailingAsciiPunct = '.,;:!?';
+
+  @override
+  bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
+    final pos = startMatchPos ?? parser.pos;
+    if (pos > 0 && _kAsciiWord.hasMatch(parser.source[pos - 1])) {
+      return false;
+    }
+    final startMatch = pattern.matchAsPrefix(parser.source, pos);
+    if (startMatch == null) return false;
+
+    var raw = startMatch.group(0)!;
+    while (raw.isNotEmpty) {
+      final last = raw[raw.length - 1];
+      if (_kTrailingAsciiPunct.contains(last)) {
+        raw = raw.substring(0, raw.length - 1);
+        continue;
+      }
+      if (last == ')' &&
+          '('.allMatches(raw).length < ')'.allMatches(raw).length) {
+        raw = raw.substring(0, raw.length - 1);
+        continue;
+      }
+      if (last == ']' &&
+          '['.allMatches(raw).length < ']'.allMatches(raw).length) {
+        raw = raw.substring(0, raw.length - 1);
+        continue;
+      }
+      break;
+    }
+
+    final uri = Uri.tryParse(raw);
+    if (uri == null || uri.host.isEmpty) return false;
+
+    parser.writeText();
+    final anchor = md.Element.text('a', raw);
+    anchor.attributes['href'] = raw;
+    parser.addNode(anchor);
+    parser.consume(raw.length);
+    return true;
+  }
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) => false;
 }

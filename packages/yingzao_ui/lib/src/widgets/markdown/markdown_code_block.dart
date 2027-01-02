@@ -171,7 +171,7 @@ class _MarkdownCodeBlockState extends State<MarkdownCodeBlock> {
               height: 32,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               decoration: BoxDecoration(
-                color: palette.tableHeaderBg,
+                color: palette.codeHeaderBg,
                 borderRadius: const BorderRadius.vertical(
                   top: Radius.circular(7),
                 ),

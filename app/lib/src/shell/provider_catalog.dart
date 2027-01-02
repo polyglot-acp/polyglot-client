@@ -29,13 +29,13 @@ List<ProviderLaunchConfig> builtInProviders() {
   return <ProviderLaunchConfig>[
     ProviderLaunchConfig(
       id: 'agy',
-      displayName: 'Antigravity (agy)',
+      displayName: 'Antigravity',
       command: agyCommand,
       args: const <String>['acp'],
     ),
     const ProviderLaunchConfig(
       id: 'codex',
-      displayName: 'Codex (codex-acp)',
+      displayName: 'Codex',
       command: 'npx',
       args: <String>['-y', '@agentclientprotocol/codex-acp'],
     ),

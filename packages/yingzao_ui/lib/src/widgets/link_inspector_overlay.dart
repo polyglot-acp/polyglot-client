@@ -6,11 +6,13 @@ import 'package:material_ui/material_ui.dart';
 
 import 'theme/yingzao_theme.dart';
 
-/// Anchor data emitted when the user cleanly taps a Markdown link (`K05`).
+typedef OpenExternalUrlCallback = void Function(Uri uri);
+
+/// Live text-anchor metadata for a tapped Markdown link (`K05`).
 ///
-/// Stores the exact text offset range and clicked fragment index so scrolling,
-/// sidebar resizing, or window reflows can recompute the live bounding box from
-/// `RenderParagraph.getBoxesForSelection()` without stale coordinates.
+/// Tracks `clickedTextOffset` so wrapped multi-line links re-anchor to the
+/// specific segment the user clicked rather than jumping to line 1.
+@immutable
 final class LinkTapAnchor {
   const LinkTapAnchor({
     required this.uri,
@@ -28,144 +30,138 @@ final class LinkTapAnchor {
   final int endOffset;
   final int clickedTextOffset;
 
-  /// Dynamically resolves the current live bounding box of the clicked
-  /// character/line segment from the mounted [RenderParagraph], or `null` if
-  /// unmounted.
+  /// Resolves the live bounding box of the clicked link segment inside its
+  /// [RenderParagraph], returning `null` if unmounted or detached.
   Rect? resolveLocalBox() {
     final renderObj = paragraphKey.currentContext?.findRenderObject();
     if (renderObj == null || !renderObj.attached) return null;
-
     RenderParagraph? paragraph;
     if (renderObj is RenderParagraph) {
       paragraph = renderObj;
     } else {
-      void visit(RenderObject obj) {
+      void findParagraph(RenderObject child) {
         if (paragraph != null) return;
-        if (obj is RenderParagraph) {
-          paragraph = obj;
+        if (child is RenderParagraph) {
+          paragraph = child;
           return;
         }
-        obj.visitChildren(visit);
+        child.visitChildren(findParagraph);
       }
 
-      renderObj.visitChildren(visit);
+      renderObj.visitChildren(findParagraph);
     }
+    if (paragraph == null || !paragraph!.hasSize) return null;
 
-    if (paragraph == null || !paragraph!.hasSize || startOffset >= endOffset) {
-      return null;
-    }
-    final targetOffset = clickedTextOffset.clamp(startOffset, endOffset - 1);
+    final clampedStart = math.max(0, startOffset);
+    final clampedEnd = math.max(clampedStart + 1, endOffset);
     final boxes = paragraph!.getBoxesForSelection(
-      TextSelection(baseOffset: startOffset, extentOffset: endOffset),
+      TextSelection(baseOffset: clampedStart, extentOffset: clampedEnd),
     );
     if (boxes.isEmpty) return null;
     if (boxes.length == 1) return boxes.first.toRect();
 
-    // Locate the line box containing the exact clicked character offset so
-    // re-wrapping across different line counts keeps pointing at the same word.
+    final charOffset = clickedTextOffset.clamp(clampedStart, clampedEnd - 1);
     final charBoxes = paragraph!.getBoxesForSelection(
-      TextSelection(baseOffset: targetOffset, extentOffset: targetOffset + 1),
+      TextSelection(baseOffset: charOffset, extentOffset: charOffset + 1),
     );
     if (charBoxes.isNotEmpty) {
       final charCenter = charBoxes.first.toRect().center;
       for (final box in boxes) {
-        if (box.toRect().contains(charCenter)) {
-          return box.toRect();
-        }
+        final rect = box.toRect();
+        if (rect.contains(charCenter)) return rect;
       }
-      return charBoxes.first.toRect();
     }
     return boxes.first.toRect();
   }
 }
 
-typedef OpenExternalUrlCallback = void Function(Uri uri);
+/// Explicit controller exposed to the enclosing page so `Esc` and session
+/// lifecycle handlers can inspect/dismiss the active link bar cleanly.
+final class LinkInspectorController {
+  _LinkInspectorHostState? _state;
 
-/// Explicit imperative controller owned by the hosting page so shortcuts like
-/// `Esc` can inspect [isOpen] and dismiss the active card without ancestor lookups.
-final class LinkInspectorController extends ChangeNotifier {
-  LinkInspectorHostState? _attached;
+  bool get isOpen => _state?.isOpen ?? false;
 
-  bool get isOpen => _attached?._activeAnchor != null;
+  void dismiss() => _state?.dismiss();
 
-  void _attach(LinkInspectorHostState host) {
-    _attached = host;
-  }
+  void dispose() => _state = null;
 
-  void _detach(LinkInspectorHostState host) {
-    if (_attached == host) {
-      _attached = null;
-    }
-  }
+  void _attach(_LinkInspectorHostState state) => _state = state;
 
-  void _notifyStateChanged() {
-    notifyListeners();
-  }
-
-  bool dismiss() {
-    final host = _attached;
-    if (host == null || host._activeAnchor == null) return false;
-    host.dismiss();
-    return true;
+  void _detach(_LinkInspectorHostState state) {
+    if (identical(_state, state)) _state = null;
   }
 }
 
-/// Session-scoped host rendering the `K05` Blueprint Detail Callout card in an
-/// isolated overlay layer above the transcript — zero layout reflow, zero
-/// interference with prose text selection.
+/// Compact, zero-reflow floating link bar (`K05`).
+///
+/// Layout invariants:
+/// - Prose NEVER shifts or reflows when a link is inspected.
+/// - When right-side whitespace comfortably fits the bar, docks to the side
+///   with a quiet 1px elbow leader line.
+/// - On standard / narrow windows, docks compactly right below (or above) the
+///   tapped link and draws NO leader line so no stroke cuts across prose.
+/// - Zero automatic network requests (real web preview unfurler lands in
+///   Batch 2 as an independent extension).
 class LinkInspectorHost extends StatefulWidget {
   const LinkInspectorHost({
     super.key,
     required this.sessionKey,
-    required this.scrollController,
-    required this.onOpenExternalUrl,
-    this.controller,
     required this.child,
+    this.controller,
+    this.onOpenExternalUrl,
   });
 
-  /// Changing [sessionKey] immediately dismisses any open or pinned card.
   final String sessionKey;
-  final ScrollController scrollController;
-  final OpenExternalUrlCallback onOpenExternalUrl;
-  final LinkInspectorController? controller;
   final Widget child;
+  final LinkInspectorController? controller;
+  final OpenExternalUrlCallback? onOpenExternalUrl;
 
   static LinkInspectorHostState? maybeOf(BuildContext context) {
-    return context.findAncestorStateOfType<LinkInspectorHostState>();
+    return context.findAncestorStateOfType<_LinkInspectorHostState>();
   }
 
   @override
-  State<LinkInspectorHost> createState() => LinkInspectorHostState();
+  State<LinkInspectorHost> createState() => _LinkInspectorHostState();
 }
 
-class LinkInspectorHostState extends State<LinkInspectorHost>
+abstract class LinkInspectorHostState extends State<LinkInspectorHost> {
+  void inspectLink(LinkTapAnchor anchor);
+  void dismiss();
+  bool get isOpen;
+}
+
+class _LinkInspectorHostState extends LinkInspectorHostState
     with SingleTickerProviderStateMixin {
+  static const double _kProseMaxWidth = 740.0;
+  static const double _kBarWidth = 292.0;
+  static const double _kBarHeight = 96.0;
+  static const double _kTopSafeInset = 56.0;
+  static const double _kBottomSafeInset = 14.0;
+  static const Object _kTapRegionGroup = Object();
+
   final GlobalKey _hostKey = GlobalKey();
   late final AnimationController _revealController;
 
   LinkTapAnchor? _activeAnchor;
   Rect? _anchorRectInHost;
-  Size? _lastHostSize;
   bool _pinned = false;
   bool _scrolling = false;
-  bool _reanchorScheduled = false;
   bool _copied = false;
-  Offset _normalizedPointer = Offset.zero;
+  bool _reanchorScheduled = false;
+  Size? _lastLayoutSize;
 
-  static const double _kCardWidth = 312.0;
-  static const double _kCardMaxHeight = 264.0;
-  static const double _kTopSafeInset = 56.0;
-  static const double _kBottomSafeInset = 18.0;
-  static const double _kProseMaxWidth = 740.0;
+  @override
+  bool get isOpen => _activeAnchor != null;
 
   @override
   void initState() {
     super.initState();
+    widget.controller?._attach(this);
     _revealController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 220),
+      duration: const Duration(milliseconds: 160),
     );
-    widget.controller?._attach(this);
   }
 
   @override
@@ -176,7 +172,12 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
       widget.controller?._attach(this);
     }
     if (oldWidget.sessionKey != widget.sessionKey && _activeAnchor != null) {
-      dismiss();
+      _activeAnchor = null;
+      _anchorRectInHost = null;
+      _pinned = false;
+      _scrolling = false;
+      _copied = false;
+      _revealController.reset();
     }
   }
 
@@ -187,9 +188,9 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
     super.dispose();
   }
 
+  @override
   void inspectLink(LinkTapAnchor anchor) {
     final rect = _computeAnchorRectInHost(anchor);
-    if (rect == null) return;
     final reduced = MediaQuery.disableAnimationsOf(context);
     setState(() {
       _activeAnchor = anchor;
@@ -197,9 +198,7 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
       _pinned = false;
       _scrolling = false;
       _copied = false;
-      _normalizedPointer = Offset.zero;
     });
-    widget.controller?._notifyStateChanged();
     if (reduced) {
       _revealController.value = 1.0;
     } else {
@@ -207,6 +206,7 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
     }
   }
 
+  @override
   void dismiss() {
     if (_activeAnchor == null) return;
     setState(() {
@@ -215,15 +215,11 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
       _pinned = false;
       _scrolling = false;
       _copied = false;
-      _normalizedPointer = Offset.zero;
     });
     _revealController.reset();
-    widget.controller?._notifyStateChanged();
   }
 
-  void _togglePin() {
-    setState(() => _pinned = !_pinned);
-  }
+  void _togglePin() => setState(() => _pinned = !_pinned);
 
   void _schedulePostFrameReanchor() {
     if (_reanchorScheduled || _activeAnchor == null) return;
@@ -263,8 +259,6 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
     if (notification is ScrollStartNotification) {
       if (!_scrolling) setState(() => _scrolling = true);
     } else if (notification is ScrollEndNotification) {
-      // Mouse-wheel scroll start and end can fire synchronously in the same
-      // tick before layout updates; defer re-anchoring to post-frame.
       _schedulePostFrameReanchor();
     }
     return false;
@@ -301,423 +295,361 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
     );
   }
 
-  Rect _computeCardRect(Size hostSize, Rect? anchorRect) {
+  ({Rect rect, bool sideDocked}) _computePlacement(
+    Size hostSize,
+    Rect? anchorRect,
+  ) {
     final proseRightEdge = (hostSize.width + _kProseMaxWidth) / 2;
     final rightMargin = hostSize.width - proseRightEdge;
-    final hasWideMargin = rightMargin >= (_kCardWidth + 28);
+    final canSideDock = rightMargin >= (_kBarWidth + 24);
 
-    final double left;
-    double top;
-    if (hasWideMargin) {
-      left = (proseRightEdge + 18).clamp(
-        16.0,
-        math.max(16.0, hostSize.width - _kCardWidth - 16),
+    if (canSideDock) {
+      final left = (proseRightEdge + 16)
+          .clamp(14.0, math.max(14.0, hostSize.width - _kBarWidth - 14))
+          .toDouble();
+      final rawTop =
+          (anchorRect?.center.dy ?? (_kTopSafeInset + 32)) - 20.0;
+      final top = rawTop
+          .clamp(
+            _kTopSafeInset,
+            math.max(
+              _kTopSafeInset,
+              hostSize.height - _kBarHeight - _kBottomSafeInset,
+            ),
+          )
+          .toDouble();
+      return (
+        rect: Rect.fromLTWH(left, top, _kBarWidth, _kBarHeight),
+        sideDocked: true,
       );
-      top = (anchorRect?.top ?? (_kTopSafeInset + 16)) - 22;
-    } else if (anchorRect != null) {
-      left = (anchorRect.left).clamp(
-        16.0,
-        math.max(16.0, hostSize.width - _kCardWidth - 16),
-      );
-      final belowTop = anchorRect.bottom + 14;
-      if (belowTop + _kCardMaxHeight <= hostSize.height - _kBottomSafeInset) {
-        top = belowTop;
-      } else {
-        top = anchorRect.top - _kCardMaxHeight - 14;
-      }
-    } else {
-      left = math.max(16.0, hostSize.width - _kCardWidth - 20);
-      top = _kTopSafeInset + 16;
     }
 
-    top = top.clamp(
-      _kTopSafeInset,
-      math.max(_kTopSafeInset, hostSize.height - _kCardMaxHeight - _kBottomSafeInset),
+    if (anchorRect != null) {
+      final left = anchorRect.left
+          .clamp(14.0, math.max(14.0, hostSize.width - _kBarWidth - 14))
+          .toDouble();
+      final belowTop = anchorRect.bottom + 8;
+      final aboveTop = anchorRect.top - _kBarHeight - 8;
+      final double top;
+      if (belowTop + _kBarHeight <= hostSize.height - _kBottomSafeInset) {
+        top = belowTop;
+      } else if (aboveTop >= _kTopSafeInset) {
+        top = aboveTop;
+      } else {
+        top = belowTop
+            .clamp(
+              _kTopSafeInset,
+              math.max(
+                _kTopSafeInset,
+                hostSize.height - _kBarHeight - _kBottomSafeInset,
+              ),
+            )
+            .toDouble();
+      }
+      return (
+        rect: Rect.fromLTWH(left, top, _kBarWidth, _kBarHeight),
+        sideDocked: false,
+      );
+    }
+
+    final left = math.max(14.0, hostSize.width - _kBarWidth - 16);
+    return (
+      rect: Rect.fromLTWH(left, _kTopSafeInset + 8, _kBarWidth, _kBarHeight),
+      sideDocked: false,
     );
-    return Rect.fromLTWH(left, top, _kCardWidth, _kCardMaxHeight);
+  }
+
+  Future<void> _copyUrl(Uri uri) async {
+    await Clipboard.setData(ClipboardData(text: uri.toString()));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = YingzaoPalette.of(context);
-    final anchor = _activeAnchor;
 
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScrollNotification,
-      child: LayoutBuilder(
-        key: _hostKey,
-        builder: (context, constraints) {
-          final hostSize = Size(constraints.maxWidth, constraints.maxHeight);
-          if (_lastHostSize != null &&
-              _lastHostSize != hostSize &&
-              anchor != null) {
-            // Recompute anchor geometry after sidebar drag or window resize reflows text.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final hostSize = Size(constraints.maxWidth, constraints.maxHeight);
+        if (_lastLayoutSize != hostSize) {
+          _lastLayoutSize = hostSize;
+          if (_activeAnchor != null) {
             _schedulePostFrameReanchor();
           }
-          _lastHostSize = hostSize;
+        }
 
-          final cardRect = anchor == null
-              ? null
-              : _computeCardRect(hostSize, _anchorRectInHost);
+        final anchor = _activeAnchor;
+        final placement = anchor == null
+            ? null
+            : _computePlacement(hostSize, _anchorRectInHost);
 
-          return Stack(
+        return NotificationListener<ScrollNotification>(
+          onNotification: _onScrollNotification,
+          child: Stack(
+            key: _hostKey,
             clipBehavior: Clip.none,
             children: <Widget>[
               widget.child,
-              if (anchor != null && cardRect != null) ...<Widget>[
-                // 1. Blueprint callout leader polyline (IgnorePointer: never blocks prose).
-                if (!_scrolling && _anchorRectInHost != null)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: AnimatedBuilder(
-                        animation: _revealController,
-                        builder: (context, _) {
-                          final lineT = Curves.easeOutCubic.transform(
-                            (_revealController.value / 0.55).clamp(0.0, 1.0),
-                          );
-                          return CustomPaint(
-                            painter: _BlueprintLeaderPainter(
-                              anchorRect: _anchorRectInHost!,
-                              cardRect: cardRect,
-                              color: palette.blueprintLine,
-                              progress: lineT,
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-
-                // 2. Floating inspection detail card (TapRegion dismisses outside when unpinned).
-                Positioned(
-                  left: cardRect.left,
-                  top: cardRect.top,
-                  width: cardRect.width,
-                  child: TapRegion(
-                    onTapOutside: (_) {
-                      if (!_pinned) dismiss();
-                    },
+              // Draw quiet 1px elbow leader ONLY when truly side-docked with
+              // open whitespace so no stroke ever stabs through prose lines.
+              if (anchor != null &&
+                  placement != null &&
+                  placement.sideDocked &&
+                  _anchorRectInHost != null &&
+                  !_scrolling)
+                Positioned.fill(
+                  child: IgnorePointer(
                     child: AnimatedBuilder(
                       animation: _revealController,
-                      builder: (context, child) {
-                        final cardT = Curves.easeOutCubic.transform(
-                          ((_revealController.value - 0.25) / 0.75)
-                              .clamp(0.0, 1.0),
-                        );
-                        return Opacity(
-                          opacity: cardT,
-                          child: Transform.scale(
-                            scale: 0.95 + (0.05 * cardT),
-                            alignment: Alignment.topLeft,
-                            child: child,
+                      builder: (context, _) {
+                        return CustomPaint(
+                          painter: _SideLeaderPainter(
+                            anchorRect: _anchorRectInHost!,
+                            cardRect: placement.rect,
+                            lineColor: palette.blueprintLine,
+                            progress: Curves.easeOutCubic.transform(
+                              _revealController.value,
+                            ),
                           ),
                         );
                       },
-                      child: _BlueprintLinkCard(
-                        anchor: anchor,
+                    ),
+                  ),
+                ),
+              if (anchor != null && placement != null)
+                Positioned(
+                  left: placement.rect.left,
+                  top: placement.rect.top,
+                  width: placement.rect.width,
+                  child: TapRegion(
+                    groupId: _kTapRegionGroup,
+                    onTapOutside: (_) {
+                      if (!_pinned) dismiss();
+                    },
+                    child: FadeTransition(
+                      opacity: CurvedAnimation(
+                        parent: _revealController,
+                        curve: Curves.easeOutCubic,
+                      ),
+                      child: _CompactLinkBar(
+                        uri: anchor.uri,
+                        label: anchor.label,
                         pinned: _pinned,
                         copied: _copied,
-                        normalizedPointer: _normalizedPointer,
-                        onPointerShift: (offset) {
-                          if (!MediaQuery.disableAnimationsOf(context)) {
-                            setState(() => _normalizedPointer = offset);
-                          }
-                        },
-                        onPointerExit: () {
-                          if (_normalizedPointer != Offset.zero) {
-                            setState(() => _normalizedPointer = Offset.zero);
-                          }
-                        },
                         onTogglePin: _togglePin,
                         onClose: dismiss,
-                        onCopy: () {
-                          Clipboard.setData(
-                            ClipboardData(text: anchor.uri.toString()),
-                          );
-                          setState(() => _copied = true);
-                        },
-                        onOpen: () => widget.onOpenExternalUrl(anchor.uri),
+                        onCopy: () => _copyUrl(anchor.uri),
+                        onOpen: () => widget.onOpenExternalUrl?.call(anchor.uri),
                       ),
                     ),
                   ),
                 ),
-              ],
             ],
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }
 
-class _BlueprintLeaderPainter extends CustomPainter {
-  const _BlueprintLeaderPainter({
+class _SideLeaderPainter extends CustomPainter {
+  const _SideLeaderPainter({
     required this.anchorRect,
     required this.cardRect,
-    required this.color,
+    required this.lineColor,
     required this.progress,
   });
 
   final Rect anchorRect;
   final Rect cardRect;
-  final Color color;
+  final Color lineColor;
   final double progress;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (progress <= 0.01) return;
+    final start = Offset(anchorRect.right + 4, anchorRect.center.dy);
+    final end = Offset(
+      cardRect.left,
+      (cardRect.top + 20).clamp(cardRect.top + 10, cardRect.bottom - 10),
+    );
+    final midX = start.dx + ((end.dx - start.dx) * 0.45);
+    final p1 = Offset(midX, start.dy);
+    final p2 = Offset(midX, end.dy);
 
-    final cardOnRight = cardRect.left >= anchorRect.right - 8;
-    final start = cardOnRight
-        ? Offset(anchorRect.right + 4, anchorRect.center.dy)
-        : Offset(anchorRect.center.dx, anchorRect.bottom + 3);
-    final end = cardOnRight
-        ? Offset(
-            cardRect.left,
-            anchorRect.center.dy.clamp(cardRect.top + 18, cardRect.bottom - 18),
-          )
-        : Offset(
-            anchorRect.center.dx.clamp(cardRect.left + 20, cardRect.right - 20),
-            cardRect.top,
-          );
-
-    final elbow = cardOnRight
-        ? Offset((start.dx + end.dx) * 0.5, start.dy)
-        : Offset(start.dx, (start.dy + end.dy) * 0.5);
-
-    final linePaint = Paint()
-      ..color = color.withValues(alpha: 0.78 * progress)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0
-      ..isAntiAlias = true;
-
-    canvas.drawCircle(start, 3.0, linePaint);
-
-    final full = Path()
-      ..moveTo(start.dx + (cardOnRight ? 3.0 : 0.0), start.dy)
-      ..lineTo(elbow.dx, elbow.dy)
+    final fullPath = Path()
+      ..moveTo(start.dx, start.dy)
+      ..lineTo(p1.dx, p1.dy)
+      ..lineTo(p2.dx, p2.dy)
       ..lineTo(end.dx, end.dy);
+    final metrics = fullPath.computeMetrics().toList();
+    if (metrics.isEmpty) return;
 
-    for (final metric in full.computeMetrics()) {
-      final partial = metric.extractPath(0, metric.length * progress);
-      canvas.drawPath(partial, linePaint);
-    }
+    final metric = metrics.first;
+    final partial = metric.extractPath(0, metric.length * progress);
+
+    canvas.drawPath(
+      partial,
+      Paint()
+        ..color = lineColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0
+        ..isAntiAlias = true,
+    );
+    canvas.drawCircle(
+      start,
+      2.5,
+      Paint()
+        ..color = lineColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1,
+    );
   }
 
   @override
-  bool shouldRepaint(covariant _BlueprintLeaderPainter oldDelegate) =>
-      oldDelegate.anchorRect != anchorRect ||
-      oldDelegate.cardRect != cardRect ||
-      oldDelegate.color != color ||
-      (oldDelegate.progress - progress).abs() > 0.005;
+  bool shouldRepaint(covariant _SideLeaderPainter oldDelegate) =>
+      anchorRect != oldDelegate.anchorRect ||
+      cardRect != oldDelegate.cardRect ||
+      lineColor != oldDelegate.lineColor ||
+      progress != oldDelegate.progress;
 }
 
-class _BlueprintLinkCard extends StatelessWidget {
-  const _BlueprintLinkCard({
-    required this.anchor,
+class _CompactLinkBar extends StatelessWidget {
+  const _CompactLinkBar({
+    required this.uri,
+    required this.label,
     required this.pinned,
     required this.copied,
-    required this.normalizedPointer,
-    required this.onPointerShift,
-    required this.onPointerExit,
     required this.onTogglePin,
     required this.onClose,
     required this.onCopy,
     required this.onOpen,
   });
 
-  final LinkTapAnchor anchor;
+  final Uri uri;
+  final String label;
   final bool pinned;
   final bool copied;
-  final Offset normalizedPointer;
-  final ValueChanged<Offset> onPointerShift;
-  final VoidCallback onPointerExit;
   final VoidCallback onTogglePin;
   final VoidCallback onClose;
   final VoidCallback onCopy;
   final VoidCallback onOpen;
 
+  String _readablePath(Uri u) {
+    final path = u.path.isEmpty || u.path == '/' ? '' : u.path;
+    final query = u.hasQuery ? '?${u.query}' : '';
+    final fragment = u.hasFragment ? '#${u.fragment}' : '';
+    final combined = '$path$query$fragment';
+    return combined.isEmpty ? u.toString() : combined;
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = YingzaoPalette.of(context);
-    final uri = anchor.uri;
     final host = uri.host.isEmpty ? uri.scheme : uri.host;
-    final pathDisplay = uri.path.isEmpty ? '/' : uri.path;
-    final queryCount = uri.queryParameters.length;
+    final pathText = _readablePath(uri);
+    final trimmedLabel = label.trim();
+    final showLabel =
+        trimmedLabel.isNotEmpty &&
+        trimmedLabel != uri.toString() &&
+        trimmedLabel != host;
 
-    final sheenAlignment = Alignment(
-      (normalizedPointer.dx * 1.4).clamp(-1.0, 1.0),
-      (normalizedPointer.dy * 1.4).clamp(-1.0, 1.0),
-    );
-    final hasHover = normalizedPointer != Offset.zero;
-
-    return MouseRegion(
-      onHover: (event) {
-        final box = context.findRenderObject() as RenderBox?;
-        if (box == null || !box.hasSize) return;
-        final nx = ((event.localPosition.dx / box.size.width) * 2) - 1;
-        final ny = ((event.localPosition.dy / box.size.height) * 2) - 1;
-        onPointerShift(Offset(nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0)));
-      },
-      onExit: (_) => onPointerExit(),
-      child: RepaintBoundary(
-        child: Stack(
-          children: <Widget>[
-            Positioned.fill(
-              child: CustomPaint(
-                painter: _CardRegistrationPainter(
-                  borderColor: hasHover
-                      ? palette.blueprintLine
-                      : palette.hairline,
-                  markColor: palette.blueprintLine,
-                  fillColor: palette.elevated,
-                  sheenAlignment: hasHover ? sheenAlignment : null,
-                  sheenColor: palette.linkText.withValues(
-                    alpha: palette.isDark ? 0.08 : 0.05,
-                  ),
-                ),
-              ),
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(11, 8, 9, 8),
+        decoration: BoxDecoration(
+          color: palette.elevated,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: pinned
+                ? palette.accent.withValues(alpha: 0.55)
+                : palette.borderStrong,
+          ),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: palette.isDark
+                  ? const Color(0x66000000)
+                  : const Color(0x1C181B22),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
             ),
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Icon(
-                        Icons.public_rounded,
-                        size: 13,
-                        color: palette.linkText,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          host.toUpperCase(),
-                          overflow: TextOverflow.ellipsis,
-                          style: palette.monoStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w500,
-                            color: palette.textSecondary,
-                          ),
-                        ),
-                      ),
-                      _CardIconButton(
-                        tooltip: pinned ? 'Unpin detail card' : 'Pin detail card',
-                        icon: pinned
-                            ? Icons.push_pin_rounded
-                            : Icons.push_pin_outlined,
-                        active: pinned,
-                        onPressed: onTogglePin,
-                      ),
-                      const SizedBox(width: 2),
-                      _CardIconButton(
-                        tooltip: 'Close (Esc)',
-                        icon: Icons.close_rounded,
-                        onPressed: onClose,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Divider(height: 1, color: palette.hairline),
-                  const SizedBox(height: 10),
-                  Text(
-                    anchor.label.isEmpty ? host : anchor.label,
-                    maxLines: 2,
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                Icon(
+                  Icons.public_rounded,
+                  size: 13,
+                  color: palette.linkText,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    showLabel ? '$host · $trimmedLabel' : host,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: palette.proseStyle(
-                      fontSize: 13.5,
+                    style: palette.uiLabelStyle(
+                      fontSize: 12,
                       fontWeight: FontWeight.w600,
                       color: palette.textPrimary,
-                      height: 1.35,
+                      height: 1.15,
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: palette.codeBg,
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(color: palette.hairline),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            _SpecCell(
-                              label: 'SCHEME',
-                              value: uri.scheme.isEmpty ? 'https' : uri.scheme,
-                            ),
-                            const SizedBox(width: 14),
-                            _SpecCell(
-                              label: 'QUERY',
-                              value: queryCount == 0
-                                  ? 'none'
-                                  : '$queryCount param${queryCount > 1 ? 's' : ''}',
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          pathDisplay,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: palette.monoStyle(
-                            fontSize: 11,
-                            color: palette.textSecondary,
-                            height: 1.35,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: <Widget>[
-                      FilledButton.icon(
-                        onPressed: onOpen,
-                        icon: const Icon(Icons.open_in_new_rounded, size: 13),
-                        label: const Text('Open'),
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 6,
-                          ),
-                          minimumSize: const Size(0, 28),
-                          textStyle: palette.proseStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: onCopy,
-                        icon: Icon(
-                          copied ? Icons.check_rounded : Icons.copy_rounded,
-                          size: 13,
-                        ),
-                        label: Text(copied ? 'Copied' : 'Copy URL'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          minimumSize: const Size(0, 28),
-                          side: BorderSide(color: palette.hairline),
-                          textStyle: palette.proseStyle(fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+                ),
+                const SizedBox(width: 4),
+                _MiniBarIconButton(
+                  tooltip: pinned ? 'Unpin' : 'Pin',
+                  icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                  color: pinned ? palette.accent : palette.textMuted,
+                  onTap: onTogglePin,
+                ),
+                _MiniBarIconButton(
+                  tooltip: 'Close (Esc)',
+                  icon: Icons.close_rounded,
+                  color: palette.textMuted,
+                  onTap: onClose,
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              pathText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: palette.monoStyle(
+                fontSize: 11,
+                color: palette.textSecondary,
+                height: 1.25,
               ),
+            ),
+            const SizedBox(height: 7),
+            Row(
+              children: <Widget>[
+                _CompactBarAction(
+                  icon: Icons.open_in_new_rounded,
+                  label: 'Open',
+                  primary: true,
+                  onTap: onOpen,
+                ),
+                const SizedBox(width: 6),
+                _CompactBarAction(
+                  icon: copied ? Icons.check_rounded : Icons.copy_rounded,
+                  label: copied ? 'Copied' : 'Copy',
+                  primary: false,
+                  accentOverride: copied ? palette.ok : null,
+                  onTap: onCopy,
+                ),
+              ],
             ),
           ],
         ),
@@ -726,133 +658,90 @@ class _BlueprintLinkCard extends StatelessWidget {
   }
 }
 
-class _SpecCell extends StatelessWidget {
-  const _SpecCell({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = YingzaoPalette.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(
-          label,
-          style: palette.monoStyle(fontSize: 9.5, color: palette.textMuted),
-        ),
-        Text(
-          value,
-          style: palette.monoStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w500,
-            color: palette.linkText,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _CardIconButton extends StatelessWidget {
-  const _CardIconButton({
+class _MiniBarIconButton extends StatelessWidget {
+  const _MiniBarIconButton({
     required this.tooltip,
     required this.icon,
-    required this.onPressed,
-    this.active = false,
+    required this.color,
+    required this.onTap,
   });
 
   final String tooltip;
   final IconData icon;
-  final VoidCallback onPressed;
-  final bool active;
+  final Color color;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final palette = YingzaoPalette.of(context);
     return Tooltip(
       message: tooltip,
       child: InkWell(
-        onTap: onPressed,
+        onTap: onTap,
         borderRadius: BorderRadius.circular(5),
         child: Padding(
           padding: const EdgeInsets.all(4),
-          child: Icon(
-            icon,
-            size: 14,
-            color: active ? palette.accent : palette.textMuted,
-          ),
+          child: Icon(icon, size: 13.5, color: color),
         ),
       ),
     );
   }
 }
 
-class _CardRegistrationPainter extends CustomPainter {
-  const _CardRegistrationPainter({
-    required this.borderColor,
-    required this.markColor,
-    required this.fillColor,
-    required this.sheenAlignment,
-    required this.sheenColor,
+class _CompactBarAction extends StatelessWidget {
+  const _CompactBarAction({
+    required this.icon,
+    required this.label,
+    required this.primary,
+    required this.onTap,
+    this.accentOverride,
   });
 
-  final Color borderColor;
-  final Color markColor;
-  final Color fillColor;
-  final Alignment? sheenAlignment;
-  final Color sheenColor;
+  final IconData icon;
+  final String label;
+  final bool primary;
+  final VoidCallback onTap;
+  final Color? accentOverride;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(8));
+  Widget build(BuildContext context) {
+    final palette = YingzaoPalette.of(context);
+    final fg = accentOverride ??
+        (primary ? palette.accent : palette.textSecondary);
+    final bg = primary
+        ? palette.accentSubtle
+        : palette.hull.withValues(alpha: 0.72);
+    final border = primary
+        ? palette.accent.withValues(alpha: 0.35)
+        : palette.hairline;
 
-    canvas.drawShadow(
-      Path()..addRRect(rrect),
-      const Color(0x55000000),
-      14,
-      false,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Icon(icon, size: 12.5, color: fg),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: palette.uiLabelStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: fg,
+                height: 1.1,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
-
-    canvas.drawRRect(rrect, Paint()..color = fillColor);
-
-    if (sheenAlignment != null) {
-      final gradient = RadialGradient(
-        center: sheenAlignment!,
-        radius: 0.95,
-        colors: <Color>[sheenColor, sheenColor.withValues(alpha: 0.0)],
-      );
-      canvas.drawRRect(
-        rrect,
-        Paint()..shader = gradient.createShader(rect),
-      );
-    }
-
-    canvas.drawRRect(
-      rrect,
-      Paint()
-        ..color = borderColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0,
-    );
-
-    final markPaint = Paint()
-      ..color = markColor.withValues(alpha: 0.65)
-      ..strokeWidth = 0.9;
-    void drawCross(Offset c) {
-      canvas.drawLine(Offset(c.dx - 3, c.dy), Offset(c.dx + 3, c.dy), markPaint);
-      canvas.drawLine(Offset(c.dx, c.dy - 3), Offset(c.dx, c.dy + 3), markPaint);
-    }
-
-    drawCross(const Offset(5, 5));
-    drawCross(Offset(size.width - 5, size.height - 5));
   }
-
-  @override
-  bool shouldRepaint(covariant _CardRegistrationPainter oldDelegate) =>
-      oldDelegate.borderColor != borderColor ||
-      oldDelegate.fillColor != fillColor ||
-      oldDelegate.sheenAlignment != sheenAlignment;
 }

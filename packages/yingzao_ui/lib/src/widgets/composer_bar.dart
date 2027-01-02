@@ -207,12 +207,13 @@ class _ProviderPickerSlot extends StatelessWidget {
           Expanded(
             child: Text(
               activeProvider.displayName,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: palette.proseStyle(
+              style: palette.uiLabelStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w500,
                 color: palette.textPrimary,
-                height: 1.2,
+                height: 1.15,
               ),
             ),
           ),
