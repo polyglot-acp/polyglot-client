@@ -26,6 +26,7 @@ class _ChatHomePageState extends State<ChatHomePage> {
   final ScrollController _composerScrollController = ScrollController();
   final LinkInspectorController _linkInspectorController =
       LinkInspectorController();
+  final FocusScopeNode _pageFocusScope = FocusScopeNode();
   late final FocusNode _promptFocusNode;
 
   late String _trackedDraftKey;
@@ -51,6 +52,7 @@ class _ChatHomePageState extends State<ChatHomePage> {
     widget.controller.removeListener(_onControllerChanged);
     _promptController.removeListener(_onPromptTextChanged);
     _linkInspectorController.dispose();
+    _pageFocusScope.dispose();
     _promptController.dispose();
     _composerScrollController.dispose();
     _promptFocusNode.dispose();
@@ -109,14 +111,34 @@ class _ChatHomePageState extends State<ChatHomePage> {
     _restoreDraftFor(nextKey, resetEditor: true);
   }
 
-  /// Scrolls the Composer viewport just enough to keep the real caret rect
-  /// visible (`C06`) — never snaps middle-of-text edits to the bottom.
+  /// Scrolls the Composer viewport just enough to keep the real caret visible
+  /// (`C06`) — delegates to Flutter's `EditableTextState.bringIntoView` and
+  /// compares scroll-adjusted `getLocalRectForCaret()` against `[0, viewport]`.
   void _scrollComposerToCaret(int caretOffset) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_composerScrollController.hasClients) return;
+      final safeOffset = caretOffset.clamp(0, _promptController.text.length);
       final focusCtx = _promptFocusNode.context;
-      RenderEditable? editable;
       if (focusCtx != null) {
+        EditableTextState? editableState;
+        void findEditableState(Element el) {
+          if (editableState != null) return;
+          if (el is StatefulElement && el.state is EditableTextState) {
+            editableState = el.state as EditableTextState;
+            return;
+          }
+          el.visitChildren(findEditableState);
+        }
+
+        if (focusCtx is Element) {
+          findEditableState(focusCtx);
+        }
+        if (editableState != null) {
+          editableState!.bringIntoView(TextPosition(offset: safeOffset));
+          return;
+        }
+
+        RenderEditable? editable;
         void findEditable(RenderObject obj) {
           if (editable != null) return;
           if (obj is RenderEditable) {
@@ -128,29 +150,32 @@ class _ChatHomePageState extends State<ChatHomePage> {
 
         final ro = focusCtx.findRenderObject();
         if (ro != null) findEditable(ro);
-      }
-
-      final pos = _composerScrollController.position;
-      if (editable != null) {
-        final safeOffset = caretOffset.clamp(0, _promptController.text.length);
-        final caretRect = editable!.getLocalRectForCaret(
-          TextPosition(offset: safeOffset),
-        );
-        final viewTop = pos.pixels;
-        final viewBottom = pos.pixels + pos.viewportDimension;
-        if (caretRect.bottom > viewBottom) {
-          final target = (caretRect.bottom - pos.viewportDimension + 8.0)
-              .clamp(0.0, pos.maxScrollExtent);
-          _composerScrollController.jumpTo(target);
-        } else if (caretRect.top < viewTop) {
-          final target = (caretRect.top - 8.0).clamp(0.0, pos.maxScrollExtent);
-          _composerScrollController.jumpTo(target);
+        if (editable != null) {
+          final pos = _composerScrollController.position;
+          // getLocalRectForCaret() already subtracts scroll offset; compare
+          // directly against [0, viewportDimension].
+          final caretRect = editable!.getLocalRectForCaret(
+            TextPosition(offset: safeOffset),
+          );
+          if (caretRect.bottom > pos.viewportDimension) {
+            final delta = caretRect.bottom - pos.viewportDimension + 8.0;
+            _composerScrollController.jumpTo(
+              (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent),
+            );
+          } else if (caretRect.top < 0.0) {
+            final delta = caretRect.top - 8.0;
+            _composerScrollController.jumpTo(
+              (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent),
+            );
+          }
+          return;
         }
-        return;
       }
 
-      if (caretOffset >= _promptController.text.length) {
-        _composerScrollController.jumpTo(pos.maxScrollExtent);
+      if (safeOffset >= _promptController.text.length) {
+        _composerScrollController.jumpTo(
+          _composerScrollController.position.maxScrollExtent,
+        );
       }
     });
   }
@@ -238,11 +263,11 @@ class _ChatHomePageState extends State<ChatHomePage> {
 
     final keyAfter = _trackedDraftKey;
     if (sent) {
-      if (keyBefore != keyAfter) {
-        widget.controller.clearDraft(keyBefore);
-      }
       if (_promptController.text == submittedText) {
         widget.controller.clearDraft(keyAfter);
+        if (keyBefore != keyAfter) {
+          widget.controller.clearDraft(keyBefore);
+        }
         _restoringDraft = true;
         try {
           _promptController.clear();
@@ -253,14 +278,24 @@ class _ChatHomePageState extends State<ChatHomePage> {
           setState(() => _hasNonEmptyDraft = false);
         }
       } else {
-        // User edited a follow-up draft during handshake — persist it cleanly.
-        widget.controller.saveDraft(keyAfter, _promptController.text);
+        // User edited a follow-up draft during handshake — confirm persistence
+        // to the destination key BEFORE clearing the source blank key.
+        final saved = widget.controller.saveDraft(
+          keyAfter,
+          _promptController.text,
+        );
+        if (saved && keyBefore != keyAfter) {
+          widget.controller.clearDraft(keyBefore);
+        }
       }
     } else {
-      if (keyBefore != keyAfter) {
+      final saved = widget.controller.saveDraft(
+        keyAfter,
+        _promptController.text,
+      );
+      if (saved && keyBefore != keyAfter) {
         widget.controller.clearDraft(keyBefore);
       }
-      widget.controller.saveDraft(keyAfter, _promptController.text);
     }
   }
 
@@ -409,7 +444,8 @@ class _ChatHomePageState extends State<ChatHomePage> {
           includeRepeats: false,
         ): () => _openBlankChat(),
       },
-      child: Focus(
+      child: FocusScope(
+        node: _pageFocusScope,
         autofocus: true,
         onKeyEvent: _handleGlobalKey,
         child: ListenableBuilder(

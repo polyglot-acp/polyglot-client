@@ -210,13 +210,6 @@ final class ChatShellController extends ChangeNotifier {
     _emit(_copyState(activeProviderId: providerId));
   }
 
-  void setDraftWorkspace(String path) {
-    if (_state.activeSessionId != null) return;
-    final trimmed = path.trim();
-    if (trimmed.isEmpty) return;
-    _emit(_copyState(workspacePath: trimmed));
-  }
-
   void toggleThemeMode() {
     final next = _prefs.themeMode == YingzaoThemeMode.dark
         ? YingzaoThemeMode.light
@@ -245,12 +238,21 @@ final class ChatShellController extends ChangeNotifier {
 
   String readDraft(String key) => _prefs.readDraft(_ledger, key);
 
-  void saveDraft(String key, String text) {
-    _prefs.saveDraft(_ledger, key, text, onError: _reportPrefWriteError);
+  bool saveDraft(String key, String text) {
+    return _prefs.saveDraft(
+      _ledger,
+      key,
+      text,
+      onError: _reportPrefWriteError,
+    );
   }
 
-  void clearDraft(String key) {
-    _prefs.clearDraft(_ledger, key, onError: _reportPrefWriteError);
+  bool clearDraft(String key) {
+    return _prefs.clearDraft(
+      _ledger,
+      key,
+      onError: _reportPrefWriteError,
+    );
   }
 
   double? readScrollOffset(String sessionId) => _prefs.readScrollOffset(sessionId);

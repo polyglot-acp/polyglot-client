@@ -31,6 +31,7 @@ final class ShellPreferences {
   String defaultProviderId = 'agy';
   final List<String> recentWorkspaces = <String>[];
   final Map<String, String> _draftCache = <String, String>{};
+  final Map<String, String> _persistedDrafts = <String, String>{};
   final Map<String, double> _scrollOffsets = <String, double>{};
 
   void load(LedgerStore ledger) {
@@ -68,6 +69,7 @@ final class ShellPreferences {
       } catch (_) {}
     }
     _draftCache.clear();
+    _persistedDrafts.clear();
   }
 
   void setThemeMode(
@@ -172,31 +174,42 @@ final class ShellPreferences {
     if (ledger == null) return '';
     final persisted = _readKv(ledger, _kDraftScope, key) ?? '';
     _draftCache[key] = persisted;
+    _persistedDrafts[key] = persisted;
     return persisted;
   }
 
-  void saveDraft(
+  /// Persists [text] for [key], returning `true` only when SQLite confirms
+  /// durability (or the exact value is already confirmed persisted).
+  ///
+  /// Failed writes leave `_persistedDrafts` unchanged so subsequent attempts
+  /// with identical text retry persistence instead of short-circuiting.
+  bool saveDraft(
     LedgerStore? ledger,
     String key,
     String text, {
     PreferenceWriteErrorCallback? onError,
   }) {
-    final prev = _draftCache[key];
-    if (prev == text) return;
     _draftCache[key] = text;
-    _writeKv(ledger, _kDraftScope, key, text, onError: onError);
+    if (_persistedDrafts[key] == text) return true;
+    final ok = _writeKv(ledger, _kDraftScope, key, text, onError: onError);
+    if (ok) {
+      _persistedDrafts[key] = text;
+    }
+    return ok;
   }
 
-  void clearDraft(
+  bool clearDraft(
     LedgerStore? ledger,
     String key, {
     PreferenceWriteErrorCallback? onError,
   }) {
-    final prev = _draftCache[key];
     _draftCache[key] = '';
-    if (prev == null || prev.isNotEmpty) {
-      _writeKv(ledger, _kDraftScope, key, '', onError: onError);
+    if (_persistedDrafts[key] == '') return true;
+    final ok = _writeKv(ledger, _kDraftScope, key, '', onError: onError);
+    if (ok) {
+      _persistedDrafts[key] = '';
     }
+    return ok;
   }
 
   double? readScrollOffset(String sessionId) => _scrollOffsets[sessionId];
@@ -215,14 +228,14 @@ final class ShellPreferences {
     return utf8.decode(raw, allowMalformed: true);
   }
 
-  void _writeKv(
+  bool _writeKv(
     LedgerStore? ledger,
     String scope,
     String key,
     String value, {
     PreferenceWriteErrorCallback? onError,
   }) {
-    if (ledger == null) return;
+    if (ledger == null) return false;
     try {
       ledger.setDeviceKv(
         scope,
@@ -230,8 +243,10 @@ final class ShellPreferences {
         Uint8List.fromList(utf8.encode(value)),
         nowMs: DateTime.now().millisecondsSinceEpoch,
       );
+      return true;
     } catch (e) {
       onError?.call('Failed to save local preference ($scope/$key): $e');
+      return false;
     }
   }
 }

@@ -30,8 +30,14 @@ class ApprovalDock extends StatelessWidget {
 
   static const double _kMaxDockHeight = 260.0;
 
-  void _dispatchApproval(PendingHookView hook, String optionId) {
-    FocusManager.instance.primaryFocus?.unfocus();
+  void _dispatchApproval(
+    BuildContext context,
+    PendingHookView hook,
+    String optionId,
+  ) {
+    // Unfocus inside the nearest page FocusScope so focus never inherits onto
+    // the next parallel approval button while keeping page-level shortcuts live.
+    FocusScope.of(context).unfocus();
     onResolveHook(hook, optionId);
   }
 
@@ -155,6 +161,7 @@ class ApprovalDock extends StatelessWidget {
                                       return FilledButton(
                                         key: btnKey,
                                         onPressed: () => _dispatchApproval(
+                                          context,
                                           hook,
                                           opt.optionId,
                                         ),
@@ -175,6 +182,7 @@ class ApprovalDock extends StatelessWidget {
                                     return OutlinedButton(
                                       key: btnKey,
                                       onPressed: () => _dispatchApproval(
+                                        context,
                                         hook,
                                         opt.optionId,
                                       ),

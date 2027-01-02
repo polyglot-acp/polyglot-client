@@ -482,10 +482,12 @@ class _InteractiveProseParagraphState
     _recognizers.clear();
   }
 
-  int _resolveClickedBoxIndex(int startOffset, int endOffset) {
+  int _resolveClickedTextOffset(int startOffset, int endOffset) {
     final tapGlobal = _lastTapGlobalPosition;
     final renderObj = _textKey.currentContext?.findRenderObject();
-    if (tapGlobal == null || renderObj == null) return 0;
+    if (tapGlobal == null || renderObj == null || startOffset >= endOffset) {
+      return startOffset;
+    }
 
     RenderParagraph? paragraph;
     if (renderObj is RenderParagraph) {
@@ -503,29 +505,12 @@ class _InteractiveProseParagraphState
       renderObj.visitChildren(findPara);
     }
 
-    if (paragraph == null || !paragraph!.hasSize || startOffset >= endOffset) {
-      return 0;
+    if (paragraph == null || !paragraph!.hasSize) {
+      return startOffset;
     }
-    final boxes = paragraph!.getBoxesForSelection(
-      TextSelection(baseOffset: startOffset, extentOffset: endOffset),
-    );
-    if (boxes.length <= 1) return 0;
-
     final localTap = paragraph!.globalToLocal(tapGlobal);
-    var bestIndex = 0;
-    var bestDist = double.infinity;
-    for (var i = 0; i < boxes.length; i++) {
-      final rect = boxes[i].toRect();
-      if (rect.contains(localTap)) return i;
-      final dx = (localTap.dx - rect.center.dx).abs();
-      final dy = (localTap.dy - rect.center.dy).abs();
-      final dist = dx + dy * 4.0;
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIndex = i;
-      }
-    }
-    return bestIndex;
+    final pos = paragraph!.getPositionForOffset(localTap).offset;
+    return pos.clamp(startOffset, endOffset - 1);
   }
 
   void _onLinkTap({
@@ -536,7 +521,7 @@ class _InteractiveProseParagraphState
   }) {
     final host = LinkInspectorHost.maybeOf(context);
     if (host == null) return;
-    final boxIdx = _resolveClickedBoxIndex(startOffset, endOffset);
+    final clickedOffset = _resolveClickedTextOffset(startOffset, endOffset);
     host.inspectLink(
       LinkTapAnchor(
         uri: uri,
@@ -544,14 +529,22 @@ class _InteractiveProseParagraphState
         paragraphKey: _textKey,
         startOffset: startOffset,
         endOffset: endOffset,
-        clickedBoxIndex: boxIdx,
+        clickedTextOffset: clickedOffset,
       ),
     );
   }
 
+  static bool _sameNodeSequence(List<md.Node>? a, List<md.Node> b) {
+    if (a == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
   TextSpan _getOrBuildSpan(YingzaoPalette palette) {
     if (_cachedSpan != null &&
-        identical(_cachedNodes, widget.nodes) &&
+        _sameNodeSequence(_cachedNodes, widget.nodes) &&
         _cachedBaseStyle == widget.baseStyle &&
         _cachedIsDark == palette.isDark) {
       return _cachedSpan!;

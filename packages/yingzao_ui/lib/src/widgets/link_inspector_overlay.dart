@@ -18,7 +18,7 @@ final class LinkTapAnchor {
     required this.paragraphKey,
     required this.startOffset,
     required this.endOffset,
-    required this.clickedBoxIndex,
+    required this.clickedTextOffset,
   });
 
   final Uri uri;
@@ -26,10 +26,11 @@ final class LinkTapAnchor {
   final GlobalKey paragraphKey;
   final int startOffset;
   final int endOffset;
-  final int clickedBoxIndex;
+  final int clickedTextOffset;
 
-  /// Dynamically resolves the current live bounding box in paragraph-local
-  /// coordinates from the mounted [RenderParagraph], or `null` if unmounted.
+  /// Dynamically resolves the current live bounding box of the clicked
+  /// character/line segment from the mounted [RenderParagraph], or `null` if
+  /// unmounted.
   Rect? resolveLocalBox() {
     final renderObj = paragraphKey.currentContext?.findRenderObject();
     if (renderObj == null || !renderObj.attached) return null;
@@ -53,12 +54,28 @@ final class LinkTapAnchor {
     if (paragraph == null || !paragraph!.hasSize || startOffset >= endOffset) {
       return null;
     }
+    final targetOffset = clickedTextOffset.clamp(startOffset, endOffset - 1);
     final boxes = paragraph!.getBoxesForSelection(
       TextSelection(baseOffset: startOffset, extentOffset: endOffset),
     );
     if (boxes.isEmpty) return null;
-    final idx = clickedBoxIndex.clamp(0, boxes.length - 1);
-    return boxes[idx].toRect();
+    if (boxes.length == 1) return boxes.first.toRect();
+
+    // Locate the line box containing the exact clicked character offset so
+    // re-wrapping across different line counts keeps pointing at the same word.
+    final charBoxes = paragraph!.getBoxesForSelection(
+      TextSelection(baseOffset: targetOffset, extentOffset: targetOffset + 1),
+    );
+    if (charBoxes.isNotEmpty) {
+      final charCenter = charBoxes.first.toRect().center;
+      for (final box in boxes) {
+        if (box.toRect().contains(charCenter)) {
+          return box.toRect();
+        }
+      }
+      return charBoxes.first.toRect();
+    }
+    return boxes.first.toRect();
   }
 }
 
