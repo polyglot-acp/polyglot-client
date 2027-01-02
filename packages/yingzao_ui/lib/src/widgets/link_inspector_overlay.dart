@@ -90,8 +90,13 @@ final class LinkTapAnchor {
         nextNonWs++;
       }
       if (nextNonWs < plainText.length && plainText[nextNonWs] != '\n') {
+        // Select through the rest of the logical line (until '\n' or end) so
+        // UTF-16 surrogate pairs (e.g. emoji) and grapheme clusters are never
+        // split mid-codepoint.
+        final nlIdx = plainText.indexOf('\n', nextNonWs);
+        final segEnd = nlIdx == -1 ? plainText.length : nlIdx;
         final tailBoxes = paragraph!.getBoxesForSelection(
-          TextSelection(baseOffset: nextNonWs, extentOffset: nextNonWs + 1),
+          TextSelection(baseOffset: nextNonWs, extentOffset: segEnd),
         );
         for (final tb in tailBoxes) {
           final r = tb.toRect();
