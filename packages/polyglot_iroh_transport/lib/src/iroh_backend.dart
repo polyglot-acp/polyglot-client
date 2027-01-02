@@ -13,8 +13,9 @@ const String kPolyglotIrohAlpn = 'polyglot/hub/1';
 /// Direct path before aborting and letting `PeerRouteCoordinator` stay on
 /// `polyglot-server` Relay WS (`PLG-41` / `PLG-43`).
 ///
-/// Prevents long-lived double-relaying over `iroh-relay`.
-const Duration kDefaultIrohDirectUpgradeBudget = Duration(seconds: 3);
+/// Covers cellular/CGNAT hole-punching across a remote self-hosted `iroh-relay`
+/// while still preventing long-lived double-relaying over `iroh-relay`.
+const Duration kDefaultIrohDirectUpgradeBudget = Duration(seconds: 8);
 
 /// Hard ceiling on a single length-prefixed UTF-8 JSON control frame carried
 /// over the iroh control bi-stream (12 MiB, aligned with
@@ -43,7 +44,11 @@ const Duration kDefaultIrohBinaryStreamReadTimeout = Duration(seconds: 30);
 
 /// Default timeout an inbound QUIC connection is given after handshake to open
 /// its initial control-plane bi-stream before being closed (`PLG-43`).
-const Duration kDefaultIrohControlStreamAcceptTimeout = Duration(seconds: 5);
+///
+/// Strictly exceeds [kDefaultIrohDirectUpgradeBudget] (`8 s`) so the host
+/// never preemptively closes a peer still completing Direct UDP upgrade before
+/// opening its control stream.
+const Duration kDefaultIrohControlStreamAcceptTimeout = Duration(seconds: 10);
 
 /// Base exception thrown by the `polyglot_iroh_transport` plugin (`PLG-43`).
 base class IrohTransportException implements Exception {
@@ -61,6 +66,19 @@ base class IrohTransportException implements Exception {
       : 'IrohTransportException: $message';
 }
 
+/// Formats a compact, secret-free diagnostic summary of `iroh` path snapshots
+/// for timeout exceptions and host/client logs (`PLG-43`).
+String formatIrohObservedPaths(List<IrohPathSnapshot> paths) {
+  if (paths.isEmpty) return '[]';
+  final parts = <String>[
+    for (final p in paths)
+      '${p.isDirect ? 'direct' : 'relay'}:'
+          '${p.isDirect ? (p.remoteAddr ?? '?') : (p.relayUrl ?? p.remoteAddr ?? '?')}'
+          '${p.rttMs != null ? '(${p.rttMs}ms)' : ''}',
+  ];
+  return '[${parts.join(', ')}]';
+}
+
 /// Non-fatal exception thrown when an iroh P2P connection fails to upgrade from
 /// Relay signaling to a Direct UDP path within the configured budget (`PLG-43`).
 ///
@@ -71,11 +89,14 @@ final class IrohDirectUpgradeTimeoutException extends IrohTransportException {
   IrohDirectUpgradeTimeoutException({
     required this.remoteEndpointId,
     required this.budget,
+    this.stage = 'direct_upgrade',
     this.observedPaths = const <IrohPathSnapshot>[],
     String? message,
   }) : super(
          message ??
-             'iroh connection to $remoteEndpointId did not upgrade to a Direct UDP path within ${budget.inMilliseconds} ms.',
+             'iroh connection to $remoteEndpointId timed out at stage=$stage '
+                 'within ${budget.inMilliseconds} ms '
+                 '(paths=${formatIrohObservedPaths(observedPaths)}).',
          code: 'direct_upgrade_timeout',
        );
 
@@ -84,6 +105,10 @@ final class IrohDirectUpgradeTimeoutException extends IrohTransportException {
 
   /// Upgrade window elapsed before closing the relay-only connection.
   final Duration budget;
+
+  /// Handshake stage that exhausted the budget (`dial`, `direct_upgrade`, or
+  /// `control_stream`).
+  final String stage;
 
   /// Last observed path snapshots reported by `iroh` prior to aborting.
   final List<IrohPathSnapshot> observedPaths;

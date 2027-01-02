@@ -96,7 +96,19 @@ final class PeerRouteCoordinator {
 
   /// Maximum wait for iroh P2P QUIC hole-punching Direct upgrade before
   /// settling on Relay WS fallback (`PLG-41` / `PLG-43`).
-  static const Duration defaultIrohDirectBudget = Duration(milliseconds: 3000);
+  ///
+  /// Accommodates real-world cellular/CGNAT hole-punching over a remote
+  /// self-hosted `iroh-relay` (relay handshake + `CallMeMaybe` + UDP punch +
+  /// QUIC path validation) without keeping connections trapped on Relay WS.
+  static const Duration defaultIrohDirectBudget = Duration(milliseconds: 8000);
+
+  /// Extra outer failsafe grace added above [irohDirectBudget] when arming the
+  /// coordinator timer so `IrohHubTransportConnector` finishes closing its
+  /// relay-only QUIC connection and surfaces structured stage/`observedPaths`
+  /// timeout diagnostics into [onLog] before the outer timer fires (`PLG-43`).
+  static const Duration defaultIrohOuterTimeoutGrace = Duration(
+    milliseconds: 500,
+  );
 
   /// Memory ceiling on negative-cached `(networkId, nodeId)` AP-isolation keys
   /// (`ADR 0015`).
@@ -220,7 +232,7 @@ final class PeerRouteCoordinator {
   ///    negatively cached on the current network; failure/timeout records the
   ///    AP-isolation negative cache entry.
   /// 2. Ensures `relayWs` fallback is connected if no active link exists yet.
-  /// 3. Attempts `irohP2p` Direct upgrade within [irohDirectBudget] (`3000 ms`).
+  /// 3. Attempts `irohP2p` Direct upgrade within [irohDirectBudget] (`8000 ms`).
   ///
   /// Any direct upgrade commits strictly via Make-Before-Break [verifyHandover],
   /// leaving the existing active link uninterrupted if verification fails.
@@ -333,14 +345,25 @@ final class PeerRouteCoordinator {
       }
     }
 
-    // 3. Happy Eyeballs Stage 2: iroh P2P Direct upgrade (3000 ms budget).
+    // 3. Happy Eyeballs Stage 2: iroh P2P Direct upgrade (8000 ms budget).
     final irohConnector = _connectors[HubTransportKind.irohP2p];
     final currentActive = activeLinkFor(nodeId);
+    final irohCanConnect =
+        irohConnector != null && irohConnector.canConnect(candidate);
     final shouldProbeIroh =
-        irohConnector != null &&
-        irohConnector.canConnect(candidate) &&
+        irohCanConnect &&
         (currentActive == null ||
             currentActive.kind != HubTransportKind.lanDirect);
+
+    if (irohConnector != null && !shouldProbeIroh) {
+      onLog?.call(
+        'Skipping iroh_p2p probe for $nodeId '
+        '(trigger=${trigger.wireValue}, canConnect=$irohCanConnect, '
+        'activeKind=${currentActive?.kind.wireValue}, '
+        'hasIrohId=${candidate.irohEndpointId?.isNotEmpty == true}, '
+        'hasRelayUrl=${candidate.irohRelayUrl?.isNotEmpty == true})',
+      );
+    }
 
     if (shouldProbeIroh) {
       final irohLink = await _connectWithBudget(
@@ -348,6 +371,7 @@ final class PeerRouteCoordinator {
         candidate,
         trigger: trigger,
         budget: irohDirectBudget,
+        outerTimeoutGrace: defaultIrohOuterTimeoutGrace,
       );
       if (isStale()) {
         if (irohLink != null) {
@@ -368,6 +392,10 @@ final class PeerRouteCoordinator {
         if (switched) {
           return irohLink;
         }
+        onLog?.call(
+          'iroh_p2p handover verification rejected for $nodeId '
+          '(trigger=${trigger.wireValue})',
+        );
       }
     }
 
@@ -707,11 +735,13 @@ final class PeerRouteCoordinator {
     PeerRouteCandidate candidate, {
     required ProbeTrigger trigger,
     required Duration budget,
+    Duration outerTimeoutGrace = Duration.zero,
   }) {
     final completer = Completer<HubBoundLink?>();
     var settled = false;
     Timer? timer;
     late final void Function() cancelProbe;
+    final outerTimeout = budget + outerTimeoutGrace;
 
     void finish(HubBoundLink? link) {
       if (settled) {
@@ -730,14 +760,14 @@ final class PeerRouteCoordinator {
       if (!settled) {
         onLog?.call(
           '${connector.kind.wireValue} probe timed out after '
-          '${budget.inMilliseconds} ms for ${candidate.nodeId} '
+          '${outerTimeout.inMilliseconds} ms for ${candidate.nodeId} '
           '(trigger=${trigger.wireValue})',
         );
       }
       finish(null);
     };
     _activeProbeCancelers.add(cancelProbe);
-    timer = Timer(budget, cancelProbe);
+    timer = Timer(outerTimeout, cancelProbe);
 
     Future<HubBoundLink>.sync(
       () => connector.connect(candidate, trigger: trigger, timeout: budget),

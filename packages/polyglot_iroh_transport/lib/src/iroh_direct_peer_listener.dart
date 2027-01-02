@@ -147,6 +147,7 @@ final class IrohDirectPeerListener {
     this.controlStreamAcceptTimeout = kDefaultIrohControlStreamAcceptTimeout,
     this.onPeerRejected,
     this.onIncomingError,
+    this.onLog,
     DateTime Function()? clock,
   }) : _clock = clock ?? _utcNow {
     if (maxControlFrameBytes <= 0) {
@@ -237,6 +238,10 @@ final class IrohDirectPeerListener {
   /// Optional error observer invoked if [IrohEndpointHandle.incomingConnections]
   /// emits an error event.
   final void Function(Object error, StackTrace stackTrace)? onIncomingError;
+
+  /// Optional structured diagnostic logger for inbound QUIC handshakes and
+  /// pre-control-stream disconnects (`PLG-43`).
+  final void Function(String message)? onLog;
 
   final DateTime Function() _clock;
 
@@ -372,14 +377,33 @@ final class IrohDirectPeerListener {
         .putIfAbsent(remoteEndpointId, () => <_TrackedInboundConnection>{})
         .add(tracked);
 
+    final shortId = _shortEndpointId(remoteEndpointId);
+    onLog?.call(
+      'Accepted inbound iroh QUIC connection from ${trustRecord.nodeId} '
+      '($shortId, paths=${formatIrohObservedPaths(conn.paths)})',
+    );
+
     try {
       // Accept the first bi-stream as the control-plane HubEnvelope channel
       // within controlStreamAcceptTimeout to prevent half-open connection DoS.
-      final controlStream = await _acceptControlStreamWithTimeout(conn);
+      final acceptResult = await _acceptControlStreamWithTimeout(conn);
+      final controlStream = acceptResult.stream;
       if (controlStream == null ||
           conn.isClosed ||
           _disposed ||
           !trustCache.isPublicKeyTrusted(remoteEndpointId)) {
+        final closeReason = acceptResult.timedOut
+            ? 'control_stream_timeout'
+            : (!trustCache.isPublicKeyTrusted(remoteEndpointId)
+                  ? 'peer_revoked'
+                  : (_disposed
+                        ? 'listener_disposed'
+                        : 'closed_before_control_stream'));
+        onLog?.call(
+          'Closed inbound iroh connection from ${trustRecord.nodeId} ($shortId) '
+          'before control bi-stream: $closeReason '
+          '(paths=${formatIrohObservedPaths(conn.paths)})',
+        );
         if (controlStream != null) {
           await _safeCloseStream(controlStream, reason: 'connection_closed');
         }
@@ -400,6 +424,10 @@ final class IrohDirectPeerListener {
       );
       tracked.frameChannel = frameChannel;
 
+      onLog?.call(
+        'Attached inbound iroh control stream for ${trustRecord.nodeId} '
+        '($shortId, paths=${formatIrohObservedPaths(conn.paths)})',
+      );
       await onPeerConnected(
         IrohInboundPeerSession(
           remoteEndpointId: remoteEndpointId,
@@ -438,7 +466,11 @@ final class IrohDirectPeerListener {
           ),
         );
       }
-    } catch (_) {
+    } catch (err) {
+      onLog?.call(
+        'Inbound iroh session ended with error for ${trustRecord.nodeId} '
+        '($shortId): $err',
+      );
       await _closeTracked(tracked, reason: 'inbound_session_error');
     } finally {
       final bucket = _activeByEndpoint[remoteEndpointId];
@@ -449,10 +481,12 @@ final class IrohDirectPeerListener {
     }
   }
 
-  Future<IrohBiStream?> _acceptControlStreamWithTimeout(
-    IrohConnectionHandle conn,
-  ) {
-    final completer = Completer<IrohBiStream?>();
+  static String _shortEndpointId(String id) =>
+      id.length > 12 ? '${id.substring(0, 12)}...' : id;
+
+  Future<({IrohBiStream? stream, bool timedOut})>
+  _acceptControlStreamWithTimeout(IrohConnectionHandle conn) {
+    final completer = Completer<({IrohBiStream? stream, bool timedOut})>();
     var settled = false;
 
     final timer = Timer(controlStreamAcceptTimeout, () {
@@ -462,7 +496,7 @@ final class IrohDirectPeerListener {
         _safeCloseConnection(conn, reason: 'control_stream_timeout').then<void>(
           (_) {
             if (!completer.isCompleted) {
-              completer.complete(null);
+              completer.complete((stream: null, timedOut: true));
             }
           },
         ),
@@ -479,7 +513,7 @@ final class IrohDirectPeerListener {
         }
         settled = true;
         timer.cancel();
-        completer.complete(stream);
+        completer.complete((stream: stream, timedOut: false));
       },
       onError: (Object error, StackTrace stackTrace) {
         if (settled) return;

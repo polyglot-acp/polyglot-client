@@ -643,8 +643,8 @@ void main() {
     });
   });
 
-  group('3.0s Direct upgrade timeout, PeerRouteCoordinator fallback & key binding', () {
-    test('Symmetric NAT (Relay-only for 3.0s) closes iroh connection with zero leak and throws IrohDirectUpgradeTimeoutException', () {
+  group('8.0s Direct upgrade timeout, PeerRouteCoordinator fallback & key binding', () {
+    test('Symmetric NAT (Relay-only for 8.0s) closes iroh connection with zero leak and surfaces stage/paths via PeerRouteCoordinator', () {
       fakeAsync((async) {
         final backend = FakeIrohTransportBackend();
         const relayUrl = 'https://relay.example.com/';
@@ -703,33 +703,49 @@ void main() {
         unawaited(
           connector
               .connect(
-                PeerRouteCandidate.fromTrustRecord(
-                  trust.byNodeId('node-desktop-1')!,
+                PeerRouteCandidate(
+                  nodeId: 'node-desktop-1',
+                  peerPublicKey: kTestPeerKeyAlpha,
+                  networkId: 'wifi-home',
+                  directHints: PeerDirectHints(
+                    lanAddrs: const <String>['192.0.2.10:37890'],
+                    irohEndpointId: kTestPeerKeyAlpha,
+                    irohRelayUrl: relayUrl,
+                  ),
                 ),
                 trigger: ProbeTrigger.startup,
               )
               .then<void>((_) {}, onError: (Object e) => error = e),
         );
 
-        async.elapse(const Duration(milliseconds: 2999));
+        async.elapse(const Duration(milliseconds: 7999));
         expect(error, isNull);
         expect(mobileEndpoint.openConnectionCount, equals(1));
+        // TCP LAN Direct ports must never be forwarded as iroh UDP directAddrs.
+        expect(mobileEndpoint.dialCalls.last.directAddrs, isEmpty);
 
-        // Exactly at 3.0s: iroh connection is closed and timeout exception thrown.
+        // Exactly at 8.0s: iroh connection is closed and timeout exception thrown.
         async.elapse(const Duration(milliseconds: 1));
         expect(error, isA<IrohDirectUpgradeTimeoutException>());
+        final timeoutErr = error as IrohDirectUpgradeTimeoutException;
+        expect(timeoutErr.stage, equals('direct_upgrade'));
+        expect(timeoutErr.toString(), contains('stage=direct_upgrade'));
+        expect(timeoutErr.toString(), contains('relay:$relayUrl(120ms)'));
         expect(mobileEndpoint.openConnectionCount, equals(0));
         expect(
           mobileEndpoint.allConnections.single.closeReason,
           equals('direct_upgrade_timeout'),
         );
 
-        // Verify PeerRouteCoordinator stays seamlessly on relayWs when iroh times out!
+        // Verify PeerRouteCoordinator stays seamlessly on relayWs and logs the
+        // inner stage/paths exception instead of swallowing it with outer timeout.
+        final logs = <String>[];
         final coordinator = PeerRouteCoordinator(
           connectors: <HubTransportConnector>[
             _StubRelayConnector(),
             connector,
           ],
+          onLog: logs.add,
           clock: () => _t0.add(async.elapsed),
         );
 
@@ -744,7 +760,7 @@ void main() {
               )
               .then((v) => activeLink = v),
         );
-        async.elapse(const Duration(seconds: 4));
+        async.elapse(const Duration(seconds: 9));
         expect(activeLink, isNotNull);
         expect(activeLink!.kind, equals(HubTransportKind.relayWs));
         expect(
@@ -752,6 +768,14 @@ void main() {
           equals(HubTransportKind.relayWs),
         );
         expect(mobileEndpoint.openConnectionCount, equals(0));
+        expect(
+          logs.any(
+            (l) =>
+                l.contains('stage=direct_upgrade') &&
+                l.contains('relay:$relayUrl(120ms)'),
+          ),
+          isTrue,
+        );
 
         unawaited(coordinator.dispose(closeFallbackLink: true));
         unawaited(hostEndpoint.close());
@@ -760,26 +784,26 @@ void main() {
       });
     });
 
-    test('late dial completing after 3.0s budget and high-RTT Direct paths close with zero leaks', () {
+    test('late dial completing after 8.0s budget and high-RTT Direct paths close with zero leaks', () {
       fakeAsync((async) {
         final backend = FakeIrohTransportBackend();
         const relayUrl = 'https://relay.example.com/';
 
-        // Scenario A: dial itself takes 4.0s (> 3.0s budget) -> must close late conn.
+        // Scenario A: dial itself takes 9.0s (> 8.0s budget) -> must close late conn.
         backend.dialPlan = (dialer, call) {
           final completer = Completer<({
             List<IrohPathSnapshot> initialPaths,
             void Function(FakeIrohConnection clientConn)? onConnected,
             String? overrideRemoteEndpointId,
           })>();
-          Timer(const Duration(seconds: 4), () {
+          Timer(const Duration(seconds: 9), () {
             completer.complete((
               initialPaths: <IrohPathSnapshot>[
                 IrohPathSnapshot(
                   isDirect: true,
                   rttMs: 10,
                   remoteAddr: '198.51.100.42:4433',
-                  observedAt: _t0.add(const Duration(seconds: 4)),
+                  observedAt: _t0.add(const Duration(seconds: 9)),
                 ),
               ],
               onConnected: null,
@@ -835,10 +859,11 @@ void main() {
               .connect(candidate, trigger: ProbeTrigger.startup)
               .then<void>((_) {}, onError: (Object e) => lateDialErr = e),
         );
-        async.elapse(const Duration(seconds: 3));
+        async.elapse(const Duration(seconds: 8));
         expect(lateDialErr, isA<IrohDirectUpgradeTimeoutException>());
+        expect((lateDialErr as IrohDirectUpgradeTimeoutException).stage, equals('dial'));
 
-        // Advance past t = 4s when late dial resolves: late connection must be auto-closed!
+        // Advance past t = 9s when late dial resolves: late connection must be auto-closed!
         async.elapse(const Duration(seconds: 2));
         expect(mobileEndpoint.openConnectionCount, equals(0));
         expect(
@@ -865,8 +890,12 @@ void main() {
               .connect(candidate, trigger: ProbeTrigger.manual)
               .then<void>((_) {}, onError: (Object e) => highRttErr = e),
         );
-        async.elapse(const Duration(seconds: 3));
+        async.elapse(const Duration(seconds: 8));
         expect(highRttErr, isA<IrohDirectUpgradeTimeoutException>());
+        expect(
+          (highRttErr as IrohDirectUpgradeTimeoutException).stage,
+          equals('direct_upgrade'),
+        );
         expect(mobileEndpoint.openConnectionCount, equals(0));
 
         unawaited(hostEndpoint.close());
@@ -1587,7 +1616,7 @@ void main() {
           onConnected: (FakeIrohConnection c) {
             c.openBiStreamHook = (defaultOpen) {
               final late = Completer<IrohBiStream>();
-              Timer(const Duration(seconds: 4), () {
+              Timer(const Duration(seconds: 9), () {
                 // Simulate late stream creation even after timeout.
                 final pair = FakeIrohBiStream.createPair();
                 late.complete(pair.client);
@@ -1604,8 +1633,12 @@ void main() {
               .connect(candidate, trigger: ProbeTrigger.startup)
               .then<void>((_) {}, onError: (Object e) => openStallErr = e),
         );
-        async.elapse(const Duration(seconds: 3));
+        async.elapse(const Duration(seconds: 8));
         expect(openStallErr, isA<IrohDirectUpgradeTimeoutException>());
+        expect(
+          (openStallErr as IrohDirectUpgradeTimeoutException).stage,
+          equals('control_stream'),
+        );
         expect(mobileEndpoint.openConnectionCount, equals(0));
         async.elapse(const Duration(seconds: 2));
 

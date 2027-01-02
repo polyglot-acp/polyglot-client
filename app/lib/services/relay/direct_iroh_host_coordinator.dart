@@ -365,6 +365,7 @@ final class DirectIrohHostCoordinator {
       onIncomingError: (err, _) {
         onLog?.call('Direct iroh incoming connection stream error: $err');
       },
+      onLog: onLog,
     );
 
     _endpoint = endpoint;
