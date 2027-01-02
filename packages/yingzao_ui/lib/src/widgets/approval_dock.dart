@@ -14,8 +14,9 @@ typedef HookResolveCallback =
 ///   approval A never reuses its focused button state for parallel approval B.
 /// - Key-repeat events (`KeyRepeatEvent` on Enter/Space) are swallowed so
 ///   holding Enter can never accidentally approve a second card.
-/// - Submitting an approval immediately unfocuses the button before dispatch
-///   so focus cannot auto-inherit onto the next card's Allow button.
+/// - Submitting an approval parks focus on the enclosing page FocusScope before
+///   dispatch so focus cannot auto-inherit onto the next card's Allow button
+///   while page-level shortcuts stay live.
 /// - Bounded max height with internal scroll prevents multiple long approvals
 ///   from pushing the Composer off screen.
 class ApprovalDock extends StatelessWidget {
@@ -35,9 +36,10 @@ class ApprovalDock extends StatelessWidget {
     PendingHookView hook,
     String optionId,
   ) {
-    // Unfocus inside the nearest page FocusScope so focus never inherits onto
-    // the next parallel approval button while keeping page-level shortcuts live.
-    FocusScope.of(context).unfocus();
+    // Park focus on the enclosing page FocusScope itself so removing this
+    // card cannot auto-inherit focus onto the next approval button while
+    // keeping page-level shortcuts (Esc / Ctrl+B / Ctrl+N) live.
+    FocusScope.of(context).requestScopeFocus();
     onResolveHook(hook, optionId);
   }
 
