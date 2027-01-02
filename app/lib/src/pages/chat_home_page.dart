@@ -21,7 +21,7 @@ class _ChatHomePageState extends State<ChatHomePage> {
   late final FocusNode _promptFocusNode;
   final Map<String, String> _draftsBySession = <String, String>{};
   String? _lastTrackedSessionKey;
-  bool _submittingPrompt = false;
+  bool _preserveBlankDraftOnCreate = false;
   String _selectedNewProvider = 'agy';
 
   String _sessionDraftKey(String? sessionId) => sessionId ?? '__new__';
@@ -57,16 +57,22 @@ class _ChatHomePageState extends State<ChatHomePage> {
     if (nextKey != _lastTrackedSessionKey) {
       final prevKey = _lastTrackedSessionKey;
       _lastTrackedSessionKey = nextKey;
-      // During first-prompt submission from a blank draft chat (`__new__` ->
-      // newly created session), let `_submitPrompt` remain the single owner of
-      // clearing on success or preserving the draft on failure.
-      if (_submittingPrompt && prevKey == '__new__') {
+      // When transitioning from the blank landing screen (`__new__`) into a
+      // newly created session (via Send or New Chat), keep the current composer
+      // text so `_submitPrompt` can clear on success or preserve on failure,
+      // and New Chat does not strand a blank-page draft in an unreachable key.
+      if (_preserveBlankDraftOnCreate && prevKey == '__new__') {
         return;
       }
-      // Preserve unsent draft per session so switching chats never sends A's
-      // draft to B's provider/session.
+      // Single writer for per-session drafts: persist the outgoing session's
+      // unsent text (skipping unreachable `__new__`) and restore the target's.
       if (prevKey != null && prevKey != '__new__') {
-        _draftsBySession[prevKey] = _promptController.text;
+        final outgoing = _promptController.text;
+        if (outgoing.isEmpty) {
+          _draftsBySession.remove(prevKey);
+        } else {
+          _draftsBySession[prevKey] = outgoing;
+        }
       }
       final restored = _draftsBySession[nextKey] ?? '';
       if (_promptController.text != restored) {
@@ -97,12 +103,12 @@ class _ChatHomePageState extends State<ChatHomePage> {
     final draft = _promptController.text;
     if (draft.trim().isEmpty) return;
     final keyBefore = _sessionDraftKey(widget.controller.state.activeSessionId);
-    _submittingPrompt = true;
+    _preserveBlankDraftOnCreate = true;
     final bool sent;
     try {
       sent = await widget.controller.sendPrompt(draft);
     } finally {
-      _submittingPrompt = false;
+      _preserveBlankDraftOnCreate = false;
     }
     if (!mounted) return;
     // Preserve draft on any validation, launch, or cold-resume failure.
@@ -113,6 +119,19 @@ class _ChatHomePageState extends State<ChatHomePage> {
       if (_promptController.text == draft) {
         _promptController.clear();
       }
+    }
+  }
+
+  Future<void> _createNewChat() async {
+    final fromBlank = widget.controller.state.activeSessionId == null;
+    if (fromBlank) _preserveBlankDraftOnCreate = true;
+    try {
+      await widget.controller.createNewSession(
+        providerId: _selectedNewProvider,
+        workspacePath: _workspaceController.text,
+      );
+    } finally {
+      if (fromBlank) _preserveBlankDraftOnCreate = false;
     }
   }
 
@@ -141,19 +160,8 @@ class _ChatHomePageState extends State<ChatHomePage> {
                   widget.controller.setDraftProvider(id);
                 },
                 onWorkspaceChanged: widget.controller.setDraftWorkspace,
-                onNewChat: () {
-                  final curKey = _sessionDraftKey(state.activeSessionId);
-                  _draftsBySession[curKey] = _promptController.text;
-                  widget.controller.createNewSession(
-                    providerId: _selectedNewProvider,
-                    workspacePath: _workspaceController.text,
-                  );
-                },
-                onSelectSession: (sid) {
-                  final curKey = _sessionDraftKey(state.activeSessionId);
-                  _draftsBySession[curKey] = _promptController.text;
-                  widget.controller.selectSession(sid);
-                },
+                onNewChat: _createNewChat,
+                onSelectSession: widget.controller.selectSession,
                 onLoadMoreSessions: widget.controller.loadMoreSessions,
               ),
               VerticalDivider(
