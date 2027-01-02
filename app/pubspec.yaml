@@ -1,0 +1,25 @@
+name: polyglot_yingzao_desktop
+description: Ultra-thin Flutter Desktop shell for Polyglot Yingzao.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.2
+  flutter: ">=3.24.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  polyglot_core:
+    git:
+      url: https://github.com/polyglot-acp/polyglot-core.git
+      ref: a807f470af678b9d19f2c930345e09092ae13678
+  yingzao_ui:
+    path: ../packages/yingzao_ui
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

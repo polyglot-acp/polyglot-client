@@ -1,0 +1,65 @@
+name: Yingzao Desktop CI
+
+on:
+  push:
+    branches: [yingzao/main]
+  pull_request:
+    branches: [yingzao/main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yingzao-desktop-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/yingzao/main' }}
+
+jobs:
+  arch-and-analyze:
+    name: Yingzao Arch Gate & Flutter Analyze (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: 'stable'
+          cache: true
+
+      - name: Install arch-gate tool dependencies
+        working-directory: tool
+        run: dart pub get
+
+      - name: Run Desktop architecture gate
+        run: dart run tool/check_arch.dart
+
+      - name: Analyze shared presentation package (yingzao_ui)
+        working-directory: packages/yingzao_ui
+        run: |
+          flutter pub get
+          flutter analyze --fatal-infos
+
+      - name: Analyze Desktop thin shell (app)
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter analyze --fatal-infos
+
+  windows-build:
+    name: Yingzao Windows Desktop Build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          channel: 'stable'
+          cache: true
+
+      - name: Build Windows Desktop Debug
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build windows --debug
