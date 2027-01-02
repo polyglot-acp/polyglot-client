@@ -6,7 +6,10 @@ import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:yingzao_ui/models.dart';
 
+import 'external_url_opener.dart';
 import 'provider_catalog.dart';
+import 'shell_preferences.dart';
+import 'sidebar_projector.dart';
 
 /// 16 ms (~60 fps) coalescing window for ephemeral `evt.live` deltas so
 /// high-frequency token bursts do not flood widget rebuilds.
@@ -24,12 +27,33 @@ final class ChatShellController extends ChangeNotifier {
     required Directory dataDir,
     this.acpdExecutablePath,
   }) : _dataDir = dataDir,
+       _providers = builtInProviders()
+           .map(
+             (p) => ProviderOptionView(
+               id: p.id,
+               displayName: p.displayName,
+             ),
+           )
+           .toList(growable: false),
        _state = ChatViewState(
+         providers: builtInProviders()
+             .map(
+               (p) => ProviderOptionView(
+                 id: p.id,
+                 displayName: p.displayName,
+               ),
+             )
+             .toList(growable: false),
          workspacePath: resolveDefaultWorkspacePath(dataDir),
+         workspaceShortName: workspaceShortName(
+           resolveDefaultWorkspacePath(dataDir),
+         ),
        );
 
   final Directory _dataDir;
   final String? acpdExecutablePath;
+  final List<ProviderOptionView> _providers;
+  final ShellPreferences _prefs = ShellPreferences();
 
   RandomAccessFile? _instanceLockFile;
   LedgerStore? _ledger;
@@ -41,14 +65,21 @@ final class ChatShellController extends ChangeNotifier {
   ChatViewState _state;
   ChatViewState get state => _state;
 
+  String get activeDraftKey => _prefs.draftKeyFor(
+    sessionId: _state.activeSessionId,
+    workspacePath: _state.workspacePath,
+  );
+
   int _sessionListLimit = _kSessionPageSize;
 
   // Incremental active-session projection cache (avoids O(n^2) full-history replay).
   String? _projectedSessionId;
   String? _projectedLedgerGen;
+  String? _projectedProviderId;
   int _projectedLastSeq = 0;
   int _projectedEngineBootEpoch = 0;
   int _projectedMaxEngineSeq = 0;
+  final Map<String, int> _projectedTurnStartMs = <String, int>{};
   final List<ChatBlockView> _projectedBlocks = <ChatBlockView>[];
   final Map<String, PendingHookView> _projectedOpenHooks =
       <String, PendingHookView>{};
@@ -107,6 +138,20 @@ final class ChatShellController extends ChangeNotifier {
       return;
     }
     _ledger = ledger;
+    _prefs.load(ledger);
+    final initialWorkspace = _prefs.recentWorkspaces.isNotEmpty &&
+            Directory(_prefs.recentWorkspaces.first).existsSync()
+        ? _prefs.recentWorkspaces.first
+        : resolveDefaultWorkspacePath(_dataDir);
+    _emit(
+      _copyState(
+        activeProviderId: _prefs.defaultProviderId,
+        workspacePath: initialWorkspace,
+        themeMode: _prefs.themeMode,
+        sidebarWidth: _prefs.sidebarWidth,
+        sidebarCollapsed: _prefs.sidebarCollapsed,
+      ),
+    );
 
     final acpdPath = acpdExecutablePath ?? resolveAcpdExecutablePath();
     if (acpdPath == null) {
@@ -150,20 +195,204 @@ final class ChatShellController extends ChangeNotifier {
     }
   }
 
+  void _reportPrefWriteError(String message) {
+    if (_disposed || _shuttingDown) return;
+    _emit(_copyState(statusNotice: message));
+  }
+
   void setDraftProvider(String providerId) {
     if (_state.activeSessionId != null) return;
+    _prefs.setDefaultProvider(
+      _ledger,
+      providerId,
+      onError: _reportPrefWriteError,
+    );
     _emit(_copyState(activeProviderId: providerId));
   }
 
-  void setDraftWorkspace(String path) {
-    if (_state.activeSessionId != null) return;
-    _emit(_copyState(workspacePath: path));
+  void toggleThemeMode() {
+    final next = _prefs.themeMode == YingzaoThemeMode.dark
+        ? YingzaoThemeMode.light
+        : YingzaoThemeMode.dark;
+    _prefs.setThemeMode(_ledger, next, onError: _reportPrefWriteError);
+    _emit(_copyState(themeMode: next));
+  }
+
+  void toggleSidebarCollapsed() {
+    final next = !_prefs.sidebarCollapsed;
+    _prefs.setSidebarCollapsed(_ledger, next, onError: _reportPrefWriteError);
+    _emit(_copyState(sidebarCollapsed: next));
+  }
+
+  void setSidebarWidth(double width, {bool persist = false}) {
+    _prefs.setSidebarWidth(
+      _ledger,
+      width,
+      persist: persist,
+      onError: _reportPrefWriteError,
+    );
+    if ((_state.sidebarWidth - _prefs.sidebarWidth).abs() > 0.2) {
+      _emit(_copyState(sidebarWidth: _prefs.sidebarWidth));
+    }
+  }
+
+  String readDraft(String key) => _prefs.readDraft(_ledger, key);
+
+  bool saveDraft(String key, String text) {
+    return _prefs.saveDraft(
+      _ledger,
+      key,
+      text,
+      onError: _reportPrefWriteError,
+    );
+  }
+
+  bool clearDraft(String key) {
+    return _prefs.clearDraft(
+      _ledger,
+      key,
+      onError: _reportPrefWriteError,
+    );
+  }
+
+  double? readScrollOffset(String sessionId) => _prefs.readScrollOffset(sessionId);
+
+  void saveScrollOffset(String sessionId, double offset) {
+    _prefs.saveScrollOffset(sessionId, offset);
+  }
+
+  Future<void> openExternalUrl(Uri uri) async {
+    final ok = await openExternalHttpUrl(uri);
+    if (!ok && !_disposed && !_shuttingDown) {
+      _emit(_copyState(statusNotice: 'Unable to open URL: $uri'));
+    }
   }
 
   void loadMoreSessions() {
     if (!_state.hasMoreSessions || _shuttingDown) return;
     _sessionListLimit += _kSessionPageSize;
-    _refreshFromLedger();
+    _refreshFromLedger(
+      statusNotice: _state.engineConnected ? null : _state.statusNotice,
+    );
+  }
+
+  /// Explicitly transitions into a clean blank draft chat bound to
+  /// [workspacePath] (inheriting the current workspace when omitted).
+  ///
+  /// No SQLite row is created until the user sends the first message (`S02`/`S05`).
+  bool enterBlankDraft({String? workspacePath, String? providerId}) {
+    if (_shuttingDown) return false;
+    if (_isTurnOrHandshakeBusy) {
+      _emit(
+        _copyState(
+          statusNotice: 'Stop or finish the active turn before starting a new chat.',
+        ),
+      );
+      return false;
+    }
+
+    final resolvedPath = (workspacePath == null || workspacePath.trim().isEmpty)
+        ? (_state.workspacePath.trim().isEmpty
+              ? resolveDefaultWorkspacePath(_dataDir)
+              : _state.workspacePath.trim())
+        : workspacePath.trim();
+
+    if (!Directory(resolvedPath).existsSync()) {
+      _emit(
+        _copyState(
+          statusNotice: 'Workspace directory does not exist: $resolvedPath',
+        ),
+      );
+      return false;
+    }
+
+    _prefs.recordRecentWorkspace(_ledger, resolvedPath);
+    final resolvedProvider = providerId ?? _prefs.defaultProviderId;
+    _clearLiveTail();
+    _refreshFromLedger(
+      clearActiveSession: true,
+      blankWorkspacePath: resolvedPath,
+      blankProviderId: resolvedProvider,
+      statusNotice: _state.engineConnected ? null : _state.statusNotice,
+    );
+    return true;
+  }
+
+  /// Renames a local session via `LedgerStore.renameSession` without altering
+  /// `last_active_ms` or ledger watermarks.
+  bool renameSession(String sessionId, String newTitle) {
+    final ledger = _ledger;
+    if (ledger == null || _shuttingDown) return false;
+    try {
+      ledger.renameSession(
+        sessionId: sessionId,
+        localAuthorityNodeId: _kLocalNodeId,
+        title: newTitle,
+      );
+      _refreshFromLedger(
+        statusNotice: _state.engineConnected ? null : _state.statusNotice,
+      );
+      return true;
+    } catch (e) {
+      _emit(_copyState(statusNotice: 'Failed to rename session: $e'));
+      return false;
+    }
+  }
+
+  /// Soft-deletes a non-active local session via `LedgerStore.softDeleteSession`.
+  ///
+  /// Guards both the live controller busy window (`_isTurnOrHandshakeBusy`,
+  /// covering handshake and pre-`turn.started` gap) and durable SQLite state.
+  bool deleteSession(String sessionId) {
+    final ledger = _ledger;
+    if (ledger == null || _shuttingDown) return false;
+    if (sessionId == _state.activeSessionId && _isTurnOrHandshakeBusy) {
+      _emit(
+        _copyState(
+          statusNotice: 'Stop or finish the active turn before deleting this chat.',
+        ),
+      );
+      return false;
+    }
+
+    final deletingActive = sessionId == _state.activeSessionId;
+    try {
+      ledger.softDeleteSession(
+        sessionId: sessionId,
+        localAuthorityNodeId: _kLocalNodeId,
+        nowMs: DateTime.now().millisecondsSinceEpoch,
+      );
+    } catch (e) {
+      _emit(_copyState(statusNotice: 'Failed to delete session: $e'));
+      return false;
+    }
+
+    if (_openedSessionId == sessionId) {
+      _openedSessionId = null;
+    }
+    _prefs.clearDraft(ledger, _prefs.draftKeyFor(sessionId: sessionId, workspacePath: ''));
+    _prefs.removeScrollOffset(sessionId);
+
+    if (deletingActive) {
+      _clearLiveTail();
+      final remaining = ledger.listActiveSessions(limit: 1);
+      if (remaining.isNotEmpty) {
+        _refreshFromLedger(
+          selectSessionId: remaining.first.sessionId,
+          statusNotice: _state.engineConnected ? null : _state.statusNotice,
+        );
+      } else {
+        _refreshFromLedger(
+          clearActiveSession: true,
+          statusNotice: _state.engineConnected ? null : _state.statusNotice,
+        );
+      }
+    } else {
+      _refreshFromLedger(
+        statusNotice: _state.engineConnected ? null : _state.statusNotice,
+      );
+    }
+    return true;
   }
 
   bool get _isTurnOrHandshakeBusy =>
@@ -173,59 +402,6 @@ final class ChatShellController extends ChangeNotifier {
       _state.status == ChatSessionStatus.opening ||
       _state.status == ChatSessionStatus.running ||
       _state.status == ChatSessionStatus.awaitingHook;
-
-  Future<void> createNewSession({
-    required String providerId,
-    required String workspacePath,
-  }) async {
-    final ledger = _ledger;
-    if (ledger == null || _shuttingDown) return;
-    if (_isTurnOrHandshakeBusy) {
-      _emit(
-        _copyState(
-          statusNotice: 'Stop or finish the active turn before starting a new chat.',
-        ),
-      );
-      return;
-    }
-    final trimmedPath = workspacePath.trim().isEmpty
-        ? resolveDefaultWorkspacePath(_dataDir)
-        : workspacePath.trim();
-    if (!Directory(trimmedPath).existsSync()) {
-      _emit(
-        _copyState(
-          statusNotice: 'Workspace directory does not exist: $trimmedPath',
-        ),
-      );
-      return;
-    }
-
-    final ProviderLaunchConfig provider;
-    try {
-      provider = resolveProvider(providerId);
-    } catch (e) {
-      _emit(_copyState(statusNotice: '$e'));
-      return;
-    }
-
-    final SessionRecord session;
-    try {
-      session = ledger.createSession(
-        authorityNodeId: _kLocalNodeId,
-        workspacePath: trimmedPath,
-        title: '${provider.id} chat',
-        providerId: provider.id,
-        nowMs: DateTime.now().millisecondsSinceEpoch,
-      );
-    } catch (e) {
-      _emit(_copyState(statusNotice: 'Failed to create session: $e'));
-      return;
-    }
-
-    _clearLiveTail();
-    _refreshFromLedger(selectSessionId: session.sessionId, statusNotice: null);
-    await _ensureSessionOpen(session.sessionId);
-  }
 
   Future<void> selectSession(String sessionId) async {
     if (_state.activeSessionId == sessionId) return;
@@ -246,12 +422,13 @@ final class ChatShellController extends ChangeNotifier {
 
   /// Sends [rawText] to the active (or newly created) session.
   ///
-  /// Returns `true` only after the prompt command is durably committed and
-  /// dispatched so the UI preserves the user's draft on any validation,
-  /// launch, or cold-resume failure.
+  /// Uses `rawText.trim().isEmpty` only for emptiness validation while
+  /// preserving leading indentation (`C02`) on actual dispatch.
   Future<bool> sendPrompt(String rawText) async {
-    final text = rawText.trim();
-    if (text.isEmpty || _isTurnOrHandshakeBusy || _shuttingDown) return false;
+    if (rawText.trim().isEmpty || _isTurnOrHandshakeBusy || _shuttingDown) {
+      return false;
+    }
+    final text = rawText.replaceFirst(RegExp(r'[\r\n]+$'), '');
 
     final ledger = _ledger;
     final client = _client;
@@ -292,6 +469,7 @@ final class ChatShellController extends ChangeNotifier {
           _emit(_copyState(statusNotice: 'Failed to create session: $e'));
           return false;
         }
+        _prefs.recordRecentWorkspace(ledger, path);
         sessionId = created.sessionId;
         _refreshFromLedger(selectSessionId: sessionId, statusNotice: null);
       }
@@ -620,9 +798,11 @@ final class ChatShellController extends ChangeNotifier {
   void _resetProjectionCache() {
     _projectedSessionId = null;
     _projectedLedgerGen = null;
+    _projectedProviderId = null;
     _projectedLastSeq = 0;
     _projectedEngineBootEpoch = 0;
     _projectedMaxEngineSeq = 0;
+    _projectedTurnStartMs.clear();
     _projectedBlocks.clear();
     _projectedOpenHooks.clear();
     _projectedActiveExecId = null;
@@ -638,6 +818,7 @@ final class ChatShellController extends ChangeNotifier {
       _resetProjectionCache();
       _projectedSessionId = session.sessionId;
       _projectedLedgerGen = session.ledgerGen;
+      _projectedProviderId = session.providerId;
     }
 
     while (true) {
@@ -693,6 +874,9 @@ final class ChatShellController extends ChangeNotifier {
         }
       case EnvelopeKind.turnStarted:
         _projectedActiveExecId = ev.execId;
+        if (ev.execId != null) {
+          _projectedTurnStartMs[ev.execId!] = ev.createdAtMs;
+        }
         // Wipe any unclosed hooks from an earlier crashed execution.
         _projectedOpenHooks.clear();
       case EnvelopeKind.turnEnded:
@@ -714,12 +898,20 @@ final class ChatShellController extends ChangeNotifier {
         }
       case EnvelopeKind.evtFact:
         if (ev.type == 'text.final') {
+          final startMs =
+              ev.execId == null ? null : _projectedTurnStartMs[ev.execId!];
+          final durationMs =
+              startMs != null && ev.createdAtMs >= startMs
+                  ? ev.createdAtMs - startMs
+                  : null;
           _projectedBlocks.add(
             ChatBlockView(
               id: 'ev_${ev.id}',
               role: ChatRole.assistant,
               text: utf8.decode(ev.payload, allowMalformed: true),
               timestampMs: ev.createdAtMs,
+              durationMs: durationMs,
+              providerId: _projectedProviderId,
             ),
           );
         } else if (ev.type == 'session.open_failed' ||
@@ -753,6 +945,9 @@ final class ChatShellController extends ChangeNotifier {
 
   void _refreshFromLedger({
     String? selectSessionId,
+    bool clearActiveSession = false,
+    String? blankWorkspacePath,
+    String? blankProviderId,
     bool? engineConnected,
     String? statusNotice,
   }) {
@@ -772,14 +967,20 @@ final class ChatShellController extends ChangeNotifier {
             sessionId: s.sessionId,
             title: s.title.isEmpty ? '${s.providerId} chat' : s.title,
             providerId: s.providerId,
+            workspacePath: s.workspacePath,
+            workspaceShortName: workspaceShortName(s.workspacePath),
             status: _projectStatus(s.status, engineConnected: resolvedConnected),
             lastActiveMs: s.lastActiveMs,
           ),
         )
         .toList(growable: false);
 
-    final activeId = selectSessionId ?? _state.activeSessionId;
-    final activeSession = activeId == null ? null : ledger.getSession(activeId);
+    final String? activeId = clearActiveSession
+        ? null
+        : (selectSessionId ?? _state.activeSessionId);
+    final rawActive = activeId == null ? null : ledger.getSession(activeId);
+    final activeSession =
+        (rawActive != null && rawActive.deletedAtMs == null) ? rawActive : null;
 
     _syncIncrementalProjection(ledger, activeSession);
 
@@ -824,9 +1025,22 @@ final class ChatShellController extends ChangeNotifier {
         (resolvedStatus == ChatSessionStatus.running ||
             resolvedStatus == ChatSessionStatus.awaitingHook);
 
+    final resolvedWorkspace = activeSession?.workspacePath ??
+        blankWorkspacePath ??
+        _state.workspacePath;
+    final resolvedProvider = activeSession?.providerId ??
+        blankProviderId ??
+        _state.activeProviderId;
+    final sidebar = projectSidebarSections(
+      sessions: summaries,
+      mruWorkspaces: _prefs.recentWorkspaces,
+    );
+
     _emit(
       ChatViewState(
+        providers: _providers,
         sessions: summaries,
+        sidebar: sidebar,
         hasMoreSessions: hasMoreSessions,
         activeSessionId: activeSession?.sessionId,
         activeTitle: activeSession == null
@@ -834,8 +1048,9 @@ final class ChatShellController extends ChangeNotifier {
             : (activeSession.title.isEmpty
                   ? '${activeSession.providerId} chat'
                   : activeSession.title),
-        activeProviderId: activeSession?.providerId ?? _state.activeProviderId,
-        workspacePath: activeSession?.workspacePath ?? _state.workspacePath,
+        activeProviderId: resolvedProvider,
+        workspacePath: resolvedWorkspace,
+        workspaceShortName: workspaceShortName(resolvedWorkspace),
         status: resolvedStatus,
         completedBlocks: List<ChatBlockView>.unmodifiable(_projectedBlocks),
         liveTailText: _liveBuffer.toString(),
@@ -843,6 +1058,9 @@ final class ChatShellController extends ChangeNotifier {
         statusNotice: statusNotice,
         engineConnected: resolvedConnected,
         canCancel: canCancel,
+        themeMode: _prefs.themeMode,
+        sidebarWidth: _prefs.sidebarWidth,
+        sidebarCollapsed: _prefs.sidebarCollapsed,
       ),
     );
   }
@@ -961,14 +1179,21 @@ final class ChatShellController extends ChangeNotifier {
     ChatSessionStatus? status,
     String? liveTailText,
     String? statusNotice,
+    YingzaoThemeMode? themeMode,
+    double? sidebarWidth,
+    bool? sidebarCollapsed,
   }) {
+    final resolvedWs = workspacePath ?? _state.workspacePath;
     return ChatViewState(
+      providers: _providers,
       sessions: _state.sessions,
+      sidebar: _state.sidebar,
       hasMoreSessions: _state.hasMoreSessions,
       activeSessionId: _state.activeSessionId,
       activeTitle: _state.activeTitle,
       activeProviderId: activeProviderId ?? _state.activeProviderId,
-      workspacePath: workspacePath ?? _state.workspacePath,
+      workspacePath: resolvedWs,
+      workspaceShortName: workspaceShortName(resolvedWs),
       status: status ?? _state.status,
       completedBlocks: _state.completedBlocks,
       liveTailText: liveTailText ?? _state.liveTailText,
@@ -976,6 +1201,9 @@ final class ChatShellController extends ChangeNotifier {
       statusNotice: statusNotice,
       engineConnected: _state.engineConnected,
       canCancel: _state.canCancel,
+      themeMode: themeMode ?? _state.themeMode,
+      sidebarWidth: sidebarWidth ?? _state.sidebarWidth,
+      sidebarCollapsed: sidebarCollapsed ?? _state.sidebarCollapsed,
     );
   }
 

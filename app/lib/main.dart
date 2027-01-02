@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:yingzao_ui/yingzao_ui.dart';
 
 import 'src/pages/chat_home_page.dart';
 import 'src/shell/chat_shell_controller.dart';
@@ -9,6 +10,7 @@ import 'src/shell/provider_catalog.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  registerYingzaoFontLicenses();
   final controller = ChatShellController(
     dataDir: resolveYingzaoDataDir(),
     acpdExecutablePath: resolveAcpdExecutablePath(),
@@ -49,17 +51,16 @@ class _PolyglotYingzaoAppState extends State<PolyglotYingzaoApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Polyglot Yingzao',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF6C8CFF),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
-      home: ChatHomePage(controller: widget.controller),
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'Polyglot Yingzao',
+          debugShowCheckedModeBanner: false,
+          theme: buildYingzaoTheme(widget.controller.state.themeMode),
+          home: ChatHomePage(controller: widget.controller),
+        );
+      },
     );
   }
 }
