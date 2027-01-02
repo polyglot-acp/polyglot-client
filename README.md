@@ -27,7 +27,7 @@ To guarantee true UI/state decoupling ("dual-unplug") and prevent Desktop UI fro
 
 1. **Static Dual-Unplug Isolation (`packages/yingzao_ui`)**:
    - **Purpose**: Keeps the shared presentation layer statically decoupled from `polyglot_core` and OS I/O so it can render standalone against synthetic streams (live dual-unplug rendering is verified separately on real builds).
-   - CI enforces a closed presentation dependency budget (`flutter`, `material_ui`, `flutter_test`, `flutter_lints`; zero `path`/`git` deps) and blocks `dart:io` from `packages/yingzao_ui`.
+   - CI enforces a closed presentation dependency budget (`flutter`, `material_ui`, `markdown`, `re_highlight`, `flutter_test`, `flutter_lints`; zero `path`/`git` deps) and blocks `dart:io` from `packages/yingzao_ui`.
    - Public barrels (`lib/yingzao_ui.dart` and `lib/models.dart`) must contain only `library;` and `export` directives with zero top-level declarations; `lib/models.dart` may only export from `lib/src/model/` (zero widget imports).
 2. **UI Pages Never Touch Core or OS I/O (`app/lib/src/pages/`)**:
    - **Purpose**: Forces Desktop pages to stay pure projections + intent dispatchers — pages read view models from `app/lib/src/shell/` and call intent methods (`sendPrompt`, `resolveHook`, `cancelTurn`), never importing `polyglot_core`, `sqlite3`, `dart:io`, or `yingzao_ui/src/` internals.

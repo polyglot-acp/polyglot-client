@@ -11,7 +11,7 @@ Mandatory engineering charter for contributors and coding agents working on **Po
 ## 2. Architecture Gate & Anti-Inertia Discipline (Seek Truth)
 
 - **CI-Enforced Boundaries (`tool/check_arch.dart` + `.github/workflows/yingzao-ci.yml`)**:
-  - **`packages/yingzao_ui`**: Shared presentation layer under an approved closed dependency budget (`flutter`, `material_ui`, `flutter_test`, `flutter_lints`; zero `path`/`git` deps, zero `dart:io`); one-way `src/model/` (only `foundation.dart`) ← `src/widgets/`; declaration-free `export`-only barrels (`lib/yingzao_ui.dart` and model-only `lib/models.dart`) with no internal back-imports.
+  - **`packages/yingzao_ui`**: Shared presentation layer under an approved closed dependency budget (`flutter`, `material_ui`, `markdown`, `re_highlight`, `flutter_test`, `flutter_lints`; zero `path`/`git` deps, zero `dart:io`); one-way `src/model/` (only `foundation.dart`) ← `src/widgets/`; declaration-free `export`-only barrels (`lib/yingzao_ui.dart` and model-only `lib/models.dart`) with no internal back-imports.
   - **`app` (`polyglot_yingzao_desktop`)**:
     - `app/lib/src/shell/`: Owns `LedgerStore` + `LocalEngineClient` + view-model projection; may import `package:yingzao_ui/models.dart` and `package:flutter/foundation.dart` only — ZERO Flutter widget libraries (`material_ui`, `material.dart`, `widgets.dart`, `cupertino.dart`), ZERO `yingzao_ui.dart` widget barrel, and ZERO `src/pages/` imports.
     - `app/lib/src/pages/`: Thin Desktop UI & keyboard/window gestures; ZERO `polyglot_core`, `sqlite3`, `dart:io`, or `yingzao_ui/src/` imports.
