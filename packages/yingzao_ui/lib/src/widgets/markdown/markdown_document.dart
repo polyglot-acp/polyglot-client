@@ -1,0 +1,633 @@
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
+import 'package:markdown/markdown.dart' as md;
+import 'package:material_ui/material_ui.dart';
+
+import '../link_inspector_overlay.dart';
+import '../theme/yingzao_theme.dart';
+import 'markdown_code_block.dart';
+import 'markdown_table_block.dart';
+
+/// Custom block-level GFM Markdown renderer (`T01`, `T05`, `T06`, `T07`, `T08`, `K05`).
+///
+/// Key invariants:
+/// - Zero `WidgetSpan` in prose (`inline code` and `links` are pure `TextSpan`s)
+///   so drag-selection stays smooth and never fragments at inline boundaries.
+/// - No global `forceStrutHeight: true` on prose (prevents CJK/Emoji vertical
+///   clipping); uses clean minimum line-height constraints instead.
+/// - Restrains `*emphasis*` via softened text tone instead of synthetic oblique
+///   CJK slant (`T07`).
+/// - Caches parsed GFM AST nodes per markdown text so frozen completed messages
+///   avoid re-parsing on unrelated UI rebuilds.
+class MarkdownDocument extends StatefulWidget {
+  const MarkdownDocument({
+    super.key,
+    required this.markdown,
+  });
+
+  final String markdown;
+
+  @override
+  State<MarkdownDocument> createState() => _MarkdownDocumentState();
+}
+
+class _MarkdownDocumentState extends State<MarkdownDocument> {
+  late List<md.Node> _nodes;
+
+  @override
+  void initState() {
+    super.initState();
+    _nodes = _parse(widget.markdown);
+  }
+
+  @override
+  void didUpdateWidget(covariant MarkdownDocument oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.markdown != widget.markdown) {
+      _nodes = _parse(widget.markdown);
+    }
+  }
+
+  static List<md.Node> _parse(String source) {
+    final doc = md.Document(
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+      encodeHtml: false,
+    );
+    return doc.parseLines(source.replaceAll('\r\n', '\n').split('\n'));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = YingzaoPalette.of(context);
+    if (_nodes.isEmpty) return const SizedBox.shrink();
+
+    final children = <Widget>[];
+    for (var i = 0; i < _nodes.length; i++) {
+      final w = _buildBlock(_nodes[i], palette);
+      if (w != null) {
+        if (children.isNotEmpty) {
+          children.add(const SizedBox(height: 8));
+        }
+        children.add(w);
+      }
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: children,
+    );
+  }
+
+  Widget? _buildBlock(md.Node node, YingzaoPalette palette) {
+    if (node is md.Text) {
+      final text = node.text.trim();
+      if (text.isEmpty) return null;
+      return _InteractiveProseParagraph(
+        nodes: <md.Node>[node],
+        baseStyle: palette.proseStyle(),
+      );
+    }
+    if (node is! md.Element) return null;
+
+    switch (node.tag) {
+      case 'h1':
+        return Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 2),
+          child: _InteractiveProseParagraph(
+            nodes: node.children ?? const <md.Node>[],
+            baseStyle: palette.editorialStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w600,
+              height: 1.3,
+            ),
+          ),
+        );
+      case 'h2':
+        return Padding(
+          padding: const EdgeInsets.only(top: 9, bottom: 2),
+          child: _InteractiveProseParagraph(
+            nodes: node.children ?? const <md.Node>[],
+            baseStyle: palette.editorialStyle(
+              fontSize: 18.5,
+              fontWeight: FontWeight.w600,
+              height: 1.34,
+            ),
+          ),
+        );
+      case 'h3':
+      case 'h4':
+      case 'h5':
+      case 'h6':
+        return Padding(
+          padding: const EdgeInsets.only(top: 7, bottom: 1),
+          child: _InteractiveProseParagraph(
+            nodes: node.children ?? const <md.Node>[],
+            baseStyle: palette.proseStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w600,
+              height: 1.4,
+            ),
+          ),
+        );
+      case 'p':
+        return _InteractiveProseParagraph(
+          nodes: node.children ?? const <md.Node>[],
+          baseStyle: palette.proseStyle(),
+        );
+      case 'pre':
+        return _buildCodeBlock(node);
+      case 'blockquote':
+        return _buildBlockquote(node, palette);
+      case 'ul':
+        return _buildList(node, palette, ordered: false);
+      case 'ol':
+        return _buildList(node, palette, ordered: true);
+      case 'hr':
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Divider(height: 1, color: palette.hairline),
+        );
+      case 'table':
+        return _buildTable(node, palette);
+      default:
+        final children = node.children;
+        if (children == null || children.isEmpty) return null;
+        return _InteractiveProseParagraph(
+          nodes: children,
+          baseStyle: palette.proseStyle(),
+        );
+    }
+  }
+
+  Widget _buildCodeBlock(md.Element preNode) {
+    String? language;
+    var code = preNode.textContent;
+    final children = preNode.children;
+    if (children != null && children.length == 1 && children.first is md.Element) {
+      final codeEl = children.first as md.Element;
+      if (codeEl.tag == 'code') {
+        code = codeEl.textContent;
+        final cls = codeEl.attributes['class'] ?? '';
+        if (cls.startsWith('language-')) {
+          language = cls.substring('language-'.length).trim();
+        }
+      }
+    }
+    if (code.endsWith('\n')) {
+      code = code.substring(0, code.length - 1);
+    }
+    return MarkdownCodeBlock(code: code, language: language);
+  }
+
+  Widget _buildBlockquote(md.Element quoteNode, YingzaoPalette palette) {
+    final inner = <Widget>[];
+    for (final child in quoteNode.children ?? const <md.Node>[]) {
+      final w = _buildBlock(child, palette);
+      if (w != null) {
+        if (inner.isNotEmpty) inner.add(const SizedBox(height: 6));
+        inner.add(w);
+      }
+    }
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: palette.accent.withValues(alpha: 0.6), width: 2.5),
+        ),
+      ),
+      padding: const EdgeInsets.only(left: 12, top: 2, bottom: 2),
+      child: DefaultTextStyle.merge(
+        style: TextStyle(color: palette.textSecondary),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: inner,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildList(
+    md.Element listNode,
+    YingzaoPalette palette, {
+    required bool ordered,
+  }) {
+    final start = int.tryParse(listNode.attributes['start'] ?? '') ?? 1;
+    final items = (listNode.children ?? const <md.Node>[])
+        .whereType<md.Element>()
+        .where((e) => e.tag == 'li')
+        .toList(growable: false);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: List<Widget>.generate(items.length, (index) {
+        final li = items[index];
+        final marker = ordered ? '${start + index}.' : '•';
+        final bodyWidgets = <Widget>[];
+        final inlineBuffer = <md.Node>[];
+
+        void flushInline() {
+          if (inlineBuffer.isEmpty) return;
+          bodyWidgets.add(
+            _InteractiveProseParagraph(
+              nodes: List<md.Node>.of(inlineBuffer),
+              baseStyle: palette.proseStyle(),
+            ),
+          );
+          inlineBuffer.clear();
+        }
+
+        for (final child in li.children ?? const <md.Node>[]) {
+          if (child is md.Element &&
+              const {'p', 'ul', 'ol', 'pre', 'blockquote', 'table', 'hr'}
+                  .contains(child.tag)) {
+            flushInline();
+            final w = _buildBlock(child, palette);
+            if (w != null) {
+              if (bodyWidgets.isNotEmpty) {
+                bodyWidgets.add(const SizedBox(height: 4));
+              }
+              bodyWidgets.add(w);
+            }
+          } else {
+            inlineBuffer.add(child);
+          }
+        }
+        flushInline();
+
+        return Padding(
+          padding: EdgeInsets.only(top: index == 0 ? 0 : 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SizedBox(
+                width: ordered ? 26 : 18,
+                child: Text(
+                  marker,
+                  style: palette.monoStyle(
+                    fontSize: 12.5,
+                    color: palette.textMuted,
+                    height: 1.75,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: bodyWidgets,
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
+    );
+  }
+
+  Widget _buildTable(md.Element tableNode, YingzaoPalette palette) {
+    final headers = <InlineSpan>[];
+    final rows = <List<InlineSpan>>[];
+    final alignments = <TextAlign>[];
+    final maxLengths = <int>[];
+
+    TextAlign parseAlign(String? raw) => switch (raw) {
+      'center' => TextAlign.center,
+      'right' => TextAlign.right,
+      _ => TextAlign.left,
+    };
+
+    void recordLen(int col, String text) {
+      while (maxLengths.length <= col) {
+        maxLengths.add(4);
+      }
+      maxLengths[col] = math.max(maxLengths[col], text.trim().length);
+    }
+
+    for (final section in (tableNode.children ?? const <md.Node>[]).whereType<md.Element>()) {
+      final trList = (section.children ?? const <md.Node>[])
+          .whereType<md.Element>()
+          .where((e) => e.tag == 'tr');
+      if (section.tag == 'thead') {
+        for (final tr in trList) {
+          var col = 0;
+          for (final th in (tr.children ?? const <md.Node>[]).whereType<md.Element>()) {
+            alignments.add(parseAlign(th.attributes['align']));
+            recordLen(col, th.textContent);
+            headers.add(
+              _buildStaticInlineSpan(
+                th.children ?? const <md.Node>[],
+                palette.proseStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.45,
+                ),
+                palette,
+              ),
+            );
+            col++;
+          }
+        }
+      } else if (section.tag == 'tbody') {
+        for (final tr in trList) {
+          final cells = <InlineSpan>[];
+          var col = 0;
+          for (final td in (tr.children ?? const <md.Node>[]).whereType<md.Element>()) {
+            recordLen(col, td.textContent);
+            cells.add(
+              _buildStaticInlineSpan(
+                td.children ?? const <md.Node>[],
+                palette.proseStyle(fontSize: 13.5, height: 1.5),
+                palette,
+              ),
+            );
+            col++;
+          }
+          rows.add(cells);
+        }
+      }
+    }
+
+    final weights = maxLengths
+        .map((len) => math.min(math.max(len.toDouble(), 8.0), 48.0))
+        .toList(growable: false);
+
+    return MarkdownTableBlock(
+      data: MarkdownTableData(
+        headers: headers,
+        rows: rows,
+        alignments: alignments,
+        columnWeights: weights,
+      ),
+    );
+  }
+
+  TextSpan _buildStaticInlineSpan(
+    List<md.Node> nodes,
+    TextStyle baseStyle,
+    YingzaoPalette palette,
+  ) {
+    final spans = <InlineSpan>[];
+    for (final node in nodes) {
+      spans.add(_nodeToStaticSpan(node, baseStyle, palette));
+    }
+    return TextSpan(style: baseStyle, children: spans);
+  }
+
+  InlineSpan _nodeToStaticSpan(
+    md.Node node,
+    TextStyle style,
+    YingzaoPalette palette,
+  ) {
+    if (node is md.Text) {
+      return TextSpan(text: node.text, style: style);
+    }
+    if (node is! md.Element) {
+      return const TextSpan(text: '');
+    }
+    switch (node.tag) {
+      case 'strong':
+        return _buildStaticInlineSpan(
+          node.children ?? const <md.Node>[],
+          style.copyWith(fontWeight: FontWeight.w600),
+          palette,
+        );
+      case 'em':
+        return _buildStaticInlineSpan(
+          node.children ?? const <md.Node>[],
+          style.copyWith(color: palette.textSecondary),
+          palette,
+        );
+      case 'del':
+        return _buildStaticInlineSpan(
+          node.children ?? const <md.Node>[],
+          style.copyWith(
+            decoration: TextDecoration.lineThrough,
+            color: palette.textMuted,
+          ),
+          palette,
+        );
+      case 'code':
+        return TextSpan(
+          text: ' ${node.textContent} ',
+          style: palette
+              .monoStyle(
+                fontSize: (style.fontSize ?? 14) * 0.88,
+                color: palette.inlineCodeText,
+                height: style.height ?? 1.5,
+              )
+              .copyWith(backgroundColor: palette.inlineCodeBg),
+        );
+      case 'br':
+        return const TextSpan(text: '\n');
+      case 'a':
+        return TextSpan(
+          text: node.textContent,
+          style: style.copyWith(
+            color: palette.linkText,
+            decoration: TextDecoration.underline,
+            decorationColor: palette.linkText.withValues(alpha: 0.45),
+          ),
+        );
+      default:
+        return _buildStaticInlineSpan(
+          node.children ?? const <md.Node>[],
+          style,
+          palette,
+        );
+    }
+  }
+}
+
+/// Prose paragraph supporting pure `TextSpan` inline code (`T05`), zero-slant
+/// emphasis (`T07`), and `K05` tap-to-inspect links without any `WidgetSpan`.
+class _InteractiveProseParagraph extends StatefulWidget {
+  const _InteractiveProseParagraph({
+    required this.nodes,
+    required this.baseStyle,
+  });
+
+  final List<md.Node> nodes;
+  final TextStyle baseStyle;
+
+  @override
+  State<_InteractiveProseParagraph> createState() =>
+      _InteractiveProseParagraphState();
+}
+
+class _InteractiveProseParagraphState
+    extends State<_InteractiveProseParagraph> {
+  final GlobalKey _textKey = GlobalKey();
+  final List<TapGestureRecognizer> _recognizers = <TapGestureRecognizer>[];
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  void _disposeRecognizers() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  void _onLinkTap({
+    required Uri uri,
+    required String label,
+    required int startOffset,
+    required int endOffset,
+  }) {
+    final host = LinkInspectorHost.maybeOf(context);
+    if (host == null) return;
+
+    final renderObj = _textKey.currentContext?.findRenderObject();
+    RenderParagraph? paragraph;
+    if (renderObj is RenderParagraph) {
+      paragraph = renderObj;
+    } else if (renderObj != null) {
+      void findPara(RenderObject obj) {
+        if (paragraph != null) return;
+        if (obj is RenderParagraph) {
+          paragraph = obj;
+          return;
+        }
+        obj.visitChildren(findPara);
+      }
+
+      renderObj.visitChildren(findPara);
+    }
+
+    Rect localBox = const Rect.fromLTWH(0, 0, 80, 20);
+    if (paragraph != null && startOffset < endOffset) {
+      final boxes = paragraph!.getBoxesForSelection(
+        TextSelection(baseOffset: startOffset, extentOffset: endOffset),
+      );
+      if (boxes.isNotEmpty) {
+        localBox = boxes.first.toRect();
+      }
+    }
+
+    host.inspectLink(
+      LinkTapAnchor(
+        uri: uri,
+        label: label,
+        paragraphKey: _textKey,
+        localBox: localBox,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _disposeRecognizers();
+    final palette = YingzaoPalette.of(context);
+    var offset = 0;
+
+    InlineSpan buildSpan(md.Node node, TextStyle style) {
+      if (node is md.Text) {
+        offset += node.text.length;
+        return TextSpan(text: node.text, style: style);
+      }
+      if (node is! md.Element) {
+        return const TextSpan(text: '');
+      }
+      switch (node.tag) {
+        case 'strong':
+          return TextSpan(
+            children: (node.children ?? const <md.Node>[])
+                .map((c) => buildSpan(c, style.copyWith(fontWeight: FontWeight.w600)))
+                .toList(growable: false),
+          );
+        case 'em':
+          // T07: Softened upright tone instead of synthetic oblique CJK slant.
+          return TextSpan(
+            children: (node.children ?? const <md.Node>[])
+                .map((c) => buildSpan(c, style.copyWith(color: palette.textSecondary)))
+                .toList(growable: false),
+          );
+        case 'del':
+          return TextSpan(
+            children: (node.children ?? const <md.Node>[])
+                .map(
+                  (c) => buildSpan(
+                    c,
+                    style.copyWith(
+                      decoration: TextDecoration.lineThrough,
+                      color: palette.textMuted,
+                    ),
+                  ),
+                )
+                .toList(growable: false),
+          );
+        case 'code':
+          // T05: Restrained inline code via pure TextSpan (zero pill border, zero WidgetSpan).
+          final raw = ' ${node.textContent} ';
+          offset += raw.length;
+          return TextSpan(
+            text: raw,
+            style: palette
+                .monoStyle(
+                  fontSize: (style.fontSize ?? 14.5) * 0.88,
+                  color: palette.inlineCodeText,
+                  height: style.height ?? 1.62,
+                )
+                .copyWith(backgroundColor: palette.inlineCodeBg),
+          );
+        case 'br':
+          offset += 1;
+          return const TextSpan(text: '\n');
+        case 'a':
+          final href = node.attributes['href'] ?? '';
+          final uri = Uri.tryParse(href);
+          final label = node.textContent;
+          final start = offset;
+          offset += label.length;
+          final end = offset;
+
+          TapGestureRecognizer? recognizer;
+          if (uri != null && (uri.hasScheme || href.startsWith('http'))) {
+            recognizer = TapGestureRecognizer()
+              ..onTap = () => _onLinkTap(
+                uri: uri,
+                label: label,
+                startOffset: start,
+                endOffset: end,
+              );
+            _recognizers.add(recognizer);
+          }
+
+          return TextSpan(
+            text: label,
+            recognizer: recognizer,
+            style: style.copyWith(
+              color: palette.linkText,
+              backgroundColor: palette.linkBg,
+              decoration: TextDecoration.underline,
+              decorationColor: palette.linkText.withValues(alpha: 0.45),
+            ),
+          );
+        default:
+          return TextSpan(
+            children: (node.children ?? const <md.Node>[])
+                .map((c) => buildSpan(c, style))
+                .toList(growable: false),
+          );
+      }
+    }
+
+    final children = widget.nodes
+        .map((n) => buildSpan(n, widget.baseStyle))
+        .toList(growable: false);
+
+    return Text.rich(
+      TextSpan(style: widget.baseStyle, children: children),
+      key: _textKey,
+      strutStyle: StrutStyle(height: widget.baseStyle.height ?? 1.62),
+    );
+  }
+}

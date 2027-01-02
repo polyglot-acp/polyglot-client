@@ -14,7 +14,7 @@ dependencies:
   polyglot_core:
     git:
       url: https://github.com/polyglot-acp/polyglot-core.git
-      ref: a807f470af678b9d19f2c930345e09092ae13678
+      ref: b5889442e672c1a3ed52fc5395b5feacbff709a0
   yingzao_ui:
     path: ../packages/yingzao_ui
 
