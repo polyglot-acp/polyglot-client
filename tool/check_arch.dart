@@ -4,6 +4,8 @@ import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:yaml/yaml.dart';
 
+const String _uiModelBarrel = 'lib/models.dart';
+
 void main() {
   final repoRoot = Directory.current;
   final violations = <String>[];
@@ -38,7 +40,7 @@ void main() {
   stdout.writeln(
     'Yingzao Desktop architecture gate PASSED '
     '(packages/yingzao_ui: $uiCount file(s), app: $appCount file(s), '
-    'DAG acyclic, dual-unplug intact).',
+    'DAG acyclic, static dependency boundaries intact).',
   );
 }
 
@@ -87,7 +89,7 @@ int _checkPackage({
         : _classifyAppLayer(rel);
     if (layer == null) {
       final allowed = isSharedUi
-          ? '$barrelPath, lib/src/{model,widgets}/'
+          ? '$barrelPath, $_uiModelBarrel, lib/src/{model,widgets}/'
           : 'lib/main.dart, lib/src/{shell,pages}/';
       violations.add(
         '$label/$rel: file is outside declared layer directories (allowed: $allowed).',
@@ -110,6 +112,14 @@ int _checkPackage({
       continue;
     }
 
+    final isBarrel = layer == 'barrel' || layer == 'model_barrel';
+    if (isBarrel && parsed.unit.declarations.isNotEmpty) {
+      violations.add(
+        '$label/$rel: public barrel must contain only `library;` and `export` '
+        'directives, zero top-level declarations.',
+      );
+    }
+
     final edges = <String>[];
     for (final directive in parsed.unit.directives) {
       if (directive is PartDirective || directive is PartOfDirective) {
@@ -123,7 +133,7 @@ int _checkPackage({
       if (directive is! NamespaceDirective) continue;
 
       final isExport = directive is ExportDirective;
-      if (layer == 'barrel' && !isExport) {
+      if (isBarrel && !isExport) {
         violations.add(
           '$label/$rel: public barrel must contain only `export` directives.',
         );
@@ -202,18 +212,27 @@ String? _checkPubspecAndGetName({
     if (map is! YamlMap) continue;
     for (final entry in map.entries) {
       final dep = entry.key.toString();
+      final val = entry.value;
       if (isSharedUi) {
-        const allowedUiDeps = {
+        // Shared UI carries a closed dependency budget: zero path/git repo deps
+        // and only approved SDK/UI packages without an independent arch-gate PR.
+        if (val is YamlMap && (val.containsKey('path') || val.containsKey('git'))) {
+          violations.add(
+            '$label/pubspec.yaml ($section.$dep): path/git dependencies are '
+            'forbidden in shared presentation package.',
+          );
+          continue;
+        }
+        const closedUiBudget = {
           'flutter',
           'flutter_test',
           'flutter_lints',
           'material_ui',
         };
-        if (!allowedUiDeps.contains(dep)) {
+        if (!closedUiBudget.contains(dep)) {
           violations.add(
-            '$label/pubspec.yaml ($section): dependency "$dep" is forbidden in '
-            'shared presentation package (must stay decoupled from polyglot_core '
-            'and platform plugins without an explicit arch-gate PR).',
+            '$label/pubspec.yaml ($section): dependency "$dep" is outside the '
+            'closed presentation dependency budget (requires an independent arch-gate PR).',
           );
         }
       } else {
@@ -244,6 +263,13 @@ void _checkDirectiveUri({
   required List<String> violations,
 }) {
   if (rawUri.startsWith('dart:')) {
+    if (isExport) {
+      violations.add(
+        '$label/$sourceRel ($sourceLayer): re-exporting Dart SDK library '
+        '`$rawUri` is forbidden (prevents smuggling `dart:io` across layers).',
+      );
+      return;
+    }
     if (rawUri == 'dart:io' && (isSharedUi || sourceLayer == 'pages')) {
       violations.add(
         '$label/$sourceRel ($sourceLayer): `dart:io` is forbidden here '
@@ -336,7 +362,7 @@ void _checkExternalImportAllowed({
     if (targetPkg != 'flutter' && targetPkg != 'material_ui') {
       violations.add(
         '$label/$sourceRel ($sourceLayer): external package "$targetPkg" is '
-        'forbidden in shared presentation layer (must remain decoupled from Core/plugins).',
+        'forbidden in shared presentation layer.',
       );
       return;
     }
@@ -355,6 +381,23 @@ void _checkExternalImportAllowed({
       '$label/$sourceRel ($sourceLayer): direct `sqlite3` import is forbidden '
       '(use `polyglot_core` LedgerStore).',
     );
+    return;
+  }
+
+  if (targetPkg == 'yingzao_ui') {
+    if (rawUri.startsWith('package:yingzao_ui/src/')) {
+      violations.add(
+        '$label/$sourceRel ($sourceLayer): importing internal `yingzao_ui/src/` '
+        '(`$rawUri`) is forbidden; use public barrels instead.',
+      );
+      return;
+    }
+    if (sourceLayer == 'shell' && rawUri != 'package:yingzao_ui/models.dart') {
+      violations.add(
+        '$label/$sourceRel (shell): shell controllers may only import '
+        '`package:yingzao_ui/models.dart`, not widget barrels (`$rawUri`).',
+      );
+    }
     return;
   }
 
@@ -410,15 +453,20 @@ void _recordInternalEdge({
   if (targetLayer == null) return;
 
   if (isSharedUi) {
-    if (sourceLayer != 'barrel' && targetLayer == 'barrel') {
+    final sourceIsBarrel =
+        sourceLayer == 'barrel' || sourceLayer == 'model_barrel';
+    final targetIsBarrel =
+        targetLayer == 'barrel' || targetLayer == 'model_barrel';
+    if (!sourceIsBarrel && targetIsBarrel) {
       violations.add(
         '$label/$sourceRel ($sourceLayer): internal files must not import/export '
-        'the public barrel "$barrelPath".',
+        'public barrels.',
       );
       return;
     }
     final allowed = switch (sourceLayer) {
       'barrel' => targetLayer != 'barrel',
+      'model_barrel' => targetLayer == 'model',
       'model' => targetLayer == 'model',
       'widgets' => targetLayer == 'model' || targetLayer == 'widgets',
       _ => false,
@@ -448,6 +496,7 @@ void _recordInternalEdge({
 
 String? _classifyUiLayer(String rel, String barrelPath) {
   if (rel == barrelPath) return 'barrel';
+  if (rel == _uiModelBarrel) return 'model_barrel';
   if (!rel.startsWith('lib/src/')) return null;
   final parts = rel.substring('lib/src/'.length).split('/');
   if (parts.length < 2) return null;
