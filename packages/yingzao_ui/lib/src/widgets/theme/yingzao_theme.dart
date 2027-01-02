@@ -408,34 +408,9 @@ final class YingzaoPalette extends ThemeExtension<YingzaoPalette> {
   @override
   YingzaoPalette lerp(ThemeExtension<YingzaoPalette>? other, double t) {
     if (other is! YingzaoPalette) return this;
-    return YingzaoPalette(
-      isDark: t < 0.5 ? isDark : other.isDark,
-      canvas: Color.lerp(canvas, other.canvas, t)!,
-      hull: Color.lerp(hull, other.hull, t)!,
-      deck: Color.lerp(deck, other.deck, t)!,
-      elevated: Color.lerp(elevated, other.elevated, t)!,
-      hover: Color.lerp(hover, other.hover, t)!,
-      textPrimary: Color.lerp(textPrimary, other.textPrimary, t)!,
-      textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
-      textMuted: Color.lerp(textMuted, other.textMuted, t)!,
-      accent: Color.lerp(accent, other.accent, t)!,
-      accentSecondary: Color.lerp(accentSecondary, other.accentSecondary, t)!,
-      accentSubtle: Color.lerp(accentSubtle, other.accentSubtle, t)!,
-      ok: Color.lerp(ok, other.ok, t)!,
-      danger: Color.lerp(danger, other.danger, t)!,
-      warning: Color.lerp(warning, other.warning, t)!,
-      hairline: Color.lerp(hairline, other.hairline, t)!,
-      borderStrong: Color.lerp(borderStrong, other.borderStrong, t)!,
-      codeBg: Color.lerp(codeBg, other.codeBg, t)!,
-      codeHeaderBg: Color.lerp(codeHeaderBg, other.codeHeaderBg, t)!,
-      inlineCodeBg: Color.lerp(inlineCodeBg, other.inlineCodeBg, t)!,
-      inlineCodeText: Color.lerp(inlineCodeText, other.inlineCodeText, t)!,
-      linkText: Color.lerp(linkText, other.linkText, t)!,
-      userCardBg: Color.lerp(userCardBg, other.userCardBg, t)!,
-      tableHeaderBg: Color.lerp(tableHeaderBg, other.tableHeaderBg, t)!,
-      hudGlassBg: Color.lerp(hudGlassBg, other.hudGlassBg, t)!,
-      blueprintLine: Color.lerp(blueprintLine, other.blueprintLine, t)!,
-    );
+    // Discrete switch avoids intermediate mid-gray colors leaking into cached
+    // syntax-highlighted code spans or editable Markdown spans on theme toggle.
+    return t < 0.5 ? this : other;
   }
 }
 

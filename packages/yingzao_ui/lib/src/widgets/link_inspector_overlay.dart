@@ -31,8 +31,9 @@ final class LinkTapAnchor {
   final int clickedTextOffset;
 
   /// Resolves the live bounding box of the clicked link segment inside its
-  /// [RenderParagraph], returning `null` if unmounted or detached.
-  Rect? resolveLocalBox() {
+  /// [RenderParagraph] and whether any non-whitespace prose sits to its right
+  /// on the same visual line (so wide side-dock leaders never cut across text).
+  ({Rect box, bool hasTrailingTextOnLine})? resolveLocalLayout() {
     final renderObj = paragraphKey.currentContext?.findRenderObject();
     if (renderObj == null || !renderObj.attached) return null;
     RenderParagraph? paragraph;
@@ -58,20 +59,52 @@ final class LinkTapAnchor {
       TextSelection(baseOffset: clampedStart, extentOffset: clampedEnd),
     );
     if (boxes.isEmpty) return null;
-    if (boxes.length == 1) return boxes.first.toRect();
 
     final charOffset = clickedTextOffset.clamp(clampedStart, clampedEnd - 1);
-    final charBoxes = paragraph!.getBoxesForSelection(
-      TextSelection(baseOffset: charOffset, extentOffset: charOffset + 1),
-    );
-    if (charBoxes.isNotEmpty) {
-      final charCenter = charBoxes.first.toRect().center;
-      for (final box in boxes) {
-        final rect = box.toRect();
-        if (rect.contains(charCenter)) return rect;
+    Rect targetRect = boxes.first.toRect();
+    if (boxes.length > 1) {
+      final charBoxes = paragraph!.getBoxesForSelection(
+        TextSelection(baseOffset: charOffset, extentOffset: charOffset + 1),
+      );
+      if (charBoxes.isNotEmpty) {
+        final charCenter = charBoxes.first.toRect().center;
+        for (final box in boxes) {
+          final rect = box.toRect();
+          if (rect.contains(charCenter)) {
+            targetRect = rect;
+            break;
+          }
+        }
       }
     }
-    return boxes.first.toRect();
+
+    // Check whether any non-whitespace text appears to the right of `targetRect`
+    // on the same visual line inside this paragraph.
+    var hasTrailingTextOnLine = false;
+    final plainText = paragraph!.text.toPlainText();
+    if (clampedEnd < plainText.length) {
+      var nextNonWs = clampedEnd;
+      while (nextNonWs < plainText.length &&
+          plainText[nextNonWs] != '\n' &&
+          plainText[nextNonWs].trim().isEmpty) {
+        nextNonWs++;
+      }
+      if (nextNonWs < plainText.length && plainText[nextNonWs] != '\n') {
+        final tailBoxes = paragraph!.getBoxesForSelection(
+          TextSelection(baseOffset: nextNonWs, extentOffset: nextNonWs + 1),
+        );
+        for (final tb in tailBoxes) {
+          final r = tb.toRect();
+          if ((r.top - targetRect.top).abs() < targetRect.height * 0.65 &&
+              r.right > targetRect.right + 2.0) {
+            hasTrailingTextOnLine = true;
+            break;
+          }
+        }
+      }
+    }
+
+    return (box: targetRect, hasTrailingTextOnLine: hasTrailingTextOnLine);
   }
 }
 
@@ -142,9 +175,11 @@ class _LinkInspectorHostState extends LinkInspectorHostState
 
   final GlobalKey _hostKey = GlobalKey();
   late final AnimationController _revealController;
+  late final Animation<double> _revealOpacity;
 
   LinkTapAnchor? _activeAnchor;
   Rect? _anchorRectInHost;
+  bool _anchorHasTrailingText = false;
   bool _pinned = false;
   bool _scrolling = false;
   bool _copied = false;
@@ -162,6 +197,9 @@ class _LinkInspectorHostState extends LinkInspectorHostState
       vsync: this,
       duration: const Duration(milliseconds: 160),
     );
+    _revealOpacity = _revealController.drive(
+      CurveTween(curve: Curves.easeOutCubic),
+    );
   }
 
   @override
@@ -174,6 +212,7 @@ class _LinkInspectorHostState extends LinkInspectorHostState
     if (oldWidget.sessionKey != widget.sessionKey && _activeAnchor != null) {
       _activeAnchor = null;
       _anchorRectInHost = null;
+      _anchorHasTrailingText = false;
       _pinned = false;
       _scrolling = false;
       _copied = false;
@@ -190,11 +229,12 @@ class _LinkInspectorHostState extends LinkInspectorHostState
 
   @override
   void inspectLink(LinkTapAnchor anchor) {
-    final rect = _computeAnchorRectInHost(anchor);
+    final resolved = _computeAnchorLayoutInHost(anchor);
     final reduced = MediaQuery.disableAnimationsOf(context);
     setState(() {
       _activeAnchor = anchor;
-      _anchorRectInHost = rect;
+      _anchorRectInHost = resolved?.rect;
+      _anchorHasTrailingText = resolved?.hasTrailingTextOnLine ?? true;
       _pinned = false;
       _scrolling = false;
       _copied = false;
@@ -212,6 +252,7 @@ class _LinkInspectorHostState extends LinkInspectorHostState
     setState(() {
       _activeAnchor = null;
       _anchorRectInHost = null;
+      _anchorHasTrailingText = false;
       _pinned = false;
       _scrolling = false;
       _copied = false;
@@ -227,7 +268,8 @@ class _LinkInspectorHostState extends LinkInspectorHostState
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _reanchorScheduled = false;
       if (!mounted || _activeAnchor == null) return;
-      final updated = _computeAnchorRectInHost(_activeAnchor!);
+      final resolved = _computeAnchorLayoutInHost(_activeAnchor!);
+      final updated = resolved?.rect;
       final hostSize = _hostSize();
       final visible =
           updated != null &&
@@ -241,6 +283,7 @@ class _LinkInspectorHostState extends LinkInspectorHostState
           setState(() {
             _scrolling = false;
             _anchorRectInHost = null;
+            _anchorHasTrailingText = true;
           });
         } else {
           dismiss();
@@ -249,6 +292,7 @@ class _LinkInspectorHostState extends LinkInspectorHostState
         setState(() {
           _scrolling = false;
           _anchorRectInHost = updated;
+          _anchorHasTrailingText = resolved!.hasTrailingTextOnLine;
         });
       }
     });
@@ -270,7 +314,9 @@ class _LinkInspectorHostState extends LinkInspectorHostState
     return box.size;
   }
 
-  Rect? _computeAnchorRectInHost(LinkTapAnchor anchor) {
+  ({Rect rect, bool hasTrailingTextOnLine})? _computeAnchorLayoutInHost(
+    LinkTapAnchor anchor,
+  ) {
     final hostBox = _hostKey.currentContext?.findRenderObject() as RenderBox?;
     final paraBox =
         anchor.paragraphKey.currentContext?.findRenderObject() as RenderBox?;
@@ -281,17 +327,20 @@ class _LinkInspectorHostState extends LinkInspectorHostState
         !paraBox.attached) {
       return null;
     }
-    final localBox = anchor.resolveLocalBox();
-    if (localBox == null) return null;
+    final layout = anchor.resolveLocalLayout();
+    if (layout == null) return null;
     final topLeft = paraBox.localToGlobal(
-      localBox.topLeft,
+      layout.box.topLeft,
       ancestor: hostBox,
     );
-    return Rect.fromLTWH(
-      topLeft.dx,
-      topLeft.dy,
-      localBox.width,
-      localBox.height,
+    return (
+      rect: Rect.fromLTWH(
+        topLeft.dx,
+        topLeft.dy,
+        layout.box.width,
+        layout.box.height,
+      ),
+      hasTrailingTextOnLine: layout.hasTrailingTextOnLine,
     );
   }
 
@@ -395,25 +444,25 @@ class _LinkInspectorHostState extends LinkInspectorHostState
             children: <Widget>[
               widget.child,
               // Draw quiet 1px elbow leader ONLY when truly side-docked with
-              // open whitespace so no stroke ever stabs through prose lines.
+              // open whitespace AND no trailing prose to the right on the same
+              // visual line (so no stroke ever crosses subsequent text).
               if (anchor != null &&
                   placement != null &&
                   placement.sideDocked &&
+                  !_anchorHasTrailingText &&
                   _anchorRectInHost != null &&
                   !_scrolling)
                 Positioned.fill(
                   child: IgnorePointer(
                     child: AnimatedBuilder(
-                      animation: _revealController,
+                      animation: _revealOpacity,
                       builder: (context, _) {
                         return CustomPaint(
                           painter: _SideLeaderPainter(
                             anchorRect: _anchorRectInHost!,
                             cardRect: placement.rect,
                             lineColor: palette.blueprintLine,
-                            progress: Curves.easeOutCubic.transform(
-                              _revealController.value,
-                            ),
+                            progress: _revealOpacity.value,
                           ),
                         );
                       },
@@ -431,10 +480,7 @@ class _LinkInspectorHostState extends LinkInspectorHostState
                       if (!_pinned) dismiss();
                     },
                     child: FadeTransition(
-                      opacity: CurvedAnimation(
-                        parent: _revealController,
-                        curve: Curves.easeOutCubic,
-                      ),
+                      opacity: _revealOpacity,
                       child: _CompactLinkBar(
                         uri: anchor.uri,
                         label: anchor.label,

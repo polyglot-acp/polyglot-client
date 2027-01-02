@@ -27,6 +27,7 @@ class MarkdownEditingController extends TextEditingController {
   );
 
   bool? _cachedIsDark;
+  Color? _cachedTextPrimary;
   final Map<String, List<TextSpan>> _lineCache = <String, List<TextSpan>>{};
 
   @override
@@ -47,8 +48,10 @@ class MarkdownEditingController extends TextEditingController {
     }
 
     final palette = YingzaoPalette.of(context);
-    if (_cachedIsDark != palette.isDark) {
+    if (_cachedIsDark != palette.isDark ||
+        _cachedTextPrimary != palette.textPrimary) {
       _cachedIsDark = palette.isDark;
+      _cachedTextPrimary = palette.textPrimary;
       _lineCache.clear();
     }
     if (_lineCache.length > 512) {

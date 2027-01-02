@@ -699,58 +699,102 @@ class _InteractiveProseParagraphState
   }
 }
 
-/// Bare `http(s)://` autolink syntax that respects CJK boundaries.
+/// Bare `http(s)://` autolink syntax that respects CJK punctuation boundaries
+/// while keeping GFM inline-delimiter rules and O(N) performance.
 ///
-/// `ExtensionSet.gitHubFlavored`'s built-in `AutolinkExtensionSyntax` misses
-/// URLs immediately following CJK punctuation (`链接：https://...`) and absorbs
-/// trailing CJK punctuation (`https://...。`). Placing this syntax ahead of the
-/// default extension handles both cleanly while `CodeSyntax` and `LinkSyntax`
-/// still claim inline code and explicit `[label](url)` links first.
+/// - Follows GFM's valid-preceding-char rule (`\n`, space, `*`, `_`, `~`, `(`,
+///   `>`) extended with CJK/fullwidth punctuation (e.g. `：`, `（`, `【`), and
+///   deliberately excludes `[` so explicit Markdown links such as
+///   `[https://a.com/x](https://b.com/y)` stay owned by `LinkSyntax`.
+/// - Stops before whitespace, `<>"'`, and CJK/fullwidth punctuation (`。`, `，`,
+///   `）`, etc.) while allowing CJK characters inside URL paths/queries
+///   (`https://zh.wikipedia.org/wiki/上海`, `?q=上海&hl=zh-CN`).
+/// - Trims trailing GFM punctuation (`?!.,;:*_~`) and unbalanced trailing `)`
+///   in a single linear pass.
 final class _CjkSafeAutolinkSyntax extends md.InlineSyntax {
   _CjkSafeAutolinkSyntax()
       : super(
-          'https?://[^\\s<>"\'\\u3000-\\u303F\\uFF00-\\uFFEF\\u4E00-\\u9FFF\\u3400-\\u4DBF]+',
+          'https?://[^\\s<>"\'\\u3000-\\u303F\\uFF00-\\uFFEF]+',
           caseSensitive: false,
         );
 
-  static final RegExp _kAsciiWord = RegExp(r'[A-Za-z0-9_]');
-  static const String _kTrailingAsciiPunct = '.,;:!?';
+  static const Set<int> _kValidPrecedingAscii = <int>{
+    0x0A, // \n
+    0x0D, // \r
+    0x20, // space
+    0x09, // \t
+    0x2A, // *
+    0x5F, // _
+    0x7E, // ~
+    0x28, // (
+    0x3E, // >
+  };
+
+  static const String _kTrailingTrimChars = '?!.,;:*_~';
+  static final RegExp _kPercentEscape = RegExp(r'%[0-9A-Fa-f]{2}');
+
+  static bool _isValidPrecedingUnit(int unit) {
+    if (_kValidPrecedingAscii.contains(unit)) return true;
+    // CJK symbols & punctuation (。，、：「」『』【】（）etc.) and fullwidth forms.
+    if (unit >= 0x3000 && unit <= 0x303F) return true;
+    if (unit >= 0xFF00 && unit <= 0xFFEF) return true;
+    // Smart quotes / em-dash / ellipsis commonly adjacent to CJK prose.
+    if (unit >= 0x2010 && unit <= 0x2027) return true;
+    return false;
+  }
+
+  static String _encodeHref(String destination) {
+    return destination.splitMapJoin(
+      _kPercentEscape,
+      onMatch: (m) => m.group(0)!,
+      onNonMatch: Uri.encodeFull,
+    );
+  }
 
   @override
   bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
     final pos = startMatchPos ?? parser.pos;
-    if (pos > 0 && _kAsciiWord.hasMatch(parser.source[pos - 1])) {
+    if (pos > 0 && !_isValidPrecedingUnit(parser.source.codeUnitAt(pos - 1))) {
       return false;
     }
     final startMatch = pattern.matchAsPrefix(parser.source, pos);
     if (startMatch == null) return false;
 
-    var raw = startMatch.group(0)!;
-    while (raw.isNotEmpty) {
-      final last = raw[raw.length - 1];
-      if (_kTrailingAsciiPunct.contains(last)) {
-        raw = raw.substring(0, raw.length - 1);
+    final matched = startMatch.group(0)!;
+    var openParens = 0;
+    var closeParens = 0;
+    for (var i = 0; i < matched.length; i++) {
+      final u = matched.codeUnitAt(i);
+      if (u == 0x28) {
+        openParens++;
+      } else if (u == 0x29) {
+        closeParens++;
+      }
+    }
+
+    var end = matched.length;
+    while (end > 0) {
+      final lastChar = matched[end - 1];
+      if (_kTrailingTrimChars.contains(lastChar)) {
+        end--;
         continue;
       }
-      if (last == ')' &&
-          '('.allMatches(raw).length < ')'.allMatches(raw).length) {
-        raw = raw.substring(0, raw.length - 1);
-        continue;
-      }
-      if (last == ']' &&
-          '['.allMatches(raw).length < ']'.allMatches(raw).length) {
-        raw = raw.substring(0, raw.length - 1);
+      if (lastChar == ')' && closeParens > openParens) {
+        closeParens--;
+        end--;
         continue;
       }
       break;
     }
 
-    final uri = Uri.tryParse(raw);
+    final raw = matched.substring(0, end);
+    final encoded = _encodeHref(raw);
+    final uri = Uri.tryParse(encoded);
     if (uri == null || uri.host.isEmpty) return false;
 
     parser.writeText();
     final anchor = md.Element.text('a', raw);
-    anchor.attributes['href'] = raw;
+    anchor.attributes['href'] = encoded;
     parser.addNode(anchor);
     parser.consume(raw.length);
     return true;
