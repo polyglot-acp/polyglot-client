@@ -79,6 +79,7 @@ final class ChatSessionSummary {
 final class ChatViewState {
   const ChatViewState({
     this.sessions = const <ChatSessionSummary>[],
+    this.hasMoreSessions = false,
     this.activeSessionId,
     this.activeTitle = 'Polyglot Yingzao',
     this.activeProviderId = 'agy',
@@ -93,6 +94,7 @@ final class ChatViewState {
   });
 
   final List<ChatSessionSummary> sessions;
+  final bool hasMoreSessions;
   final String? activeSessionId;
   final String activeTitle;
   final String activeProviderId;
