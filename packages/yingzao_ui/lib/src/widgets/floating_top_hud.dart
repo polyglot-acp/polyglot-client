@@ -6,11 +6,13 @@ import 'theme/yingzao_theme.dart';
 
 /// Top-edge floating micro-HUD replacing any thick top bar (`S04`).
 ///
-/// Key hit-testing invariants:
+/// Key invariants:
 /// - Top gradient fade is wrapped in [IgnorePointer] so scrolled prose never
 ///   loses pointer or text-selection events.
-/// - Only the compact left and right floating pills participate in hit testing;
-///   the transparent space between them passes straight through to the canvas.
+/// - The workspace / session anchor pill is mathematically centered over the
+///   chat canvas with symmetric horizontal clearance for the left sidebar
+///   toggle and right menu pill.
+/// - Opaque elevated pill fills prevent underlying prose from bleeding through.
 class FloatingTopHud extends StatelessWidget {
   const FloatingTopHud({
     super.key,
@@ -30,6 +32,9 @@ class FloatingTopHud extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = YingzaoPalette.of(context);
+    final isBusy =
+        state.status == ChatSessionStatus.running ||
+        state.status == ChatSessionStatus.opening;
     final statusDotColor = switch (state.status) {
       ChatSessionStatus.running || ChatSessionStatus.opening => palette.accent,
       ChatSessionStatus.awaitingHook => palette.warning,
@@ -44,7 +49,7 @@ class FloatingTopHud extends StatelessWidget {
           left: 0,
           right: 0,
           top: 0,
-          height: 52,
+          height: 50,
           child: IgnorePointer(
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -53,149 +58,179 @@ class FloatingTopHud extends StatelessWidget {
                   end: Alignment.bottomCenter,
                   colors: <Color>[
                     palette.canvas,
-                    palette.canvas.withValues(alpha: 0.72),
+                    palette.canvas.withValues(alpha: 0.78),
                     palette.canvas.withValues(alpha: 0.0),
                   ],
-                  stops: const <double>[0.0, 0.52, 1.0],
+                  stops: const <double>[0.0, 0.54, 1.0],
                 ),
               ),
             ),
           ),
         ),
 
-        // Compact left floating pill: sidebar toggle + workspace safety anchor.
+        // Left pill: sidebar toggle.
         Positioned(
           left: 14,
           top: 10,
           child: _HudPill(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Tooltip(
-                  message: state.sidebarCollapsed
-                      ? 'Show sidebar (Ctrl+B)'
-                      : 'Hide sidebar (Ctrl+B)',
-                  child: InkWell(
-                    onTap: onToggleSidebar,
-                    borderRadius: BorderRadius.circular(6),
-                    child: Padding(
-                      padding: const EdgeInsets.all(5),
-                      child: Icon(
-                        state.sidebarCollapsed
-                            ? Icons.menu_rounded
-                            : Icons.view_sidebar_outlined,
-                        size: 15,
-                        color: palette.textSecondary,
-                      ),
+            padding: const EdgeInsets.all(2),
+            child: Tooltip(
+              message: state.sidebarCollapsed
+                  ? 'Show sidebar (Ctrl+B)'
+                  : 'Hide sidebar (Ctrl+B)',
+              child: InkWell(
+                onTap: onToggleSidebar,
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
+                  width: 26,
+                  height: 26,
+                  child: Center(
+                    child: Icon(
+                      state.sidebarCollapsed
+                          ? Icons.menu_rounded
+                          : Icons.view_sidebar_outlined,
+                      size: 15,
+                      color: palette.textSecondary,
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: statusDotColor,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 7),
-                Tooltip(
-                  message: state.workspacePath.isEmpty
-                      ? 'No workspace selected'
-                      : '${state.workspacePath}${state.isBlankDraft ? ' (click to change)' : ''}',
-                  child: InkWell(
-                    onTap: state.isBlankDraft ? onChangeBlankWorkspace : null,
-                    borderRadius: BorderRadius.circular(5),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 2,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(
-                            Icons.folder_outlined,
-                            size: 13,
-                            color: palette.textMuted,
-                          ),
-                          const SizedBox(width: 5),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 190),
-                            child: Text(
-                              state.workspaceShortName.isEmpty
-                                  ? 'workspace'
-                                  : state.workspaceShortName,
-                              overflow: TextOverflow.ellipsis,
-                              style: palette.monoStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w500,
-                                color: palette.textPrimary,
-                              ),
-                            ),
-                          ),
-                          if (state.isBlankDraft) ...<Widget>[
-                            const SizedBox(width: 3),
-                            Icon(
-                              Icons.unfold_more_rounded,
-                              size: 13,
-                              color: palette.textMuted,
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                if (!state.isBlankDraft &&
-                    state.activeTitle.isNotEmpty) ...<Widget>[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 5),
-                    child: Text(
-                      '/',
-                      style: palette.monoStyle(
-                        fontSize: 11,
-                        color: palette.textMuted,
-                      ),
-                    ),
-                  ),
-                  Tooltip(
-                    message: 'Click to rename session',
-                    child: InkWell(
-                      onTap: onRenameActiveSession,
-                      borderRadius: BorderRadius.circular(5),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 2,
-                        ),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 220),
-                          child: Text(
-                            state.activeTitle,
-                            overflow: TextOverflow.ellipsis,
-                            style: palette.proseStyle(
-                              fontSize: 12,
-                              color: palette.textSecondary,
-                              height: 1.2,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
+              ),
             ),
           ),
         ),
 
-        // Compact right floating pill: single quiet window menu (theme + lunar dial preview).
+        // Center pill: mathematically centered over the chat area with
+        // symmetric side margins so long titles elide without overlapping pills.
+        Positioned(
+          left: 56,
+          right: 56,
+          top: 10,
+          child: Center(
+            child: _HudPill(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  YingzaoStatusDot(
+                    color: statusDotColor,
+                    size: 6.5,
+                    pulsing: isBusy,
+                  ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: state.workspacePath.isEmpty
+                        ? 'No workspace selected'
+                        : '${state.workspacePath}${state.isBlankDraft ? ' (click to change)' : ''}',
+                    child: InkWell(
+                      onTap: state.isBlankDraft ? onChangeBlankWorkspace : null,
+                      borderRadius: BorderRadius.circular(5),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 3,
+                          vertical: 2,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: <Widget>[
+                            Icon(
+                              Icons.folder_outlined,
+                              size: 13,
+                              color: palette.textMuted,
+                            ),
+                            const SizedBox(width: 5),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 160),
+                              child: Text(
+                                state.workspaceShortName.isEmpty
+                                    ? 'workspace'
+                                    : state.workspaceShortName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: palette.monoStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: state.isBlankDraft
+                                      ? palette.textPrimary
+                                      : palette.textSecondary,
+                                  height: 1.15,
+                                ),
+                              ),
+                            ),
+                            if (state.isBlankDraft) ...<Widget>[
+                              const SizedBox(width: 2),
+                              Icon(
+                                Icons.unfold_more_rounded,
+                                size: 13,
+                                color: palette.textMuted,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (!state.isBlankDraft &&
+                      state.activeTitle.isNotEmpty) ...<Widget>[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      child: Text(
+                        '/',
+                        style: palette.monoStyle(
+                          fontSize: 11,
+                          color: palette.textMuted,
+                          height: 1.15,
+                        ),
+                      ),
+                    ),
+                    Flexible(
+                      child: Tooltip(
+                        message: 'Click to rename session',
+                        child: InkWell(
+                          onTap: onRenameActiveSession,
+                          borderRadius: BorderRadius.circular(5),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 3,
+                              vertical: 2,
+                            ),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 260),
+                              child: Text(
+                                state.activeTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: palette.uiLabelStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: palette.textPrimary,
+                                  height: 1.15,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 8),
+                  YingzaoProviderMark(
+                    providerId: state.activeProviderId,
+                    size: 13,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+
+        // Right pill: compact window / appearance menu.
         Positioned(
           right: 14,
           top: 10,
           child: _HudPill(
+            padding: const EdgeInsets.all(2),
             child: _HudOverflowMenu(
               themeMode: state.themeMode,
               onToggleTheme: onToggleTheme,
@@ -208,23 +243,36 @@ class FloatingTopHud extends StatelessWidget {
 }
 
 class _HudPill extends StatelessWidget {
-  const _HudPill({required this.child});
+  const _HudPill({
+    required this.child,
+    this.padding = const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+  });
 
   final Widget child;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
     final palette = YingzaoPalette.of(context);
-    return Material(
-      color: palette.hudGlassBg,
-      borderRadius: BorderRadius.circular(9),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: palette.hairline),
-        ),
-        child: child,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.hudGlassBg,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: palette.hairline),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: palette.isDark
+                ? const Color(0x3D000000)
+                : const Color(0x12181B22),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(9),
+        child: Padding(padding: padding, child: child),
       ),
     );
   }
@@ -279,8 +327,10 @@ class _HudOverflowMenu extends StatelessWidget {
               ),
               const SizedBox(width: 9),
               Text(
-                isDark ? 'Switch to Flight Manual (Light)' : 'Switch to Deep Field (Dark)',
-                style: palette.proseStyle(fontSize: 12.5),
+                isDark
+                    ? 'Switch to Flight Manual (Light)'
+                    : 'Switch to Deep Field (Dark)',
+                style: palette.uiLabelStyle(fontSize: 12.5),
               ),
             ],
           ),
@@ -294,18 +344,21 @@ class _HudOverflowMenu extends StatelessWidget {
               const SizedBox(width: 9),
               Text(
                 'Inspect Lunar Effort Dial (K04)',
-                style: palette.proseStyle(fontSize: 12.5),
+                style: palette.uiLabelStyle(fontSize: 12.5),
               ),
             ],
           ),
         ),
       ],
-      child: Padding(
-        padding: const EdgeInsets.all(5),
-        child: Icon(
-          Icons.more_horiz_rounded,
-          size: 16,
-          color: palette.textSecondary,
+      child: SizedBox(
+        width: 26,
+        height: 26,
+        child: Center(
+          child: Icon(
+            Icons.more_horiz_rounded,
+            size: 16,
+            color: palette.textSecondary,
+          ),
         ),
       ),
     );

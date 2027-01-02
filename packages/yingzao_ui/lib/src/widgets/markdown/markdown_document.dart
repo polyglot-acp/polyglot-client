@@ -53,6 +53,7 @@ class _MarkdownDocumentState extends State<MarkdownDocument> {
   static List<md.Node> _parse(String source) {
     final doc = md.Document(
       extensionSet: md.ExtensionSet.gitHubFlavored,
+      inlineSyntaxes: <md.InlineSyntax>[_CjkSafeAutolinkSyntax()],
       encodeHtml: false,
     );
     return doc.parseLines(source.replaceAll('\r\n', '\n').split('\n'));
@@ -263,17 +264,33 @@ class _MarkdownDocumentState extends State<MarkdownDocument> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              SizedBox(
-                width: ordered ? 26 : 18,
-                child: Text(
-                  marker,
-                  style: palette.monoStyle(
-                    fontSize: 12.5,
-                    color: palette.textMuted,
-                    height: 1.75,
+              if (ordered)
+                SizedBox(
+                  width: 26,
+                  child: Text(
+                    marker,
+                    style: palette.monoStyle(
+                      fontSize: 12.5,
+                      color: palette.textMuted,
+                      height: 1.68,
+                    ),
+                  ),
+                )
+              else
+                SizedBox(
+                  width: 18,
+                  height: 14.5 * 1.68,
+                  child: Center(
+                    child: Container(
+                      width: 4.5,
+                      height: 4.5,
+                      decoration: BoxDecoration(
+                        color: palette.accentSecondary.withValues(alpha: 0.85),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
                   ),
                 ),
-              ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -572,11 +589,18 @@ class _InteractiveProseParagraphState
                 .toList(growable: false),
           );
         case 'em':
-          // T07: Softened upright tone instead of synthetic oblique CJK slant.
+          // T07: Upright Kaiti / WenKai emphasis with softened warm tone instead
+          // of synthetic oblique CJK slant.
           return TextSpan(
             children: (node.children ?? const <md.Node>[])
                 .map(
-                  (c) => buildSpan(c, style.copyWith(color: palette.textSecondary)),
+                  (c) => buildSpan(
+                    c,
+                    palette.emphasisStyle(
+                      fontSize: style.fontSize ?? 14.5,
+                      height: style.height ?? 1.68,
+                    ),
+                  ),
                 )
                 .toList(growable: false),
           );
@@ -639,9 +663,9 @@ class _InteractiveProseParagraphState
             recognizer: recognizer,
             style: style.copyWith(
               color: palette.linkText,
-              backgroundColor: palette.linkBg,
               decoration: TextDecoration.underline,
-              decorationColor: palette.linkText.withValues(alpha: 0.45),
+              decorationThickness: 0.9,
+              decorationColor: palette.linkText.withValues(alpha: 0.42),
             ),
           );
         default:
@@ -670,7 +694,112 @@ class _InteractiveProseParagraphState
     return Text.rich(
       _getOrBuildSpan(palette),
       key: _textKey,
-      strutStyle: StrutStyle(height: widget.baseStyle.height ?? 1.62),
+      strutStyle: StrutStyle(height: widget.baseStyle.height ?? 1.68),
     );
   }
+}
+
+/// Bare `http(s)://` autolink syntax that respects CJK punctuation boundaries
+/// while keeping GFM inline-delimiter rules and O(N) performance.
+///
+/// - Follows GFM's valid-preceding-char rule (`\n`, space, `*`, `_`, `~`, `(`,
+///   `>`) extended with CJK/fullwidth punctuation (e.g. `：`, `（`, `【`), and
+///   deliberately excludes `[` so explicit Markdown links such as
+///   `[https://a.com/x](https://b.com/y)` stay owned by `LinkSyntax`.
+/// - Stops before whitespace, `<>"'`, and CJK/fullwidth punctuation (`。`, `，`,
+///   `）`, etc.) while allowing CJK characters inside URL paths/queries
+///   (`https://zh.wikipedia.org/wiki/上海`, `?q=上海&hl=zh-CN`).
+/// - Trims trailing GFM punctuation (`?!.,;:*_~`) and unbalanced trailing `)`
+///   in a single linear pass.
+final class _CjkSafeAutolinkSyntax extends md.InlineSyntax {
+  _CjkSafeAutolinkSyntax()
+      : super(
+          'https?://[^\\s<>"\'\\u3000-\\u303F\\uFF00-\\uFFEF]+',
+          caseSensitive: false,
+        );
+
+  static const Set<int> _kValidPrecedingAscii = <int>{
+    0x0A, // \n
+    0x0D, // \r
+    0x20, // space
+    0x09, // \t
+    0x2A, // *
+    0x5F, // _
+    0x7E, // ~
+    0x28, // (
+    0x3E, // >
+  };
+
+  static const String _kTrailingTrimChars = '?!.,;:*_~';
+  static final RegExp _kPercentEscape = RegExp(r'%[0-9A-Fa-f]{2}');
+
+  static bool _isValidPrecedingUnit(int unit) {
+    if (_kValidPrecedingAscii.contains(unit)) return true;
+    // CJK symbols & punctuation (。，、：「」『』【】（）etc.) and fullwidth forms.
+    if (unit >= 0x3000 && unit <= 0x303F) return true;
+    if (unit >= 0xFF00 && unit <= 0xFFEF) return true;
+    // Smart quotes / em-dash / ellipsis commonly adjacent to CJK prose.
+    if (unit >= 0x2010 && unit <= 0x2027) return true;
+    return false;
+  }
+
+  static String _encodeHref(String destination) {
+    return destination.splitMapJoin(
+      _kPercentEscape,
+      onMatch: (m) => m.group(0)!,
+      onNonMatch: Uri.encodeFull,
+    );
+  }
+
+  @override
+  bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
+    final pos = startMatchPos ?? parser.pos;
+    if (pos > 0 && !_isValidPrecedingUnit(parser.source.codeUnitAt(pos - 1))) {
+      return false;
+    }
+    final startMatch = pattern.matchAsPrefix(parser.source, pos);
+    if (startMatch == null) return false;
+
+    final matched = startMatch.group(0)!;
+    var openParens = 0;
+    var closeParens = 0;
+    for (var i = 0; i < matched.length; i++) {
+      final u = matched.codeUnitAt(i);
+      if (u == 0x28) {
+        openParens++;
+      } else if (u == 0x29) {
+        closeParens++;
+      }
+    }
+
+    var end = matched.length;
+    while (end > 0) {
+      final lastChar = matched[end - 1];
+      if (_kTrailingTrimChars.contains(lastChar)) {
+        end--;
+        continue;
+      }
+      if (lastChar == ')' && closeParens > openParens) {
+        closeParens--;
+        end--;
+        continue;
+      }
+      break;
+    }
+
+    final raw = matched.substring(0, end);
+    final encoded = _encodeHref(raw);
+    final uri = Uri.tryParse(encoded);
+    if (uri == null || uri.host.isEmpty) return false;
+
+    parser.writeText();
+    final anchor = md.Element.text('a', raw);
+    anchor.attributes['href'] = encoded;
+    parser.addNode(anchor);
+    parser.consume(raw.length);
+    return true;
+  }
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) => false;
 }

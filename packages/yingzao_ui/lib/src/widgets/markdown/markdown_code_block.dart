@@ -99,6 +99,7 @@ class _MarkdownCodeBlockState extends State<MarkdownCodeBlock> {
   String? _cachedCode;
   String? _cachedLang;
   bool? _cachedIsDark;
+  Color? _cachedTextPrimary;
 
   void _copyCode() {
     Clipboard.setData(ClipboardData(text: widget.code));
@@ -113,7 +114,8 @@ class _MarkdownCodeBlockState extends State<MarkdownCodeBlock> {
     if (_cachedSpan != null &&
         _cachedCode == widget.code &&
         _cachedLang == rawLang &&
-        _cachedIsDark == palette.isDark) {
+        _cachedIsDark == palette.isDark &&
+        _cachedTextPrimary == palette.textPrimary) {
       return _cachedSpan!;
     }
 
@@ -147,6 +149,7 @@ class _MarkdownCodeBlockState extends State<MarkdownCodeBlock> {
     _cachedCode = widget.code;
     _cachedLang = rawLang;
     _cachedIsDark = palette.isDark;
+    _cachedTextPrimary = palette.textPrimary;
     return built;
   }
 
@@ -171,7 +174,7 @@ class _MarkdownCodeBlockState extends State<MarkdownCodeBlock> {
               height: 32,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               decoration: BoxDecoration(
-                color: palette.tableHeaderBg,
+                color: palette.codeHeaderBg,
                 borderRadius: const BorderRadius.vertical(
                   top: Radius.circular(7),
                 ),

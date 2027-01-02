@@ -578,13 +578,11 @@ class _SessionRow extends StatelessWidget {
                           ),
                           if (statusColor != null) ...<Widget>[
                             const SizedBox(width: 6),
-                            Container(
-                              width: 6,
-                              height: 6,
-                              decoration: BoxDecoration(
-                                color: statusColor,
-                                shape: BoxShape.circle,
-                              ),
+                            YingzaoStatusDot(
+                              color: statusColor,
+                              size: 6,
+                              pulsing: item.status == ChatSessionStatus.running ||
+                                  item.status == ChatSessionStatus.opening,
                             ),
                           ],
                         ],
