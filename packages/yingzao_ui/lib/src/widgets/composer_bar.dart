@@ -14,6 +14,7 @@ import 'theme/yingzao_theme.dart';
 class ComposerBar extends StatelessWidget {
   const ComposerBar({
     super.key,
+    this.textFieldKey,
     required this.controller,
     required this.focusNode,
     required this.scrollController,
@@ -28,6 +29,7 @@ class ComposerBar extends StatelessWidget {
     required this.onCancel,
   });
 
+  final Key? textFieldKey;
   final TextEditingController controller;
   final FocusNode focusNode;
   final ScrollController scrollController;
@@ -75,6 +77,7 @@ class ComposerBar extends StatelessWidget {
                   child: Scrollbar(
                     controller: scrollController,
                     child: TextField(
+                      key: textFieldKey,
                       controller: controller,
                       focusNode: focusNode,
                       scrollController: scrollController,

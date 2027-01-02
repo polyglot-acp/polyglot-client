@@ -95,6 +95,10 @@ class MarkdownCodeBlock extends StatefulWidget {
 
 class _MarkdownCodeBlockState extends State<MarkdownCodeBlock> {
   bool _copied = false;
+  TextSpan? _cachedSpan;
+  String? _cachedCode;
+  String? _cachedLang;
+  bool? _cachedIsDark;
 
   void _copyCode() {
     Clipboard.setData(ClipboardData(text: widget.code));
@@ -104,31 +108,46 @@ class _MarkdownCodeBlockState extends State<MarkdownCodeBlock> {
     });
   }
 
-  TextSpan _buildHighlightedSpan(YingzaoPalette palette) {
+  TextSpan _getHighlightedSpan(YingzaoPalette palette) {
+    final rawLang = widget.language?.trim().toLowerCase() ?? '';
+    if (_cachedSpan != null &&
+        _cachedCode == widget.code &&
+        _cachedLang == rawLang &&
+        _cachedIsDark == palette.isDark) {
+      return _cachedSpan!;
+    }
+
     final baseStyle = palette.monoStyle(
       fontSize: 12.5,
       color: palette.textPrimary,
       height: 1.52,
     );
-    final rawLang = widget.language?.trim().toLowerCase() ?? '';
+
+    TextSpan built;
     if (rawLang.isEmpty || _kHighlighter.getLanguage(rawLang) == null) {
-      return TextSpan(text: widget.code, style: baseStyle);
+      built = TextSpan(text: widget.code, style: baseStyle);
+    } else {
+      try {
+        final result = _kHighlighter.highlight(
+          code: widget.code,
+          language: rawLang,
+        );
+        final renderer = TextSpanRenderer(
+          baseStyle,
+          palette.isDark ? _kDarkSyntaxTheme : _kLightSyntaxTheme,
+        );
+        result.render(renderer);
+        built = renderer.span ?? TextSpan(text: widget.code, style: baseStyle);
+      } catch (_) {
+        built = TextSpan(text: widget.code, style: baseStyle);
+      }
     }
 
-    try {
-      final result = _kHighlighter.highlight(
-        code: widget.code,
-        language: rawLang,
-      );
-      final renderer = TextSpanRenderer(
-        baseStyle,
-        palette.isDark ? _kDarkSyntaxTheme : _kLightSyntaxTheme,
-      );
-      result.render(renderer);
-      return renderer.span ?? TextSpan(text: widget.code, style: baseStyle);
-    } catch (_) {
-      return TextSpan(text: widget.code, style: baseStyle);
-    }
+    _cachedSpan = built;
+    _cachedCode = widget.code;
+    _cachedLang = rawLang;
+    _cachedIsDark = palette.isDark;
+    return built;
   }
 
   @override
@@ -203,11 +222,10 @@ class _MarkdownCodeBlockState extends State<MarkdownCodeBlock> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               child: Text.rich(
-                _buildHighlightedSpan(palette),
+                _getHighlightedSpan(palette),
                 // Uniform monospace line height strictly inside code blocks only.
                 strutStyle: const StrutStyle(
                   fontFamily: kMonoFont,
-                  package: kFontPackage,
                   fontSize: 12.5,
                   height: 1.52,
                   forceStrutHeight: true,

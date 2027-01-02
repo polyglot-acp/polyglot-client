@@ -27,6 +27,7 @@ class ChatTranscriptView extends StatefulWidget {
     required this.status,
     required this.workspaceShortName,
     required this.onOpenExternalUrl,
+    this.linkInspectorController,
     this.initialScrollOffset,
     this.onScrollOffsetChanged,
   });
@@ -37,6 +38,7 @@ class ChatTranscriptView extends StatefulWidget {
   final ChatSessionStatus status;
   final String workspaceShortName;
   final OpenExternalUrlCallback onOpenExternalUrl;
+  final LinkInspectorController? linkInspectorController;
   final double? initialScrollOffset;
   final ScrollOffsetChangedCallback? onScrollOffsetChanged;
 
@@ -146,6 +148,7 @@ class _ChatTranscriptViewState extends State<ChatTranscriptView> {
       sessionKey: widget.sessionKey,
       scrollController: _scrollController,
       onOpenExternalUrl: widget.onOpenExternalUrl,
+      controller: widget.linkInspectorController,
       child: Stack(
         children: <Widget>[
           if (totalCount == 0)

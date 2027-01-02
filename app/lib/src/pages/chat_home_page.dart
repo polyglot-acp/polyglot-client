@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:yingzao_ui/yingzao_ui.dart';
@@ -23,10 +24,13 @@ class _ChatHomePageState extends State<ChatHomePage> {
   final MarkdownEditingController _promptController =
       MarkdownEditingController();
   final ScrollController _composerScrollController = ScrollController();
+  final LinkInspectorController _linkInspectorController =
+      LinkInspectorController();
   late final FocusNode _promptFocusNode;
 
   late String _trackedDraftKey;
-  bool _preserveBlankDraftOnSubmit = false;
+  int _composerEpoch = 0;
+  bool _submittingPrompt = false;
   bool _restoringDraft = false;
   bool _hasNonEmptyDraft = false;
 
@@ -39,13 +43,14 @@ class _ChatHomePageState extends State<ChatHomePage> {
     _promptFocusNode = FocusNode(onKeyEvent: _handleComposerKey);
     _promptController.addListener(_onPromptTextChanged);
     widget.controller.addListener(_onControllerChanged);
-    _restoreDraftFor(_trackedDraftKey);
+    _restoreDraftFor(_trackedDraftKey, resetEditor: false);
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
     _promptController.removeListener(_onPromptTextChanged);
+    _linkInspectorController.dispose();
     _promptController.dispose();
     _composerScrollController.dispose();
     _promptFocusNode.dispose();
@@ -57,25 +62,33 @@ class _ChatHomePageState extends State<ChatHomePage> {
     if (nonEmpty != _hasNonEmptyDraft) {
       setState(() => _hasNonEmptyDraft = nonEmpty);
     }
-    if (!_preserveBlankDraftOnSubmit && !_restoringDraft) {
+    if (!_restoringDraft) {
       widget.controller.saveDraft(_trackedDraftKey, _promptController.text);
     }
   }
 
-  void _restoreDraftFor(String key) {
+  void _restoreDraftFor(String key, {required bool resetEditor}) {
     final restored = widget.controller.readDraft(key);
-    if (_promptController.text != restored) {
-      _restoringDraft = true;
-      try {
-        _promptController.value = TextEditingValue(
-          text: restored,
-          selection: TextSelection.collapsed(offset: restored.length),
-        );
-      } finally {
-        _restoringDraft = false;
-      }
+    _restoringDraft = true;
+    try {
+      _promptController.value = TextEditingValue(
+        text: restored,
+        selection: TextSelection.collapsed(offset: restored.length),
+      );
+    } finally {
+      _restoringDraft = false;
     }
-    _hasNonEmptyDraft = _promptController.text.trim().isNotEmpty;
+    _hasNonEmptyDraft = restored.trim().isNotEmpty;
+    if (resetEditor) {
+      // Incrementing the TextField key creates a fresh UndoHistory, selection,
+      // composing state, and scroll viewport so Ctrl+Z never leaks across chats.
+      setState(() => _composerEpoch++);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _composerScrollController.hasClients) {
+          _composerScrollController.jumpTo(0.0);
+        }
+      });
+    }
   }
 
   void _onControllerChanged() {
@@ -86,27 +99,58 @@ class _ChatHomePageState extends State<ChatHomePage> {
     final wasBlank = prevKey.startsWith('w:');
     _trackedDraftKey = nextKey;
 
-    if (_preserveBlankDraftOnSubmit && wasBlank && nextKey.startsWith('s:')) {
+    if (_submittingPrompt && wasBlank && nextKey.startsWith('s:')) {
+      // First-prompt submission migrated blank workspace draft -> new session:
+      // keep the current composer live so edits made during handshake save
+      // straight into the new session key.
       return;
     }
 
-    _restoreDraftFor(nextKey);
+    _restoreDraftFor(nextKey, resetEditor: true);
   }
 
-  /// Ensures the Composer scroll view reveals the newly inserted cursor line
-  /// when inserting newlines or list continuations (`C06`), without snapping
-  /// middle-of-document edits to the bottom.
-  void _scrollComposerToKeepCaretVisible(bool atEndOfDocument) {
+  /// Scrolls the Composer viewport just enough to keep the real caret rect
+  /// visible (`C06`) — never snaps middle-of-text edits to the bottom.
+  void _scrollComposerToCaret(int caretOffset) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_composerScrollController.hasClients) return;
+      final focusCtx = _promptFocusNode.context;
+      RenderEditable? editable;
+      if (focusCtx != null) {
+        void findEditable(RenderObject obj) {
+          if (editable != null) return;
+          if (obj is RenderEditable) {
+            editable = obj;
+            return;
+          }
+          obj.visitChildren(findEditable);
+        }
+
+        final ro = focusCtx.findRenderObject();
+        if (ro != null) findEditable(ro);
+      }
+
       final pos = _composerScrollController.position;
-      if (atEndOfDocument) {
-        _composerScrollController.jumpTo(pos.maxScrollExtent);
-      } else {
-        final target = (pos.pixels + 24.0).clamp(0.0, pos.maxScrollExtent);
-        if (target > pos.pixels) {
+      if (editable != null) {
+        final safeOffset = caretOffset.clamp(0, _promptController.text.length);
+        final caretRect = editable!.getLocalRectForCaret(
+          TextPosition(offset: safeOffset),
+        );
+        final viewTop = pos.pixels;
+        final viewBottom = pos.pixels + pos.viewportDimension;
+        if (caretRect.bottom > viewBottom) {
+          final target = (caretRect.bottom - pos.viewportDimension + 8.0)
+              .clamp(0.0, pos.maxScrollExtent);
+          _composerScrollController.jumpTo(target);
+        } else if (caretRect.top < viewTop) {
+          final target = (caretRect.top - 8.0).clamp(0.0, pos.maxScrollExtent);
           _composerScrollController.jumpTo(target);
         }
+        return;
+      }
+
+      if (caretOffset >= _promptController.text.length) {
+        _composerScrollController.jumpTo(pos.maxScrollExtent);
       }
     });
   }
@@ -124,8 +168,6 @@ class _ChatHomePageState extends State<ChatHomePage> {
       if (HardwareKeyboard.instance.isShiftPressed) {
         return _handleShiftEnterListContinuation();
       }
-      // Single-semantic Enter: send when idle & connected; never mutate
-      // behavior silently while busy (`C03`).
       final st = widget.controller.state;
       final canSend =
           st.engineConnected &&
@@ -148,8 +190,8 @@ class _ChatHomePageState extends State<ChatHomePage> {
       return KeyEventResult.ignored;
     }
     final text = val.text;
-    final cursor = sel.baseOffset;
-    final lineStart = text.lastIndexOf('\n', cursor > 0 ? cursor - 1 : 0) + 1;
+    final cursor = sel.baseOffset.clamp(0, text.length);
+    final lineStart = cursor == 0 ? 0 : text.lastIndexOf('\n', cursor - 1) + 1;
     final currentLine = text.substring(lineStart, cursor);
     final match = _kListPrefixRe.firstMatch(currentLine);
 
@@ -176,29 +218,49 @@ class _ChatHomePageState extends State<ChatHomePage> {
       text: updated,
       selection: TextSelection.collapsed(offset: nextCursor),
     );
-    _scrollComposerToKeepCaretVisible(nextCursor >= updated.length);
+    _scrollComposerToCaret(nextCursor);
     return KeyEventResult.handled;
   }
 
   Future<void> _submitPrompt() async {
-    final draft = _promptController.text;
-    if (draft.trim().isEmpty) return;
+    final submittedText = _promptController.text;
+    if (submittedText.trim().isEmpty) return;
 
     final keyBefore = _trackedDraftKey;
-    _preserveBlankDraftOnSubmit = true;
+    _submittingPrompt = true;
     final bool sent;
     try {
-      sent = await widget.controller.sendPrompt(draft);
+      sent = await widget.controller.sendPrompt(submittedText);
     } finally {
-      _preserveBlankDraftOnSubmit = false;
+      _submittingPrompt = false;
     }
     if (!mounted) return;
+
+    final keyAfter = _trackedDraftKey;
     if (sent) {
-      widget.controller.clearDraft(keyBefore);
-      widget.controller.clearDraft(_trackedDraftKey);
-      if (_promptController.text == draft) {
-        _promptController.clear();
+      if (keyBefore != keyAfter) {
+        widget.controller.clearDraft(keyBefore);
       }
+      if (_promptController.text == submittedText) {
+        widget.controller.clearDraft(keyAfter);
+        _restoringDraft = true;
+        try {
+          _promptController.clear();
+        } finally {
+          _restoringDraft = false;
+        }
+        if (_hasNonEmptyDraft) {
+          setState(() => _hasNonEmptyDraft = false);
+        }
+      } else {
+        // User edited a follow-up draft during handshake — persist it cleanly.
+        widget.controller.saveDraft(keyAfter, _promptController.text);
+      }
+    } else {
+      if (keyBefore != keyAfter) {
+        widget.controller.clearDraft(keyBefore);
+      }
+      widget.controller.saveDraft(keyAfter, _promptController.text);
     }
   }
 
@@ -312,20 +374,44 @@ class _ChatHomePageState extends State<ChatHomePage> {
     }
   }
 
+  KeyEventResult _handleGlobalKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey != LogicalKeyboardKey.escape) {
+      return KeyEventResult.ignored;
+    }
+    // Respect dialogs/menus and active IME composition before dismissing card.
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      return KeyEventResult.ignored;
+    }
+    final composing = _promptController.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    if (_linkInspectorController.isOpen) {
+      _linkInspectorController.dismiss();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
   Widget build(BuildContext context) {
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.keyB, control: true):
-            widget.controller.toggleSidebarCollapsed,
-        const SingleActivator(LogicalKeyboardKey.keyN, control: true): () =>
-            _openBlankChat(),
-        const SingleActivator(LogicalKeyboardKey.escape): () {
-          LinkInspectorHost.maybeOf(context)?.dismiss();
-        },
+        const SingleActivator(
+          LogicalKeyboardKey.keyB,
+          control: true,
+          includeRepeats: false,
+        ): widget.controller.toggleSidebarCollapsed,
+        const SingleActivator(
+          LogicalKeyboardKey.keyN,
+          control: true,
+          includeRepeats: false,
+        ): () => _openBlankChat(),
       },
       child: Focus(
         autofocus: true,
+        onKeyEvent: _handleGlobalKey,
         child: ListenableBuilder(
           listenable: widget.controller,
           builder: (context, _) {
@@ -346,6 +432,7 @@ class _ChatHomePageState extends State<ChatHomePage> {
                   if (!state.sidebarCollapsed)
                     SessionSidebar(
                       state: state,
+                      enableSecondaryTapMenu: true,
                       onNewBlankChat: () => _openBlankChat(),
                       onNewChatInWorkspace: (ws) =>
                           _openBlankChat(workspacePath: ws),
@@ -378,6 +465,8 @@ class _ChatHomePageState extends State<ChatHomePage> {
                                   liveTailText: state.liveTailText,
                                   status: state.status,
                                   workspaceShortName: state.workspaceShortName,
+                                  linkInspectorController:
+                                      _linkInspectorController,
                                   initialScrollOffset:
                                       state.activeSessionId == null
                                           ? null
@@ -463,6 +552,7 @@ class _ChatHomePageState extends State<ChatHomePage> {
                           onResolveHook: widget.controller.resolveHook,
                         ),
                         ComposerBar(
+                          textFieldKey: ValueKey<int>(_composerEpoch),
                           controller: _promptController,
                           focusNode: _promptFocusNode,
                           scrollController: _composerScrollController,

@@ -1,14 +1,42 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../model/chat_view_models.dart';
 
 /// Font families bundled under `packages/yingzao_ui/assets/fonts/` (SIL OFL 1.1).
-const String kFontPackage = 'yingzao_ui';
-const String kEditorialFont = 'Newsreader';
-const String kProseFont = 'IBMPlexSans';
-const String kMonoFont = 'JetBrainsMono';
+///
+/// Uses explicit `packages/yingzao_ui/<family>` names instead of passing
+/// `TextStyle(package: ...)` because Flutter's `TextStyle` prepends `package`
+/// to EVERY entry in `fontFamilyFallback`, which would break system CJK
+/// fallbacks like `Microsoft YaHei UI`.
+const String kEditorialFont = 'packages/yingzao_ui/Newsreader';
+const String kProseFont = 'packages/yingzao_ui/IBMPlexSans';
+const String kMonoFont = 'packages/yingzao_ui/JetBrainsMono';
+
+bool _fontLicensesRegistered = false;
+
+/// Registers the bundled SIL OFL 1.1 font licenses with Flutter's
+/// [LicenseRegistry] so they appear in packaged license notices.
+void registerYingzaoFontLicenses() {
+  if (_fontLicensesRegistered) return;
+  _fontLicensesRegistered = true;
+  LicenseRegistry.addLicense(() async* {
+    const entries = <(String, String)>[
+      ('IBM Plex Sans', 'packages/yingzao_ui/assets/fonts/OFL-IBMPlexSans.txt'),
+      ('JetBrains Mono', 'packages/yingzao_ui/assets/fonts/OFL-JetBrainsMono.txt'),
+      ('Newsreader', 'packages/yingzao_ui/assets/fonts/OFL-Newsreader.txt'),
+    ];
+    for (final (name, assetPath) in entries) {
+      try {
+        final text = await rootBundle.loadString(assetPath);
+        yield LicenseEntryWithLineBreaks(<String>[name], text);
+      } catch (_) {}
+    }
+  });
+}
 
 /// CJK-friendly fallback stack preventing synthetic slant or metric jumps.
 const List<String> kProseFallbacks = <String>[
@@ -142,7 +170,6 @@ final class YingzaoPalette extends ThemeExtension<YingzaoPalette> {
   }) {
     return TextStyle(
       fontFamily: kProseFont,
-      package: kFontPackage,
       fontFamilyFallback: kProseFallbacks,
       fontSize: fontSize,
       fontWeight: fontWeight,
@@ -159,7 +186,6 @@ final class YingzaoPalette extends ThemeExtension<YingzaoPalette> {
   }) {
     return TextStyle(
       fontFamily: kEditorialFont,
-      package: kFontPackage,
       fontFamilyFallback: kProseFallbacks,
       fontSize: fontSize,
       fontWeight: fontWeight,
@@ -176,7 +202,6 @@ final class YingzaoPalette extends ThemeExtension<YingzaoPalette> {
   }) {
     return TextStyle(
       fontFamily: kMonoFont,
-      package: kFontPackage,
       fontFamilyFallback: kMonoFallbacks,
       fontSize: fontSize,
       fontWeight: fontWeight,

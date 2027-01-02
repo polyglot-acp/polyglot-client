@@ -1,27 +1,97 @@
 import 'dart:math' as math;
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'theme/yingzao_theme.dart';
 
 /// Anchor data emitted when the user cleanly taps a Markdown link (`K05`).
+///
+/// Stores the exact text offset range and clicked fragment index so scrolling,
+/// sidebar resizing, or window reflows can recompute the live bounding box from
+/// `RenderParagraph.getBoxesForSelection()` without stale coordinates.
 final class LinkTapAnchor {
   const LinkTapAnchor({
     required this.uri,
     required this.label,
     required this.paragraphKey,
-    required this.localBox,
+    required this.startOffset,
+    required this.endOffset,
+    required this.clickedBoxIndex,
   });
 
   final Uri uri;
   final String label;
   final GlobalKey paragraphKey;
-  final Rect localBox;
+  final int startOffset;
+  final int endOffset;
+  final int clickedBoxIndex;
+
+  /// Dynamically resolves the current live bounding box in paragraph-local
+  /// coordinates from the mounted [RenderParagraph], or `null` if unmounted.
+  Rect? resolveLocalBox() {
+    final renderObj = paragraphKey.currentContext?.findRenderObject();
+    if (renderObj == null || !renderObj.attached) return null;
+
+    RenderParagraph? paragraph;
+    if (renderObj is RenderParagraph) {
+      paragraph = renderObj;
+    } else {
+      void visit(RenderObject obj) {
+        if (paragraph != null) return;
+        if (obj is RenderParagraph) {
+          paragraph = obj;
+          return;
+        }
+        obj.visitChildren(visit);
+      }
+
+      renderObj.visitChildren(visit);
+    }
+
+    if (paragraph == null || !paragraph!.hasSize || startOffset >= endOffset) {
+      return null;
+    }
+    final boxes = paragraph!.getBoxesForSelection(
+      TextSelection(baseOffset: startOffset, extentOffset: endOffset),
+    );
+    if (boxes.isEmpty) return null;
+    final idx = clickedBoxIndex.clamp(0, boxes.length - 1);
+    return boxes[idx].toRect();
+  }
 }
 
-typedef LinkTapCallback = void Function(LinkTapAnchor anchor);
 typedef OpenExternalUrlCallback = void Function(Uri uri);
+
+/// Explicit imperative controller owned by the hosting page so shortcuts like
+/// `Esc` can inspect [isOpen] and dismiss the active card without ancestor lookups.
+final class LinkInspectorController extends ChangeNotifier {
+  LinkInspectorHostState? _attached;
+
+  bool get isOpen => _attached?._activeAnchor != null;
+
+  void _attach(LinkInspectorHostState host) {
+    _attached = host;
+  }
+
+  void _detach(LinkInspectorHostState host) {
+    if (_attached == host) {
+      _attached = null;
+    }
+  }
+
+  void _notifyStateChanged() {
+    notifyListeners();
+  }
+
+  bool dismiss() {
+    final host = _attached;
+    if (host == null || host._activeAnchor == null) return false;
+    host.dismiss();
+    return true;
+  }
+}
 
 /// Session-scoped host rendering the `K05` Blueprint Detail Callout card in an
 /// isolated overlay layer above the transcript — zero layout reflow, zero
@@ -32,6 +102,7 @@ class LinkInspectorHost extends StatefulWidget {
     required this.sessionKey,
     required this.scrollController,
     required this.onOpenExternalUrl,
+    this.controller,
     required this.child,
   });
 
@@ -39,6 +110,7 @@ class LinkInspectorHost extends StatefulWidget {
   final String sessionKey;
   final ScrollController scrollController;
   final OpenExternalUrlCallback onOpenExternalUrl;
+  final LinkInspectorController? controller;
   final Widget child;
 
   static LinkInspectorHostState? maybeOf(BuildContext context) {
@@ -56,8 +128,10 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
 
   LinkTapAnchor? _activeAnchor;
   Rect? _anchorRectInHost;
+  Size? _lastHostSize;
   bool _pinned = false;
   bool _scrolling = false;
+  bool _reanchorScheduled = false;
   bool _copied = false;
   Offset _normalizedPointer = Offset.zero;
 
@@ -74,11 +148,16 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
       vsync: this,
       duration: const Duration(milliseconds: 220),
     );
+    widget.controller?._attach(this);
   }
 
   @override
   void didUpdateWidget(covariant LinkInspectorHost oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?._detach(this);
+      widget.controller?._attach(this);
+    }
     if (oldWidget.sessionKey != widget.sessionKey && _activeAnchor != null) {
       dismiss();
     }
@@ -86,6 +165,7 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
 
   @override
   void dispose() {
+    widget.controller?._detach(this);
     _revealController.dispose();
     super.dispose();
   }
@@ -102,6 +182,7 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
       _copied = false;
       _normalizedPointer = Offset.zero;
     });
+    widget.controller?._notifyStateChanged();
     if (reduced) {
       _revealController.value = 1.0;
     } else {
@@ -120,24 +201,28 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
       _normalizedPointer = Offset.zero;
     });
     _revealController.reset();
+    widget.controller?._notifyStateChanged();
   }
 
   void _togglePin() {
     setState(() => _pinned = !_pinned);
   }
 
-  bool _onScrollNotification(ScrollNotification notification) {
-    if (_activeAnchor == null) return false;
-    if (notification is ScrollStartNotification) {
-      if (!_scrolling) setState(() => _scrolling = true);
-    } else if (notification is ScrollEndNotification) {
+  void _schedulePostFrameReanchor() {
+    if (_reanchorScheduled || _activeAnchor == null) return;
+    _reanchorScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _reanchorScheduled = false;
+      if (!mounted || _activeAnchor == null) return;
       final updated = _computeAnchorRectInHost(_activeAnchor!);
       final hostSize = _hostSize();
       final visible =
           updated != null &&
           hostSize != null &&
           updated.bottom >= _kTopSafeInset &&
-          updated.top <= hostSize.height - _kBottomSafeInset;
+          updated.top <= hostSize.height - _kBottomSafeInset &&
+          updated.right >= 0 &&
+          updated.left <= hostSize.width;
       if (!visible) {
         if (_pinned) {
           setState(() {
@@ -153,6 +238,17 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
           _anchorRectInHost = updated;
         });
       }
+    });
+  }
+
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (_activeAnchor == null) return false;
+    if (notification is ScrollStartNotification) {
+      if (!_scrolling) setState(() => _scrolling = true);
+    } else if (notification is ScrollEndNotification) {
+      // Mouse-wheel scroll start and end can fire synchronously in the same
+      // tick before layout updates; defer re-anchoring to post-frame.
+      _schedulePostFrameReanchor();
     }
     return false;
   }
@@ -174,15 +270,17 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
         !paraBox.attached) {
       return null;
     }
+    final localBox = anchor.resolveLocalBox();
+    if (localBox == null) return null;
     final topLeft = paraBox.localToGlobal(
-      anchor.localBox.topLeft,
+      localBox.topLeft,
       ancestor: hostBox,
     );
     return Rect.fromLTWH(
       topLeft.dx,
       topLeft.dy,
-      anchor.localBox.width,
-      anchor.localBox.height,
+      localBox.width,
+      localBox.height,
     );
   }
 
@@ -233,6 +331,14 @@ class LinkInspectorHostState extends State<LinkInspectorHost>
         key: _hostKey,
         builder: (context, constraints) {
           final hostSize = Size(constraints.maxWidth, constraints.maxHeight);
+          if (_lastHostSize != null &&
+              _lastHostSize != hostSize &&
+              anchor != null) {
+            // Recompute anchor geometry after sidebar drag or window resize reflows text.
+            _schedulePostFrameReanchor();
+          }
+          _lastHostSize = hostSize;
+
           final cardRect = anchor == null
               ? null
               : _computeCardRect(hostSize, _anchorRectInHost);
@@ -368,10 +474,8 @@ class _BlueprintLeaderPainter extends CustomPainter {
       ..strokeWidth = 1.0
       ..isAntiAlias = true;
 
-    // Hollow drafting locator circle at link anchor.
     canvas.drawCircle(start, 3.0, linePaint);
 
-    // Draw progressive polyline from start -> elbow -> end.
     final full = Path()
       ..moveTo(start.dx + (cardOnRight ? 3.0 : 0.0), start.dy)
       ..lineTo(elbow.dx, elbow.dy)
@@ -424,8 +528,6 @@ class _BlueprintLinkCard extends StatelessWidget {
     final pathDisplay = uri.path.isEmpty ? '/' : uri.path;
     final queryCount = uri.queryParameters.length;
 
-    // Subtle specular sheen & border shift ONLY on outer shell; text and
-    // interactive hitboxes remain 100% flat and razor-sharp.
     final sheenAlignment = Alignment(
       (normalizedPointer.dx * 1.4).clamp(-1.0, 1.0),
       (normalizedPointer.dy * 1.4).clamp(-1.0, 1.0),
@@ -444,7 +546,6 @@ class _BlueprintLinkCard extends StatelessWidget {
       child: RepaintBoundary(
         child: Stack(
           children: <Widget>[
-            // Shell plate with crisp drafting registration marks & subtle sheen.
             Positioned.fill(
               child: CustomPaint(
                 painter: _CardRegistrationPainter(
@@ -460,7 +561,6 @@ class _BlueprintLinkCard extends StatelessWidget {
                 ),
               ),
             ),
-            // Flat, razor-sharp typography and controls.
             Padding(
               padding: const EdgeInsets.all(14),
               child: Column(
@@ -692,7 +792,6 @@ class _CardRegistrationPainter extends CustomPainter {
     final rect = Offset.zero & size;
     final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(8));
 
-    // Soft elevation shadow.
     canvas.drawShadow(
       Path()..addRRect(rrect),
       const Color(0x55000000),
@@ -700,10 +799,8 @@ class _CardRegistrationPainter extends CustomPainter {
       false,
     );
 
-    // Card plate fill.
     canvas.drawRRect(rrect, Paint()..color = fillColor);
 
-    // Optional specular coating sheen reacting to pointer hover.
     if (sheenAlignment != null) {
       final gradient = RadialGradient(
         center: sheenAlignment!,
@@ -716,7 +813,6 @@ class _CardRegistrationPainter extends CustomPainter {
       );
     }
 
-    // Crisp 1px drafting border.
     canvas.drawRRect(
       rrect,
       Paint()
@@ -725,7 +821,6 @@ class _CardRegistrationPainter extends CustomPainter {
         ..strokeWidth = 1.0,
     );
 
-    // Two subtle engineering crosshair registration marks at top-left & bottom-right.
     final markPaint = Paint()
       ..color = markColor.withValues(alpha: 0.65)
       ..strokeWidth = 0.9;

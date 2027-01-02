@@ -195,9 +195,18 @@ final class ChatShellController extends ChangeNotifier {
     }
   }
 
+  void _reportPrefWriteError(String message) {
+    if (_disposed || _shuttingDown) return;
+    _emit(_copyState(statusNotice: message));
+  }
+
   void setDraftProvider(String providerId) {
     if (_state.activeSessionId != null) return;
-    _prefs.setDefaultProvider(_ledger, providerId);
+    _prefs.setDefaultProvider(
+      _ledger,
+      providerId,
+      onError: _reportPrefWriteError,
+    );
     _emit(_copyState(activeProviderId: providerId));
   }
 
@@ -212,31 +221,36 @@ final class ChatShellController extends ChangeNotifier {
     final next = _prefs.themeMode == YingzaoThemeMode.dark
         ? YingzaoThemeMode.light
         : YingzaoThemeMode.dark;
-    _prefs.setThemeMode(_ledger, next);
+    _prefs.setThemeMode(_ledger, next, onError: _reportPrefWriteError);
     _emit(_copyState(themeMode: next));
   }
 
   void toggleSidebarCollapsed() {
     final next = !_prefs.sidebarCollapsed;
-    _prefs.setSidebarCollapsed(_ledger, next);
+    _prefs.setSidebarCollapsed(_ledger, next, onError: _reportPrefWriteError);
     _emit(_copyState(sidebarCollapsed: next));
   }
 
   void setSidebarWidth(double width, {bool persist = false}) {
-    _prefs.setSidebarWidth(_ledger, width, persist: persist);
+    _prefs.setSidebarWidth(
+      _ledger,
+      width,
+      persist: persist,
+      onError: _reportPrefWriteError,
+    );
     if ((_state.sidebarWidth - _prefs.sidebarWidth).abs() > 0.2) {
       _emit(_copyState(sidebarWidth: _prefs.sidebarWidth));
     }
   }
 
-  String readDraft(String key) => _prefs.readDraft(key);
+  String readDraft(String key) => _prefs.readDraft(_ledger, key);
 
   void saveDraft(String key, String text) {
-    _prefs.saveDraft(_ledger, key, text);
+    _prefs.saveDraft(_ledger, key, text, onError: _reportPrefWriteError);
   }
 
   void clearDraft(String key) {
-    _prefs.clearDraft(_ledger, key);
+    _prefs.clearDraft(_ledger, key, onError: _reportPrefWriteError);
   }
 
   double? readScrollOffset(String sessionId) => _prefs.readScrollOffset(sessionId);
@@ -386,59 +400,6 @@ final class ChatShellController extends ChangeNotifier {
       _state.status == ChatSessionStatus.opening ||
       _state.status == ChatSessionStatus.running ||
       _state.status == ChatSessionStatus.awaitingHook;
-
-  Future<void> createNewSession({
-    required String providerId,
-    required String workspacePath,
-  }) async {
-    final ledger = _ledger;
-    if (ledger == null || _shuttingDown) return;
-    if (_isTurnOrHandshakeBusy) {
-      _emit(
-        _copyState(
-          statusNotice: 'Stop or finish the active turn before starting a new chat.',
-        ),
-      );
-      return;
-    }
-    final trimmedPath = workspacePath.trim().isEmpty
-        ? resolveDefaultWorkspacePath(_dataDir)
-        : workspacePath.trim();
-    if (!Directory(trimmedPath).existsSync()) {
-      _emit(
-        _copyState(
-          statusNotice: 'Workspace directory does not exist: $trimmedPath',
-        ),
-      );
-      return;
-    }
-
-    final ProviderLaunchConfig provider;
-    try {
-      provider = resolveProvider(providerId);
-    } catch (e) {
-      _emit(_copyState(statusNotice: '$e'));
-      return;
-    }
-
-    final SessionRecord session;
-    try {
-      session = ledger.createSession(
-        authorityNodeId: _kLocalNodeId,
-        workspacePath: trimmedPath,
-        title: '${provider.id} chat',
-        providerId: provider.id,
-        nowMs: DateTime.now().millisecondsSinceEpoch,
-      );
-    } catch (e) {
-      _emit(_copyState(statusNotice: 'Failed to create session: $e'));
-      return;
-    }
-
-    _clearLiveTail();
-    _refreshFromLedger(selectSessionId: session.sessionId, statusNotice: null);
-    await _ensureSessionOpen(session.sessionId);
-  }
 
   Future<void> selectSession(String sessionId) async {
     if (_state.activeSessionId == sessionId) return;

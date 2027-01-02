@@ -463,6 +463,12 @@ class _InteractiveProseParagraphState
   final GlobalKey _textKey = GlobalKey();
   final List<TapGestureRecognizer> _recognizers = <TapGestureRecognizer>[];
 
+  TextSpan? _cachedSpan;
+  List<md.Node>? _cachedNodes;
+  TextStyle? _cachedBaseStyle;
+  bool? _cachedIsDark;
+  Offset? _lastTapGlobalPosition;
+
   @override
   void dispose() {
     _disposeRecognizers();
@@ -476,20 +482,15 @@ class _InteractiveProseParagraphState
     _recognizers.clear();
   }
 
-  void _onLinkTap({
-    required Uri uri,
-    required String label,
-    required int startOffset,
-    required int endOffset,
-  }) {
-    final host = LinkInspectorHost.maybeOf(context);
-    if (host == null) return;
-
+  int _resolveClickedBoxIndex(int startOffset, int endOffset) {
+    final tapGlobal = _lastTapGlobalPosition;
     final renderObj = _textKey.currentContext?.findRenderObject();
+    if (tapGlobal == null || renderObj == null) return 0;
+
     RenderParagraph? paragraph;
     if (renderObj is RenderParagraph) {
       paragraph = renderObj;
-    } else if (renderObj != null) {
+    } else {
       void findPara(RenderObject obj) {
         if (paragraph != null) return;
         if (obj is RenderParagraph) {
@@ -502,30 +503,61 @@ class _InteractiveProseParagraphState
       renderObj.visitChildren(findPara);
     }
 
-    Rect localBox = const Rect.fromLTWH(0, 0, 80, 20);
-    if (paragraph != null && startOffset < endOffset) {
-      final boxes = paragraph!.getBoxesForSelection(
-        TextSelection(baseOffset: startOffset, extentOffset: endOffset),
-      );
-      if (boxes.isNotEmpty) {
-        localBox = boxes.first.toRect();
+    if (paragraph == null || !paragraph!.hasSize || startOffset >= endOffset) {
+      return 0;
+    }
+    final boxes = paragraph!.getBoxesForSelection(
+      TextSelection(baseOffset: startOffset, extentOffset: endOffset),
+    );
+    if (boxes.length <= 1) return 0;
+
+    final localTap = paragraph!.globalToLocal(tapGlobal);
+    var bestIndex = 0;
+    var bestDist = double.infinity;
+    for (var i = 0; i < boxes.length; i++) {
+      final rect = boxes[i].toRect();
+      if (rect.contains(localTap)) return i;
+      final dx = (localTap.dx - rect.center.dx).abs();
+      final dy = (localTap.dy - rect.center.dy).abs();
+      final dist = dx + dy * 4.0;
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIndex = i;
       }
     }
+    return bestIndex;
+  }
 
+  void _onLinkTap({
+    required Uri uri,
+    required String label,
+    required int startOffset,
+    required int endOffset,
+  }) {
+    final host = LinkInspectorHost.maybeOf(context);
+    if (host == null) return;
+    final boxIdx = _resolveClickedBoxIndex(startOffset, endOffset);
     host.inspectLink(
       LinkTapAnchor(
         uri: uri,
         label: label,
         paragraphKey: _textKey,
-        localBox: localBox,
+        startOffset: startOffset,
+        endOffset: endOffset,
+        clickedBoxIndex: boxIdx,
       ),
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  TextSpan _getOrBuildSpan(YingzaoPalette palette) {
+    if (_cachedSpan != null &&
+        identical(_cachedNodes, widget.nodes) &&
+        _cachedBaseStyle == widget.baseStyle &&
+        _cachedIsDark == palette.isDark) {
+      return _cachedSpan!;
+    }
+
     _disposeRecognizers();
-    final palette = YingzaoPalette.of(context);
     var offset = 0;
 
     InlineSpan buildSpan(md.Node node, TextStyle style) {
@@ -540,14 +572,19 @@ class _InteractiveProseParagraphState
         case 'strong':
           return TextSpan(
             children: (node.children ?? const <md.Node>[])
-                .map((c) => buildSpan(c, style.copyWith(fontWeight: FontWeight.w600)))
+                .map(
+                  (c) =>
+                      buildSpan(c, style.copyWith(fontWeight: FontWeight.w600)),
+                )
                 .toList(growable: false),
           );
         case 'em':
           // T07: Softened upright tone instead of synthetic oblique CJK slant.
           return TextSpan(
             children: (node.children ?? const <md.Node>[])
-                .map((c) => buildSpan(c, style.copyWith(color: palette.textSecondary)))
+                .map(
+                  (c) => buildSpan(c, style.copyWith(color: palette.textSecondary)),
+                )
                 .toList(growable: false),
           );
         case 'del':
@@ -592,6 +629,9 @@ class _InteractiveProseParagraphState
           TapGestureRecognizer? recognizer;
           if (uri != null && (uri.hasScheme || href.startsWith('http'))) {
             recognizer = TapGestureRecognizer()
+              ..onTapDown = (details) {
+                _lastTapGlobalPosition = details.globalPosition;
+              }
               ..onTap = () => _onLinkTap(
                 uri: uri,
                 label: label,
@@ -623,9 +663,19 @@ class _InteractiveProseParagraphState
     final children = widget.nodes
         .map((n) => buildSpan(n, widget.baseStyle))
         .toList(growable: false);
+    final built = TextSpan(style: widget.baseStyle, children: children);
+    _cachedSpan = built;
+    _cachedNodes = widget.nodes;
+    _cachedBaseStyle = widget.baseStyle;
+    _cachedIsDark = palette.isDark;
+    return built;
+  }
 
+  @override
+  Widget build(BuildContext context) {
+    final palette = YingzaoPalette.of(context);
     return Text.rich(
-      TextSpan(style: widget.baseStyle, children: children),
+      _getOrBuildSpan(palette),
       key: _textKey,
       strutStyle: StrutStyle(height: widget.baseStyle.height ?? 1.62),
     );

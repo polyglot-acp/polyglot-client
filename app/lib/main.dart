@@ -10,6 +10,7 @@ import 'src/shell/provider_catalog.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  registerYingzaoFontLicenses();
   final controller = ChatShellController(
     dataDir: resolveYingzaoDataDir(),
     acpdExecutablePath: resolveAcpdExecutablePath(),

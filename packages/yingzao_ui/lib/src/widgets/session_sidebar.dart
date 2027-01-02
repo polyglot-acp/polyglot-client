@@ -22,6 +22,7 @@ class SessionSidebar extends StatefulWidget {
     required this.onLoadMoreSessions,
     required this.onResizeDelta,
     required this.onResizeEnd,
+    this.enableSecondaryTapMenu = false,
   });
 
   final ChatViewState state;
@@ -34,6 +35,9 @@ class SessionSidebar extends StatefulWidget {
   final VoidCallback onLoadMoreSessions;
   final ValueChanged<double> onResizeDelta;
   final VoidCallback onResizeEnd;
+
+  /// Platform shells (e.g. Desktop) opt into right-click context menus explicitly.
+  final bool enableSecondaryTapMenu;
 
   @override
   State<SessionSidebar> createState() => _SessionSidebarState();
@@ -194,6 +198,8 @@ class _SessionSidebarState extends State<SessionSidebar> {
                             selected:
                                 item.sessionId == widget.state.activeSessionId,
                             showWorkspaceChip: true,
+                            enableSecondaryTapMenu:
+                                widget.enableSecondaryTapMenu,
                             onTap: () => widget.onSelectSession(item.sessionId),
                             onContextMenu: (pos) =>
                                 _showSessionMenu(context, pos, item),
@@ -210,6 +216,8 @@ class _SessionSidebarState extends State<SessionSidebar> {
                             selected:
                                 item.sessionId == widget.state.activeSessionId,
                             showWorkspaceChip: true,
+                            enableSecondaryTapMenu:
+                                widget.enableSecondaryTapMenu,
                             onTap: () => widget.onSelectSession(item.sessionId),
                             onContextMenu: (pos) =>
                                 _showSessionMenu(context, pos, item),
@@ -287,6 +295,8 @@ class _SessionSidebarState extends State<SessionSidebar> {
                                             s.sessionId ==
                                             widget.state.activeSessionId,
                                         showWorkspaceChip: false,
+                                        enableSecondaryTapMenu:
+                                            widget.enableSecondaryTapMenu,
                                         onTap: () => widget.onSelectSession(
                                           s.sessionId,
                                         ),
@@ -328,6 +338,8 @@ class _SessionSidebarState extends State<SessionSidebar> {
                                   item.sessionId ==
                                   widget.state.activeSessionId,
                               showWorkspaceChip: true,
+                              enableSecondaryTapMenu:
+                                  widget.enableSecondaryTapMenu,
                               onTap: () =>
                                   widget.onSelectSession(item.sessionId),
                               onContextMenu: (pos) =>
@@ -498,6 +510,7 @@ class _SessionRow extends StatelessWidget {
     required this.item,
     required this.selected,
     required this.showWorkspaceChip,
+    required this.enableSecondaryTapMenu,
     required this.onTap,
     required this.onContextMenu,
   });
@@ -505,6 +518,7 @@ class _SessionRow extends StatelessWidget {
   final ChatSessionSummary item;
   final bool selected;
   final bool showWorkspaceChip;
+  final bool enableSecondaryTapMenu;
   final VoidCallback onTap;
   final ValueChanged<Offset> onContextMenu;
 
@@ -519,7 +533,9 @@ class _SessionRow extends StatelessWidget {
     };
 
     return GestureDetector(
-      onSecondaryTapDown: (d) => onContextMenu(d.globalPosition),
+      onSecondaryTapDown: enableSecondaryTapMenu
+          ? (d) => onContextMenu(d.globalPosition)
+          : null,
       child: Container(
         margin: const EdgeInsets.only(bottom: 2),
         decoration: BoxDecoration(
